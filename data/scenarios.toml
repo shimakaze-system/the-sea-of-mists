@@ -1,0 +1,69 @@
+# The Sea of Mists (迷雾之海) — Standard Skirmish Scenarios
+
+[[scenario]]
+id = "meeting"
+name = "舰队遭遇战"
+map_width = 48
+map_height = 36
+turn_limit = 24
+tp_budget = 1000
+wind_dir = 1
+wind_strength = 2
+objective_vp_per_turn = 15
+weather_schedule = [
+    "1:LightMist",
+    "6:Clear",
+    "13:LightMist",
+    "18:DenseFog",
+    "22:LightMist",
+]
+
+[[scenario]]
+id = "convoy"
+name = "护航与破交战"
+map_width = 54
+map_height = 38
+turn_limit = 28
+tp_budget = 1000
+wind_dir = 2
+wind_strength = 2
+objective_vp_per_turn = 20
+weather_schedule = [
+    "1:LightMist",
+    "7:Rain",
+    "14:DenseFog",
+    "21:LightMist",
+]
+
+[[scenario]]
+id = "breakthrough"
+name = "迷雾突围"
+map_width = 44
+map_height = 34
+turn_limit = 22
+tp_budget = 1000
+wind_dir = 4
+wind_strength = 1
+weather_schedule = [
+    "1:DenseFog",
+    "8:LightMist",
+    "15:Clear",
+]
+objective_vp_per_turn = 12
+
+[[scenario]]
+id = "sea_control"
+name = "航道控制战"
+map_width = 50
+map_height = 38
+turn_limit = 26
+tp_budget = 1000
+wind_dir = 0
+wind_strength = 2
+objective_vp_per_turn = 10
+weather_schedule = [
+    "1:Clear",
+    "9:Rain",
+    "16:Night",
+    "22:LightMist",
+]

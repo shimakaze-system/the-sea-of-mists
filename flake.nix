@@ -52,15 +52,31 @@
 
             dontInstall = true;
           };
+
+          sim = pkgs.rustPlatform.buildRustPackage {
+            pname = "som-sim";
+            version = "0.1.0";
+            src = pkgs.lib.cleanSourceWith {
+              src = ./.;
+              filter =
+                path: type:
+                let
+                  base = baseNameOf (toString path);
+                in
+                base != "target" && base != "docs" && base != ".git" && base != ".jj" && base != ".github";
+            };
+            cargoLock.lockFile = ./Cargo.lock;
+          };
         in
         {
-          inherit rules;
-          default = rules;
+          inherit rules sim;
+          default = sim;
         }
       );
 
       checks = forAllSystems (system: {
         rules = self.packages.${system}.rules;
+        engine = self.packages.${system}.sim;
       });
 
       devShells = forAllSystems (
@@ -71,12 +87,19 @@
         in
         {
           default = pkgs.mkShell {
-            packages = [ pkgs.typst ];
+            packages = [
+              pkgs.typst
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.clippy
+              pkgs.rustfmt
+            ];
             TYPST_FONT_PATHS = "${fonts}/share/fonts";
             shellHook = ''
-              echo "The Sea of Mists rulebook devShell"
-              echo "  Build: typst compile --ignore-system-fonts --root docs/rules docs/rules/main.typ docs/rules/the-sea-of-mists-rules.pdf"
-              echo "  Watch: typst watch   --ignore-system-fonts --root docs/rules docs/rules/main.typ docs/rules/the-sea-of-mists-rules.pdf"
+              echo "The Sea of Mists devShell (Typst + Rust)"
+              echo "  Rules: typst compile --ignore-system-fonts --root docs/rules docs/rules/main.typ docs/rules/the-sea-of-mists-rules.pdf"
+              echo "  Test:  cargo test"
+              echo "  Sim:   cargo run -p som-sim -- ballistics"
             '';
           };
         }

@@ -1,0 +1,8 @@
+[package]
+name = "som-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless deterministic WEGO naval tactical wargame rules engine for The Sea of Mists"
+
+[dependencies]

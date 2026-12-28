@@ -1,0 +1,57 @@
+# The Sea of Mists (迷雾之海) — Special Refit Equipment Catalog
+
+[[equipment]]
+id = "met_station"
+name = "舰队气象站与气压计组"
+tp_cost = 35
+allowed_classes = ["BB", "BC", "CV", "CA"]
+effect = "meteorological_station"
+
+[[equipment]]
+id = "anti_flash"
+name = "防闪燃弹药库门改造"
+tp_cost = 40
+allowed_classes = ["BB", "BC", "CA"]
+effect = "anti_flash_doors"
+
+[[equipment]]
+id = "enhanced_fc"
+name = "强化光学测距与火控台"
+tp_cost = 45
+allowed_classes = ["BB", "BC", "CA", "CL"]
+effect = "enhanced_fire_control"
+
+[[equipment]]
+id = "floatplane_rig"
+name = "弹射水上侦察机套件"
+tp_cost = 35
+allowed_classes = ["BB", "BC", "CA", "CL"]
+effect = "catapult_floatplane"
+
+[[equipment]]
+id = "heavy_smoke"
+name = "重型化学烟幕发生器"
+tp_cost = 25
+allowed_classes = ["DD", "CL", "CA"]
+effect = "heavy_smoke_generator"
+
+[[equipment]]
+id = "torp_reload"
+name = "甲板鱼雷再装填机构"
+tp_cost = 40
+allowed_classes = ["DD", "CL"]
+effect = "deck_torpedo_reload"
+
+[[equipment]]
+id = "star_shells"
+name = "探照灯与照明弹强化包"
+tp_cost = 20
+allowed_classes = ["CL", "CA", "DD", "BB"]
+effect = "enhanced_illumination"
+
+[[equipment]]
+id = "torp_bulge"
+name = "强化防雷隔舱 / 凸起"
+tp_cost = 45
+allowed_classes = ["BB", "BC", "CV"]
+effect = "torpedo_bulge"

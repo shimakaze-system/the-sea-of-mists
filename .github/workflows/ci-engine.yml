@@ -1,0 +1,39 @@
+name: CI Core Engine & Sim
+
+on:
+  push:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "data/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/ci-engine.yml"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**"
+      - "data/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/ci-engine.yml"
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: Build & Test via Nix Flake
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Build and test som-sim & som-core
+        run: nix build .#checks.x86_64-linux.engine --no-link

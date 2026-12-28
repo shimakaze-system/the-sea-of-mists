@@ -1,0 +1,9 @@
+[package]
+name = "som-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ballistics analyzer, Monte Carlo balance runner, and skirmish CLI for The Sea of Mists"
+
+[dependencies]
+som-core = { path = "../som-core" }
