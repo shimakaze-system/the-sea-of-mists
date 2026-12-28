@@ -154,6 +154,7 @@ function drawArrowHead(
 
 function drawTorpedoIcon(
   ctx: CanvasRenderingContext2D,
+  atlas: SpriteAtlasProvider,
   sx: number,
   sy: number,
   dir: number,
@@ -163,84 +164,70 @@ function drawTorpedoIcon(
   label?: string,
   ghost = false,
 ) {
-  const angle = dirToRadians(dir);
   const scale = Math.max(0.85, Math.min(1.5, zoom));
-  const accent = isMine ? "#4AF2D0" : "#FF5A52";
-  const haloRgb = isMine ? "74, 242, 208" : "255, 90, 82";
-  const warhead = isMine ? "#00E5B8" : "#FF3B30";
-  const body = ghost ? "rgba(255, 246, 220, 0.85)" : "#E9F1F7";
+  const accent = ghost ? "#FFE28A" : isMine ? "#4AF2D0" : "#FF5A52";
+  const haloRgb = ghost ? "255, 226, 138" : isMine ? "74, 242, 208" : "255, 90, 82";
+  const cx = Math.round(sx);
+  const cy = Math.round(sy);
+  const spriteSize = Math.max(22, Math.round(28 * zoom));
+  const half = Math.round(spriteSize / 2);
 
   ctx.save();
-  if (ghost) ctx.globalAlpha = 0.85;
+  ctx.imageSmoothingEnabled = false;
+  if (ghost) ctx.globalAlpha = 0.88;
 
-  // Outer pulsing beacon halo so torpedoes stand out over sea and fog.
-  const haloR = (11 + Math.sin(pulsePhase) * 2.5) * scale;
-  const grad = ctx.createRadialGradient(sx, sy, 2 * scale, sx, sy, haloR);
-  grad.addColorStop(0, `rgba(${haloRgb}, ${ghost ? 0.55 : 0.45})`);
-  grad.addColorStop(1, `rgba(${haloRgb}, 0)`);
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
-  ctx.fill();
+  // Pixel-snapped pulsing diamond fill & corner bracket halo
+  const pulse = Math.sin(pulsePhase);
+  const r = Math.round((half + 1 + pulse * 1.6));
+  const p = 2; // 2px pixel step unit
 
-  ctx.translate(sx, sy);
-  ctx.rotate(angle);
+  // Stepped pixel diamond outline (crisp axis-aligned rects)
+  ctx.fillStyle = `rgba(${haloRgb}, ${ghost ? 0.24 : 0.2})`;
+  for (let dy = -r; dy <= r; dy += p) {
+    const span = Math.max(0, r - Math.abs(dy));
+    const snapped = Math.floor(span / p) * p;
+    if (snapped > 0) {
+      ctx.fillRect(cx - snapped, cy + dy, snapped * 2, p);
+    }
+  }
 
-  // Dark outline for crisp contrast against bright mist.
-  ctx.lineWidth = 2.2 * scale;
-  ctx.strokeStyle = PALETTE.ink;
-  ctx.lineJoin = "round";
+  // Crisp 2px pixel corner brackets pulsing around the torpedo sprite
+  const br = Math.round(half + (pulse > 0 ? 3 : 1));
+  const arm = Math.max(4, Math.round(5 * scale));
+  ctx.fillStyle = accent;
+  // Top-left
+  ctx.fillRect(cx - br, cy - br, arm, p);
+  ctx.fillRect(cx - br, cy - br, p, arm);
+  // Top-right
+  ctx.fillRect(cx + br - arm, cy - br, arm, p);
+  ctx.fillRect(cx + br - p, cy - br, p, arm);
+  // Bottom-left
+  ctx.fillRect(cx - br, cy + br - p, arm, p);
+  ctx.fillRect(cx - br, cy + br - arm, p, arm);
+  // Bottom-right
+  ctx.fillRect(cx + br - arm, cy + br - p, arm, p);
+  ctx.fillRect(cx + br - p, cy + br - arm, p, arm);
 
-  const L = 9.5 * scale;
-  const W = 2.9 * scale;
-
-  // Torpedo hull body (pointing +X)
-  ctx.beginPath();
-  ctx.moveTo(L, 0);
-  ctx.quadraticCurveTo(L * 0.72, -W, L * 0.3, -W);
-  ctx.lineTo(-L * 0.72, -W * 0.85);
-  ctx.lineTo(-L * 0.96, -W * 1.45); // upper tail fin
-  ctx.lineTo(-L * 0.96, W * 1.45); // lower tail fin
-  ctx.lineTo(-L * 0.72, W * 0.85);
-  ctx.lineTo(L * 0.3, W);
-  ctx.quadraticCurveTo(L * 0.72, W, L, 0);
-  ctx.closePath();
-  ctx.stroke();
-  ctx.fillStyle = body;
-  ctx.fill();
-
-  // Brightly colored warhead nose cone
-  ctx.beginPath();
-  ctx.moveTo(L, 0);
-  ctx.quadraticCurveTo(L * 0.72, -W, L * 0.3, -W);
-  ctx.lineTo(L * 0.3, W);
-  ctx.quadraticCurveTo(L * 0.72, W, L, 0);
-  ctx.closePath();
-  ctx.fillStyle = warhead;
-  ctx.fill();
-
-  // Stern propeller foam dot
-  ctx.fillStyle = "#FFFFFF";
-  ctx.beginPath();
-  ctx.arc(-L * 1.15, 0, 1.8 * scale, 0, Math.PI * 2);
-  ctx.fill();
+  // Pixel-art 24x24 torpedo sprite
+  const sprite = atlas.getTorpedoSprite(dir, ghost ? "ghost" : isMine ? "friendly" : "enemy");
+  ctx.drawImage(sprite, cx - half, cy - half, spriteSize, spriteSize);
 
   ctx.restore();
 
   if (label) {
     ctx.save();
     ctx.font = "bold 9.5px monospace";
-    const tw = ctx.measureText(label).width + 6;
-    const lx = sx - tw / 2;
-    const ly = sy - 19 * scale;
+    const tw = Math.ceil(ctx.measureText(label).width) + 6;
+    const lx = Math.round(cx - tw / 2);
+    const ly = Math.round(cy - half - 14);
     ctx.fillStyle = isMine ? "rgba(15, 52, 48, 0.92)" : "rgba(74, 18, 18, 0.92)";
     ctx.fillRect(lx, ly, tw, 12);
     ctx.strokeStyle = accent;
     ctx.lineWidth = 1;
-    ctx.strokeRect(lx, ly, tw, 12);
+    ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 11);
     ctx.fillStyle = "#FFFFFF";
     ctx.textAlign = "center";
-    ctx.fillText(label, sx, ly + 9);
+    ctx.fillText(label, cx, ly + 9);
     ctx.restore();
   }
 }
@@ -1061,6 +1048,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const [gtx, gty] = toScreen(twA.x + (twB.x - twA.x) * tLerp, twA.y + (twB.y - twA.y) * tLerp);
       drawTorpedoIcon(
         ctx,
+        atlas,
         gtx,
         gty,
         torpedoPrediction.dir,
@@ -1122,6 +1110,36 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       const wakeGlow = t.isMine ? "rgba(74, 242, 208, 0.45)" : "rgba(255, 95, 82, 0.52)";
+      const wakeAccent = t.isMine ? "#B8FFF0" : "#FFD0C7";
+      const fleckSize = Math.max(2, Math.round(2.5 * zoom));
+      const drawPixelFoamFlecks = (
+        x0: number,
+        y0: number,
+        x1: number,
+        y1: number,
+        stepPx: number,
+        phaseShift: number,
+        alphaBase: number,
+      ) => {
+        const dx = x1 - x0;
+        const dy = y1 - y0;
+        const len = Math.hypot(dx, dy);
+        if (len < 2) return;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const count = Math.max(1, Math.floor(len / stepPx));
+        for (let k = 0; k < count; k++) {
+          const frac = ((k + phaseShift) % count) / count;
+          const jitter = ((k % 3) - 1) * (fleckSize * 0.9);
+          const fx = Math.round(x0 + dx * frac + nx * jitter - fleckSize / 2);
+          const fy = Math.round(y0 + dy * frac + ny * jitter - fleckSize / 2);
+          ctx.fillStyle = k % 2 === 0 ? `rgba(255, 255, 255, ${alphaBase})` : wakeAccent;
+          ctx.globalAlpha = k % 2 === 0 ? 1 : alphaBase * 0.72;
+          ctx.fillRect(fx, fy, fleckSize, fleckSize);
+        }
+        ctx.globalAlpha = 1;
+      };
+
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
@@ -1143,6 +1161,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // Pixel-snapped square foam flecks along the main wake path
+      const drift = (animTimeMs * 0.0025) % 1;
+      const fleckStep = Math.max(7, Math.round(9 * zoom));
+      for (let i = 0; i < wakePts.length - 1; i++) {
+        const [x0, y0] = wakePts[i];
+        const [x1, y1] = wakePts[i + 1];
+        drawPixelFoamFlecks(x0, y0, x1, y1, fleckStep, drift + i * 0.37, 0.9);
+      }
+
       // Flanking wakes for Wide spread torpedoes
       if (t.mode === "Wide" && t.count >= 2) {
         const dirs = t.count >= 4 ? [normalizeFacing(t.dir - 2), normalizeFacing(t.dir + 2)] : [normalizeFacing(t.dir - 2)];
@@ -1152,20 +1179,23 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           const fw = hexToWorld(fh, HEX_RADIUS);
           const [fx, fy] = toScreen(fw.x, fw.y);
           const tailLen = effR * 1.1;
+          const sx0 = fx + Math.cos(backRad) * tailLen;
+          const sy0 = fy + Math.sin(backRad) * tailLen;
           ctx.strokeStyle = wakeGlow;
           ctx.lineWidth = Math.max(2.5, 3.5 * zoom);
           ctx.beginPath();
-          ctx.moveTo(fx + Math.cos(backRad) * tailLen, fy + Math.sin(backRad) * tailLen);
+          ctx.moveTo(sx0, sy0);
           ctx.lineTo(fx, fy);
           ctx.stroke();
           ctx.strokeStyle = "rgba(244, 252, 255, 0.72)";
           ctx.lineWidth = 1.2;
           ctx.setLineDash([3, 3]);
           ctx.beginPath();
-          ctx.moveTo(fx + Math.cos(backRad) * tailLen, fy + Math.sin(backRad) * tailLen);
+          ctx.moveTo(sx0, sy0);
           ctx.lineTo(fx, fy);
           ctx.stroke();
           ctx.setLineDash([]);
+          drawPixelFoamFlecks(sx0, sy0, fx, fy, Math.max(8, Math.round(10 * zoom)), drift + 0.5, 0.72);
         }
       }
       ctx.restore();
@@ -1173,6 +1203,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const isPredTarget = torpedoPrediction?.torpedoId === t.id;
       drawTorpedoIcon(
         ctx,
+        atlas,
         hx,
         hy,
         t.dir,

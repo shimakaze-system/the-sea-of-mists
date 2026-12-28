@@ -2,9 +2,11 @@ import type { ShipClass } from "@som/protocol";
 import { PALETTE } from "./palette";
 
 export type FactionTint = "blue" | "red" | "merchant" | "ghost";
+export type TorpedoTint = "friendly" | "enemy" | "ghost";
 
 export interface SpriteAtlasProvider {
   getShipSprite(shipClass: ShipClass, facing: number, faction: FactionTint): HTMLCanvasElement;
+  getTorpedoSprite(facing: number, tint: TorpedoTint): HTMLCanvasElement;
   getMistPattern(density: "Light" | "Dense"): CanvasPattern | null;
 }
 
@@ -126,8 +128,83 @@ const BAYER_4 = [
   [15, 7, 13, 5],
 ];
 
+// 24x24 pixel-art torpedo pointing EAST (0 rad), vertically symmetric silhouette.
+// Legend:
+// '.' = transparent, 'O' = dark ink outline,
+// 'F' = bright stern foam, 'f' = soft stern foam,
+// 'T' = tail fin, 'P' = propeller ring/hub,
+// 'H' = hull top highlight, 'B' = hull midtone, 'D' = hull lower shadow,
+// 'G' = brass center band,
+// 'w' = warhead highlight, 'W' = warhead midtone, 'd' = warhead shadow.
+export const TORPEDO_PIXEL_GRID: readonly string[] = [
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+  "....OOO.................",
+  "...OTTO.................",
+  "...OTTOOOOOOOOOOOOOO....",
+  ".ffOPTHHHHHHHHGGwwwwO...",
+  "fFFOPTBBBBBBBBGGwWWWWO..",
+  "FFFOPTBBBBBBBBGGWWWWWWO.",
+  "FFFOPTBBBBBBBBGGWWWWWWO.",
+  "fFFOPTDDDDDDDDGGdddddO..",
+  ".ffOPTDDDDDDDDGGddddO...",
+  "...OTTOOOOOOOOOOOOOO....",
+  "...OTTO.................",
+  "....OOO.................",
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+  "........................",
+];
+
+function torpedoColorMap(tint: TorpedoTint): Record<string, string> {
+  const warhead =
+    tint === "friendly"
+      ? { W: "#36E2C0", w: "#B8FFF0", d: "#1F8A73" }
+      : tint === "enemy"
+        ? { W: "#FF3B30", w: "#FFA694", d: "#991B1B" }
+        : { W: "#FFE28A", w: "#FFFFFF", d: "#C9A14A" };
+
+  return {
+    O: PALETTE.ink,
+    F: "#FFFFFF",
+    f: "#D8F8FF",
+    T: PALETTE.brassLight,
+    P: "#FFE28A",
+    H: tint === "ghost" ? "#FFFDF5" : "#F3F8FC",
+    B: tint === "ghost" ? "#F7EBD0" : "#B8C9D8",
+    D: tint === "ghost" ? "#D4C29A" : "#6D8499",
+    G: tint === "ghost" ? "#FFE28A" : PALETTE.brassLight,
+    W: warhead.W,
+    w: warhead.w,
+    d: warhead.d,
+  };
+}
+
+function drawTorpedoSilhouette(ctx: CanvasRenderingContext2D, tint: TorpedoTint): void {
+  const colors = torpedoColorMap(tint);
+  for (let y = 0; y < TORPEDO_PIXEL_GRID.length; y++) {
+    const row = TORPEDO_PIXEL_GRID[y];
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x];
+      if (ch === ".") continue;
+      const color = colors[ch];
+      if (!color) continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
 export class ProceduralPixelAtlas implements SpriteAtlasProvider {
   private cache = new Map<string, HTMLCanvasElement>();
+  private torpedoCache = new Map<string, HTMLCanvasElement>();
   private mistCache = new Map<string, CanvasPattern | null>();
 
   getShipSprite(shipClass: ShipClass, facing: number, faction: FactionTint): HTMLCanvasElement {
@@ -186,6 +263,35 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
     octx.drawImage(base, -SIZE / 2, -SIZE / 2);
 
     this.cache.set(key, out);
+    return out;
+  }
+
+  getTorpedoSprite(facing: number, tint: TorpedoTint): HTMLCanvasElement {
+    const f = ((facing % 6) + 6) % 6;
+    const key = `${f}_${tint}`;
+    const hit = this.torpedoCache.get(key);
+    if (hit) return hit;
+
+    const base = document.createElement("canvas");
+    base.width = SIZE;
+    base.height = SIZE;
+    const bctx = base.getContext("2d")!;
+    bctx.imageSmoothingEnabled = false;
+    drawTorpedoSilhouette(bctx, tint);
+
+    const out = document.createElement("canvas");
+    out.width = SIZE;
+    out.height = SIZE;
+    const octx = out.getContext("2d")!;
+    octx.imageSmoothingEnabled = false;
+    octx.translate(SIZE / 2, SIZE / 2);
+    // Base silhouette faces East (0 rad). som-core flat-top Facing:
+    // 0=N (-90deg), 1=NE (-30deg), 2=SE (+30deg), 3=S (+90deg), 4=SW (+150deg), 5=NW (-150deg)
+    const angle = -Math.PI / 2 + (f * Math.PI) / 3;
+    octx.rotate(angle);
+    octx.drawImage(base, -SIZE / 2, -SIZE / 2);
+
+    this.torpedoCache.set(key, out);
     return out;
   }
 
