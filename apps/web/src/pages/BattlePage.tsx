@@ -1211,6 +1211,33 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
   })();
 
+  const visibleTorpedoes = useMemo(
+    () => (view ? collectVisibleTorpedoes(view, mySide) : []),
+    [view, mySide],
+  );
+
+  const selectedTorpedo = useMemo(
+    () => visibleTorpedoes.find((t) => t.id === selectedTorpedoId) ?? null,
+    [visibleTorpedoes, selectedTorpedoId],
+  );
+
+  const torpedoPrediction = useMemo(() => {
+    if (!view || !selectedTorpedo) return null;
+    const salvoUnits = visibleTorpedoes.filter(
+      (t) => t.salvoId === selectedTorpedo.salvoId && t.isMine === selectedTorpedo.isMine,
+    );
+    return simulateTorpedoInterceptAnimation(
+      salvoUnits.length > 0 ? salvoUnits : selectedTorpedo,
+      pulseNum,
+      view.friendly_ships,
+      view.spotted_enemies,
+      view.map_width,
+      view.map_height,
+      12,
+      mySide,
+    );
+  }, [view, selectedTorpedo, visibleTorpedoes, pulseNum, mySide]);
+
   // Closed/expired room notice for online PvP
   if (mode === "online" && roomClosedReason) {
     return (
@@ -1350,33 +1377,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const selectedGun = selectedShip
     ? catalog.guns.find((g) => g.id === selectedShip.design.main_gun_id)
     : null;
-
-  const visibleTorpedoes = useMemo(
-    () => (view ? collectVisibleTorpedoes(view, mySide) : []),
-    [view, mySide],
-  );
-
-  const selectedTorpedo = useMemo(
-    () => visibleTorpedoes.find((t) => t.id === selectedTorpedoId) ?? null,
-    [visibleTorpedoes, selectedTorpedoId],
-  );
-
-  const torpedoPrediction = useMemo(() => {
-    if (!view || !selectedTorpedo) return null;
-    const salvoUnits = visibleTorpedoes.filter(
-      (t) => t.salvoId === selectedTorpedo.salvoId && t.isMine === selectedTorpedo.isMine,
-    );
-    return simulateTorpedoInterceptAnimation(
-      salvoUnits.length > 0 ? salvoUnits : selectedTorpedo,
-      pulseNum,
-      view.friendly_ships,
-      view.spotted_enemies,
-      view.map_width,
-      view.map_height,
-      12,
-      mySide,
-    );
-  }, [view, selectedTorpedo, visibleTorpedoes, pulseNum, mySide]);
 
   const resolveTriggerTarget = (trigger: InterruptTrigger): HighlightedTarget | null => {
     if (!view) return null;
