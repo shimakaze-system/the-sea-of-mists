@@ -6,6 +6,7 @@ use crate::aviation::AirMission;
 use crate::combat::DcPriority;
 use crate::data::ShipClass;
 use crate::engine::BattleEngine;
+use crate::gunnery::SalvoMode;
 use crate::hex::{Dir12, Hex};
 use crate::model::{
     CoordinatedAction, EmergencyAction, EmergencyOrder, InterruptTrigger, ShipOrder, Telegraph,
@@ -119,6 +120,14 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
 
         if let Some((eid, epos)) = nearest {
             ord.primary_target = Some(eid);
+            if ship.main_turrets.len() >= 2 {
+                let d = ship.pos.distance(epos);
+                ord.salvo_mode = Some(if ship.straddle_bonus < 0.08 && d >= 10 {
+                    SalvoMode::HalfSalvo
+                } else {
+                    SalvoMode::FullSalvo
+                });
+            }
             if !wall_ship_ids.contains(&ship.id)
                 && ship.torpedo_salvos_left > 0
                 && !ship.design.hull.torpedo_id.is_empty()

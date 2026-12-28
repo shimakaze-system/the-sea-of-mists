@@ -13,10 +13,14 @@ import {
   worldToHex,
 } from "./hexMath";
 import {
+  canTurretFireArc,
+  computeBallistics,
   computeEmergencyPreview,
   computeReachableMoves,
   computeTorpedoPreview,
   estimateGunneryHit,
+  evaluateArmorZone,
+  secondaryEffectiveRange,
   simulateTorpedoInterceptAnimation,
   stepTelegraph,
   type CanvasTorpedo,
@@ -443,5 +447,100 @@ describe("tacticalPreview rules parity", () => {
     const farTarget: SpottedEnemyView = { ...stationaryTarget, id: 90, pos: offsetToHex(20, 2) };
     const predMiss = simulateTorpedoInterceptAnimation(baseTorp, 0, [], [farTarget], 28, 20, 8, 0);
     expect(predMiss.impact).toBeNull();
+  });
+
+  it("computes ballistics, armor zones, secondary range, turret arcs, and enriched hit estimates", () => {
+    const gun381: GunDef = {
+      id: "gun_381_rn",
+      name: "RN 15\"",
+      caliber_mm: 381,
+      shell_mass_kg: 879,
+      muzzle_vel_mps: 785,
+      drag_coeff: 0.04,
+      krupp_factor: 2200,
+      max_range_hex: 20,
+      base_acc_near: 0.45,
+      base_acc_mid: 0.3,
+      base_acc_far: 0.14,
+      ap_damage: 100,
+      he_damage: 50,
+      he_fire_chance: 0.15,
+      reload_turns: 1,
+      shots_per_barrel: 1,
+      is_heavy: true,
+    };
+    const sec152: GunDef = {
+      ...gun381,
+      id: "gun_152_rn",
+      name: "RN 6\"",
+      caliber_mm: 152,
+      max_range_hex: 12,
+      is_heavy: false,
+    };
+
+    const nearB = computeBallistics(gun381, 4);
+    const farB = computeBallistics(gun381, 19);
+    expect(nearB.beltPenMm).toBeGreaterThan(farB.beltPenMm);
+    expect(farB.angleOfFallDeg).toBeGreaterThan(nearB.angleOfFallDeg);
+
+    expect(evaluateArmorZone(gun381, 4, 300, 120, 0.94)).toBe("belt");
+    expect(evaluateArmorZone(gun381, 12, 420, 260, 0.7)).toBe("immune");
+    expect(evaluateArmorZone(gun381, 19, 380, 60, 0.94)).toBe("deck");
+
+    expect(secondaryEffectiveRange(152, 12)).toBe(6);
+    expect(secondaryEffectiveRange(127, 10)).toBe(5);
+    expect(secondaryEffectiveRange(102, 8)).toBe(4);
+    expect(secondaryEffectiveRange(152, 4)).toBe(4);
+
+    expect(canTurretFireArc("Fore", "Bow")).toBe(true);
+    expect(canTurretFireArc("Fore", "Aft")).toBe(false);
+    expect(canTurretFireArc("Aft", "Aft")).toBe(true);
+    expect(canTurretFireArc("Midship", "Port")).toBe(true);
+    expect(canTurretFireArc("Midship", "Bow")).toBe(false);
+    expect(canTurretFireArc("PortWing", "Port")).toBe(true);
+    expect(canTurretFireArc("PortWing", "Starboard")).toBe(false);
+    expect(canTurretFireArc("StarboardWing", "Starboard")).toBe(true);
+
+    const bb = makeShip({
+      pos: offsetToHex(10, 10),
+      facing: 0,
+      main_turrets: [
+        { id: 0, label: "A", mount: "Fore", barrels: 2, trained_side: "Starboard", traverse_pulses_left: 0, status: "Operational" },
+        { id: 1, label: "X", mount: "Aft", barrels: 2, trained_side: "Port", traverse_pulses_left: 2, status: "Operational" },
+      ],
+      secondary_battery: {
+        port: { total_barrels: 6, operational: 6, jammed: 0, destroyed: 0, jam_repair_turns: 0 },
+        starboard: { total_barrels: 6, operational: 5, jammed: 1, destroyed: 0, jam_repair_turns: 1 },
+      },
+    });
+    bb.design.hull.secondary_barrels = 12;
+
+    // Bearing 2 (SE) is Starboard broadside, distance 4 (inside 152mm secondary range 6)
+    const tgtBb: SpottedEnemyView = {
+      id: 60,
+      ship_class: "BB",
+      pos: offsetToHex(14, 12),
+      facing: 0,
+      approx_speed_hex: 2,
+      visible_fire: false,
+    };
+    const estBb = estimateGunneryHit(bb, gun381, tgtBb, "Clear", [], [], sec152);
+    expect(estBb.expectedShell).toBe("AP");
+    expect(estBb.armorZone).toBe("belt");
+    expect(estBb.readyTurrets).toBe(1);
+    expect(estBb.totalOperationalTurrets).toBe(2);
+    expect(estBb.traversingTurrets).toBe(1);
+    expect(estBb.inSecondaryRange).toBe(true);
+    expect(estBb.secondarySide).toBe("Starboard");
+    expect(estBb.secondaryBarrelsReady).toBe(5);
+
+    const tgtDd: SpottedEnemyView = {
+      ...tgtBb,
+      id: 61,
+      ship_class: "DD",
+    };
+    const estDd = estimateGunneryHit(bb, gun381, tgtDd, "Clear", [], [], sec152);
+    expect(estDd.expectedShell).toBe("HE");
+    expect(estDd.armorZone).toBe("he");
   });
 });

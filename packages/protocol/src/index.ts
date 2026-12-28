@@ -38,6 +38,42 @@ export interface TorpedoLaunchOrder {
   salvo_mode?: TorpedoSalvoMode;
   pulse: number;
 }
+
+export type ShellType = "AP" | "HE";
+export type TurretMount = "Fore" | "Aft" | "Midship" | "PortWing" | "StarboardWing";
+export type TurretTrainedSide = "Center" | "Port" | "Starboard";
+export type TurretStatus = "Operational" | { Jammed: { turns_left: number } } | "Destroyed";
+export type SalvoMode = "FullSalvo" | "HalfSalvo";
+export type SecondaryStance = "Auto" | "PriorityTarget" | "HoldFire";
+
+export interface MainTurretSpec {
+  label: string;
+  mount: TurretMount;
+  barrels: number;
+}
+
+export interface MainTurretState {
+  id: number;
+  label: string;
+  mount: TurretMount;
+  barrels: number;
+  trained_side?: TurretTrainedSide;
+  traverse_pulses_left?: number;
+  status?: TurretStatus;
+}
+
+export interface SecondaryBatterySideState {
+  total_barrels: number;
+  operational: number;
+  jammed: number;
+  destroyed: number;
+  jam_repair_turns: number;
+}
+
+export interface SecondaryBatteryState {
+  port: SecondaryBatterySideState;
+  starboard: SecondaryBatterySideState;
+}
 export type CritKind =
   | "MagazineDetonation"
   | "TurretBurnout"
@@ -118,6 +154,7 @@ export interface HullDef {
   fore_turrets: number;
   aft_turrets: number;
   barrels_per_turret: number;
+  main_turrets?: MainTurretSpec[];
   secondary_gun_id: string;
   secondary_barrels: number;
   torpedo_id: string;
@@ -324,6 +361,13 @@ export interface ShipState {
   shell_pref: ShellPreference;
   fired_recently: boolean;
   last_fired_target?: number | null;
+  main_turrets?: MainTurretState[];
+  salvo_mode?: SalvoMode;
+  secondary_battery?: SecondaryBatteryState;
+  secondary_stance?: SecondaryStance;
+  secondary_priority_target?: number | null;
+  last_secondary_targets?: number[];
+  cease_fire_active?: boolean;
   follow_leader_id: number | null;
   torpedo_salvos_left: number;
   torpedo_reload_progress: number;
@@ -390,7 +434,13 @@ export type LogEventPayload =
       hits: number;
       is_secondary?: boolean;
       caliber_mm?: number;
+      shell_type?: ShellType | null;
+      citadels?: number;
+      bounces?: number;
+      overpens?: number;
     }
+  | { type: "turret_damaged"; ship_id: number; turret_label: string; destroyed: boolean }
+  | { type: "secondary_damaged"; ship_id: number; side: TorpedoSide; destroyed: boolean }
   | { type: "air_shot_down_by_aa"; flight_id: number; target_ship_id: number }
   | { type: "air_repelled_by_aa"; flight_id: number; target_ship_id: number }
   | { type: "fighter_shot_down_flight"; fighter_id: number; target_flight_id: number }
@@ -508,6 +558,9 @@ export interface ShipOrder {
   cease_fire?: boolean;
   secondary_target?: number | null;
   shell_pref?: ShellPreference | null;
+  salvo_mode?: SalvoMode | null;
+  secondary_stance?: SecondaryStance | null;
+  secondary_priority_target?: number | null;
   launch_torpedo?: [number, TorpedoSpreadMode, number] | null;
   launch_torpedoes?: TorpedoLaunchOrder[];
   emit_smoke?: boolean | null;

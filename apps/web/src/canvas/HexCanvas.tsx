@@ -4,6 +4,7 @@ import type {
   ContactCueView,
   CoverDensity,
   Hex,
+  SecondaryStance,
   ShipState,
   SpottedEnemyView,
   TorpedoMountState,
@@ -45,6 +46,7 @@ import {
 export type CanvasInteractionMode =
   | "move"
   | "torpedo"
+  | "secondary_target"
   | "interrupt"
   | "interrupt_torpedo"
   | "interrupt_shift_fire"
@@ -96,6 +98,10 @@ export interface GunSalvoVfx {
   hits: number;
   isSecondary: boolean;
   caliberMm: number;
+  shellType?: "AP" | "HE" | null;
+  citadels?: number;
+  bounces?: number;
+  overpens?: number;
   attackerIsMine: boolean;
   spawnTimeMs: number;
 }
@@ -116,8 +122,11 @@ export interface HexCanvasProps {
   inspectedEnemyId?: number | null;
   targetShipId?: number | null;
   plannedTargetsByShip?: Record<number, { primary: number | null; secondary: number | null }>;
+  plannedSecondaryTargetsByShip?: Record<number, { stance: SecondaryStance; priorityTarget: number | null }>;
   targetLockLabel?: string;
+  secondaryLockLabel?: string;
   selectedShipRangeHex?: number;
+  selectedShipSecondaryRangeHex?: number;
   weather: string;
   windDir: number;
   atlas?: SpriteAtlasProvider;
@@ -139,6 +148,7 @@ export interface HexCanvasProps {
   renderCursorTooltip?: (ctx: CursorTooltipContext) => React.ReactNode;
   onSelectShip?: (shipId: number) => void;
   onSelectEnemy?: (enemyId: number) => void;
+  onSelectSecondaryEnemy?: (enemyId: number) => void;
   onSelectTorpedo?: (torpedoId: number) => void;
   onSelectMoveOption?: (opt: ReachableMoveOption) => void;
   onConfirmTorpedoDir?: (dir12: number) => void;
@@ -280,8 +290,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   inspectedEnemyId = null,
   targetShipId,
   plannedTargetsByShip,
+  plannedSecondaryTargetsByShip,
   targetLockLabel = "TARGET",
+  secondaryLockLabel = "SEC",
   selectedShipRangeHex = 14,
+  selectedShipSecondaryRangeHex = 0,
   weather,
   atlas = defaultPixelAtlas,
   interactionMode = "view",
@@ -302,6 +315,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   renderCursorTooltip,
   onSelectShip,
   onSelectEnemy,
+  onSelectSecondaryEnemy,
   onSelectTorpedo,
   onSelectMoveOption,
   onConfirmTorpedoDir,
@@ -634,8 +648,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           hexDistance(selectedShip.pos, h) <= selectedShipRangeHex &&
           hexDistance(selectedShip.pos, h) > 0
         ) {
+          const d = hexDistance(selectedShip.pos, h);
           ctx.fillStyle = "rgba(77, 140, 196, 0.08)";
           ctx.fill();
+          if (selectedShipSecondaryRangeHex > 0 && d <= selectedShipSecondaryRangeHex) {
+            ctx.fillStyle = "rgba(244, 194, 89, 0.08)";
+            ctx.fill();
+            if (d === selectedShipSecondaryRangeHex) {
+              ctx.strokeStyle = "rgba(244, 194, 89, 0.38)";
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+            }
+          }
         }
 
         if (interactionMode === "move" && reachableDestSet.has(key)) {
@@ -1650,6 +1674,33 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           );
         }
       }
+
+      // Secondary battery amber sightline (planned PriorityTarget or active last_secondary_targets)
+      const secPlan = plannedSecondaryTargetsByShip?.[selectedShip.id];
+      const secStance = secPlan ? secPlan.stance : (selectedShip.secondary_stance ?? "Auto");
+      if (secStance !== "HoldFire") {
+        const secIds = new Set<number>();
+        if (secStance === "PriorityTarget" && secPlan?.priorityTarget) {
+          secIds.add(secPlan.priorityTarget);
+        } else if (secStance === "PriorityTarget" && selectedShip.secondary_priority_target) {
+          secIds.add(selectedShip.secondary_priority_target);
+        }
+        for (const sid of selectedShip.last_secondary_targets ?? []) {
+          secIds.add(sid);
+        }
+        for (const sid of secIds) {
+          const stgt = findVisibleShipPos(sid);
+          if (stgt) {
+            drawAttackSightline(
+              selectedShip.pos,
+              stgt.pos,
+              "#F4C259",
+              true,
+              `${secondaryLockLabel}: ${stgt.label}`,
+            );
+          }
+        }
+      }
     }
 
     // Observed enemy attack target sightline when inspected or hovered
@@ -1672,7 +1723,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
-    // Ship Firing VFX & Shell Flight Particle System
+    // Ship Firing VFX & Shell Flight Particle System (differentiated AP / HE / Secondary)
     if (salvoVfx.length > 0) {
       const deterministicRand = (seed: number) => {
         const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
@@ -1682,7 +1733,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       for (let vi = 0; vi < salvoVfx.length; vi++) {
         const v = salvoVfx[vi];
         const elapsed = nowPerfMs - v.spawnTimeMs;
-        if (elapsed < 0 || elapsed > 1020) continue;
+        if (elapsed < 0 || elapsed > 1060) continue;
 
         const tw = hexToWorld(v.targetPos, HEX_RADIUS);
         const [tx, ty] = toScreen(tw.x, tw.y);
@@ -1701,6 +1752,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
 
         const isHeavy = !v.isSecondary && v.caliberMm >= 280;
+        const isAp = !v.isSecondary && v.shellType === "AP";
+        const isHe = !v.isSecondary && v.shellType === "HE";
         const shellCount = Math.min(8, Math.max(2, v.shots));
 
         // 1. Muzzle Flash & Cordite Smoke (only when attacker is spotted!)
@@ -1709,9 +1762,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           const burstR = (isHeavy ? 11 : 7) * Math.max(0.75, zoom) * (0.45 + mf * 0.75);
           ctx.save();
           ctx.globalAlpha = mf;
-          ctx.fillStyle = "#FFF4C2";
+          ctx.fillStyle = isAp ? "#FFFFFF" : "#FFF4C2";
           ctx.fillRect(Math.round(ax - burstR * 0.45), Math.round(ay - burstR * 0.45), Math.round(burstR * 0.9), Math.round(burstR * 0.9));
-          ctx.fillStyle = v.isSecondary ? "#FFD166" : "#FF922B";
+          ctx.fillStyle = v.isSecondary ? "#FFD166" : isAp ? "#FFE8A3" : "#FF6B35";
           for (let k = 0; k < (isHeavy ? 6 : 4); k++) {
             const ang = (k / (isHeavy ? 6 : 4)) * Math.PI * 2 + deterministicRand(vi + k) * 0.5;
             const d = burstR * (0.7 + (1 - mf) * 0.9);
@@ -1730,7 +1783,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
         // 2. Arcing Shell Flight Tracer Particles
         const dist = Math.hypot(tx - ax, ty - ay);
-        const arcLift = Math.min(72, Math.max(18, dist * 0.24));
+        const arcLift = Math.min(72, Math.max(18, dist * (v.isSecondary ? 0.16 : 0.24)));
         const mx = (ax + tx) / 2;
         const my = (ay + ty) / 2 - arcLift;
         const evalQuad = (t: number): [number, number] => {
@@ -1742,8 +1795,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         };
 
         for (let si = 0; si < shellCount; si++) {
-          const delay = 30 + si * 28;
-          const flightMs = v.isSecondary ? 330 : 410;
+          const delay = 30 + si * (v.isSecondary ? 22 : 28);
+          const flightMs = v.isSecondary ? 310 : isAp ? 380 : 430;
           const localT = (elapsed - delay) / flightMs;
           if (localT < 0 || localT > 1) continue;
           const spreadX = (deterministicRand(vi * 31 + si * 5) - 0.5) * 10;
@@ -1752,33 +1805,43 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           const headSz = v.isSecondary ? 3 : isHeavy ? 5 : 4;
 
           ctx.save();
-          // Trailing spark tail pixels
+          // Trailing spark tail pixels (AP: gold-white, HE: orange-red, Sec: pale orange)
           for (let tail = 4; tail >= 1; tail--) {
             const tt = Math.max(0, localT - tail * 0.045);
             const [px, py] = evalQuad(tt);
             ctx.globalAlpha = (1 - tail * 0.21) * 0.85;
-            ctx.fillStyle = tail <= 2 ? (v.attackerIsMine ? "#FFE082" : "#FFA07A") : "#FF6B35";
+            if (v.isSecondary) {
+              ctx.fillStyle = tail <= 2 ? "#FFD8A8" : "#F4A261";
+            } else if (isAp) {
+              ctx.fillStyle = tail <= 2 ? "#FFF3BF" : "#FFE066";
+            } else if (isHe) {
+              ctx.fillStyle = tail <= 2 ? "#FF922B" : "#E03131";
+            } else {
+              ctx.fillStyle = tail <= 2 ? (v.attackerIsMine ? "#FFE082" : "#FFA07A") : "#FF6B35";
+            }
             const tsz = Math.max(2, headSz - (tail >= 3 ? 2 : 1));
             ctx.fillRect(Math.round(px + spreadX * tt - tsz / 2), Math.round(py + spreadY * tt - tsz / 2), tsz, tsz);
           }
           // Glowing shell head
           ctx.globalAlpha = 1;
-          ctx.fillStyle = "#FFFBE6";
+          ctx.fillStyle = isAp ? "#FFFFFF" : isHe ? "#FFE8CC" : "#FFFBE6";
           ctx.fillRect(Math.round(sx + spreadX * localT - headSz / 2), Math.round(sy + spreadY * localT - headSz / 2), headSz, headSz);
           ctx.restore();
         }
 
-        // 3. Impact Explosions (hits > 0) & Water-Column Splashes (misses)
-        if (elapsed >= 400 && elapsed <= 980) {
-          const impFrac = (elapsed - 400) / 580;
+        // 3. Impact Explosions (hits > 0), Citadel Starburst, Bounce Ricochet Sparks & Water-Column Splashes
+        if (elapsed >= 390 && elapsed <= 1020) {
+          const impFrac = (elapsed - 390) / 630;
           const missCount = Math.max(0, v.shots - v.hits);
+          const hasCitadel = (v.citadels ?? 0) > 0;
+          const hasBounce = (v.bounces ?? 0) > 0;
 
           // Water-column splashes (white/aqua vertical pixel plumes)
           const splashN = Math.min(4, missCount > 0 ? missCount : v.hits === 0 ? 2 : 0);
           for (let k = 0; k < splashN; k++) {
             const ox = (deterministicRand(vi * 41 + k * 7) - 0.5) * 26 * Math.max(0.8, zoom);
             const oy = (deterministicRand(vi * 53 + k * 3) - 0.5) * 14 * Math.max(0.8, zoom);
-            const hPlume = Math.round((isHeavy ? 16 : 11) * Math.sin(impFrac * Math.PI));
+            const hPlume = Math.round((v.isSecondary ? 8 : isHeavy ? 16 : 11) * Math.sin(impFrac * Math.PI));
             ctx.save();
             ctx.globalAlpha = Math.max(0, (1 - impFrac) * 0.9);
             ctx.fillStyle = "#E0F7FF";
@@ -1787,6 +1850,40 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.fillRect(Math.round(tx + ox - 1), Math.round(ty + oy - hPlume - 2), 2, 3);
             ctx.fillStyle = "rgba(180, 236, 255, 0.7)";
             ctx.fillRect(Math.round(tx + ox - 4), Math.round(ty + oy - 1), 8, 2);
+            ctx.restore();
+          }
+
+          // Ricochet bounce cyan-silver angled spark streaks
+          if (hasBounce && impFrac < 0.55) {
+            const bf = 1 - impFrac / 0.55;
+            ctx.save();
+            ctx.globalAlpha = bf;
+            ctx.fillStyle = "#A5F3FC";
+            for (let b = 0; b < Math.min(5, (v.bounces ?? 0) * 2 + 1); b++) {
+              const ang = -Math.PI * 0.8 + deterministicRand(vi * 71 + b * 19) * Math.PI * 0.6;
+              const d = (1 - bf) * 24;
+              ctx.fillRect(Math.round(tx + Math.cos(ang) * d), Math.round(ty + Math.sin(ang) * d), 3, 2);
+            }
+            ctx.restore();
+          }
+
+          // Citadel white-gold starburst flash
+          if (hasCitadel && impFrac < 0.65) {
+            const cf = 1 - impFrac / 0.65;
+            ctx.save();
+            ctx.globalAlpha = cf;
+            const cR = (isHeavy ? 18 : 13) * (0.6 + (1 - cf) * 0.8);
+            ctx.strokeStyle = "#FFFFFF";
+            ctx.lineWidth = 2.4;
+            ctx.beginPath();
+            for (let k = 0; k < 8; k++) {
+              const ang = (k / 8) * Math.PI * 2;
+              ctx.moveTo(tx, ty);
+              ctx.lineTo(tx + Math.cos(ang) * cR, ty + Math.sin(ang) * cR);
+            }
+            ctx.stroke();
+            ctx.fillStyle = "#FFF3BF";
+            ctx.fillRect(Math.round(tx - 5), Math.round(ty - 5), 10, 10);
             ctx.restore();
           }
 
@@ -1800,21 +1897,21 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
               if (impFrac < 0.55) {
                 const ff = 1 - impFrac / 0.55;
                 ctx.globalAlpha = ff;
-                ctx.fillStyle = "#FFF1A8";
-                const sz = Math.max(3, Math.round((isHeavy ? 9 : 6) * ff));
+                ctx.fillStyle = isHe ? "#FF922B" : "#FFF1A8";
+                const sz = Math.max(3, Math.round((v.isSecondary ? 4 : isHeavy ? 9 : 6) * ff));
                 ctx.fillRect(Math.round(tx + ox - sz / 2), Math.round(ty + oy - sz / 2), sz, sz);
-                ctx.fillStyle = "#FF6B35";
+                ctx.fillStyle = isHe ? "#E03131" : "#FF6B35";
                 for (let sp = 0; sp < 5; sp++) {
                   const sa = (sp / 5) * Math.PI * 2 + deterministicRand(vi + sp + k);
                   const sd = (1 - ff) * (isHeavy ? 18 : 12);
                   ctx.fillRect(Math.round(tx + ox + Math.cos(sa) * sd - 2), Math.round(ty + oy + Math.sin(sa) * sd - 2), 4, 4);
                 }
               }
-              // Rising dark smoke
-              ctx.globalAlpha = Math.max(0, (1 - impFrac) * 0.68);
-              ctx.fillStyle = "#334155";
+              // Rising dark smoke (thicker for HE impacts)
+              ctx.globalAlpha = Math.max(0, (1 - impFrac) * (isHe ? 0.8 : 0.65));
+              ctx.fillStyle = isHe ? "#27272A" : "#334155";
               const smokeY = Math.round(ty + oy - impFrac * 22);
-              const smokeSz = Math.round(4 + impFrac * 6);
+              const smokeSz = Math.round((isHe ? 6 : 4) + impFrac * 6);
               ctx.fillRect(Math.round(tx + ox - smokeSz / 2), smokeY, smokeSz, smokeSz);
               ctx.restore();
             }
@@ -1897,8 +1994,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     inspectedEnemyId,
     targetShipId,
     plannedTargetsByShip,
+    plannedSecondaryTargetsByShip,
     targetLockLabel,
+    secondaryLockLabel,
     selectedShipRangeHex,
+    selectedShipSecondaryRangeHex,
     weather,
     atlas,
     mapBounds.cx,
@@ -2011,6 +2111,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
+    if (interactionMode === "secondary_target") {
+      if (hitEnemy && onSelectSecondaryEnemy) {
+        onSelectSecondaryEnemy(hitEnemy.id);
+        return;
+      }
+      onCancelAimMode?.();
+      return;
+    }
+
     if (interactionMode === "interrupt_shift_fire") {
       if (hitEnemy && onSelectEnemy) {
         onSelectEnemy(hitEnemy.id);
@@ -2037,9 +2146,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       onSelectShip(hitFriendly.id);
       return;
     }
-    if (hitEnemy && onSelectEnemy) {
-      onSelectEnemy(hitEnemy.id);
-      return;
+    if (hitEnemy) {
+      if (e.shiftKey && onSelectSecondaryEnemy) {
+        onSelectSecondaryEnemy(hitEnemy.id);
+        return;
+      }
+      if (onSelectEnemy) {
+        onSelectEnemy(hitEnemy.id);
+        return;
+      }
     }
 
     if (interactionMode === "move" && selectedShip && onSelectMoveOption && hoveredMove) {
@@ -2089,6 +2204,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         onContextMenu={(e) => {
           if (
             interactionMode === "torpedo" ||
+            interactionMode === "secondary_target" ||
             interactionMode === "interrupt_torpedo" ||
             interactionMode === "interrupt_shift_fire"
           ) {

@@ -12,6 +12,8 @@ import type {
   ReplayCommandEntry,
   RoomMemberState,
   RoomToClientMsg,
+  SalvoMode,
+  SecondaryStance,
   ShellPreference,
   ShipBlueprintConfig,
   ShipOrder,
@@ -48,13 +50,17 @@ import {
   getNextTelegraphDown,
   getNextTelegraphUp,
   getPredictedLaunchPose,
+  getShipMainTurrets,
+  getShipSecondaryState,
   getShipTorpedoMounts,
+  secondaryEffectiveRange,
   simulateShipPath,
   simulateTorpedoInterceptAnimation,
   type EmergencyMapPreview,
   type GunneryHitEstimate,
   type ReachableMoveOption,
 } from "../canvas/tacticalPreview";
+import { ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
 import { roomWsUrl } from "../lib/api";
@@ -114,7 +120,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [roomClosedReason, setRoomClosedReason] = useState<"waiting_timeout" | "empty_timeout" | null>(null);
 
   // Interactive map planning state
-  const [planningAimMode, setPlanningAimMode] = useState<"move" | "torpedo">("move");
+  const [planningAimMode, setPlanningAimMode] = useState<"move" | "torpedo" | "secondary_target">("move");
   const [torpDraftMode, setTorpDraftMode] = useState<TorpedoSpreadMode>("Narrow");
   const [torpDraftSpeed, setTorpDraftSpeed] = useState<TorpedoSpeedSetting>("Standard");
   const [torpDraftSalvoMode, setTorpDraftSalvoMode] = useState<TorpedoSalvoMode>("FullBroadside");
@@ -191,6 +197,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             hits: p.hits,
             isSecondary: Boolean(p.is_secondary),
             caliberMm: p.caliber_mm ?? 203,
+            shellType: p.shell_type ?? null,
+            citadels: p.citadels ?? 0,
+            bounces: p.bounces ?? 0,
+            overpens: p.overpens ?? 0,
             attackerIsMine: isMine,
             spawnTimeMs: now,
           });
@@ -295,7 +305,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (planningAimMode === "torpedo") {
+      if (planningAimMode === "torpedo" || planningAimMode === "secondary_target") {
         setPlanningAimMode("move");
       }
       if (selectedTorpedoId !== null) {
@@ -815,6 +825,26 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return map;
   }, [view, shipOrders]);
 
+  const plannedSecondaryTargetsByShip = useMemo((): Record<
+    number,
+    { stance: SecondaryStance; priorityTarget: number | null }
+  > => {
+    const map: Record<number, { stance: SecondaryStance; priorityTarget: number | null }> = {};
+    if (!view) return map;
+    for (const s of view.friendly_ships) {
+      const ord = shipOrders[s.id];
+      const stance: SecondaryStance = ord?.cease_fire
+        ? "HoldFire"
+        : (ord?.secondary_stance ?? s.secondary_stance ?? "Auto");
+      const priorityTarget =
+        ord?.secondary_priority_target !== undefined
+          ? ord.secondary_priority_target
+          : (s.secondary_priority_target ?? null);
+      map[s.id] = { stance, priorityTarget };
+    }
+    return map;
+  }, [view, shipOrders]);
+
   // Live torpedo aiming origin (Planning or Interrupt) with enemy & friendly predicted tracks
   const torpedoAimOrigin = useMemo((): TorpedoAimOrigin | null => {
     if (!view) return null;
@@ -940,7 +970,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const canvasInteractionMode: CanvasInteractionMode = (() => {
     if (phaseKind === "planning" && !submittedWait && selectedShip) {
-      return planningAimMode === "torpedo" ? "torpedo" : "move";
+      if (planningAimMode === "torpedo") return "torpedo";
+      if (planningAimMode === "secondary_target") return "secondary_target";
+      return "move";
     }
     if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
       if (interruptSubMode === "torpedo") return "interrupt_torpedo";
@@ -1377,6 +1409,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const selectedGun = selectedShip
     ? catalog.guns.find((g) => g.id === selectedShip.design.main_gun_id)
     : null;
+  const selectedSecondaryGun =
+    selectedShip && selectedShip.design.hull.secondary_gun_id
+      ? catalog.guns.find((g) => g.id === selectedShip.design.hull.secondary_gun_id) ?? null
+      : null;
+  const selectedSecondaryRangeHex =
+    selectedSecondaryGun && selectedShip && selectedShip.design.hull.secondary_barrels > 0
+      ? secondaryEffectiveRange(selectedSecondaryGun.caliber_mm, selectedSecondaryGun.max_range_hex)
+      : 0;
 
   const resolveTriggerTarget = (trigger: InterruptTrigger): HighlightedTarget | null => {
     if (!view) return null;
@@ -1432,6 +1472,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       view.weather,
       view.smoke_cells,
       view.friendly_flights,
+      selectedSecondaryGun,
     );
   };
 
@@ -1442,6 +1483,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const cls = "design" in enemy ? enemy.design.hull.ship_class : enemy.ship_class;
     const label = "design" in enemy ? enemy.design.name : `${dict.shipClasses[cls] ?? cls} #${enemy.id}`;
     const pct = Math.round(est.hitChance * 100);
+    const zoneLbl = dict.armorZoneLabels[est.armorZone] ?? est.armorZone;
+    const zoneColor =
+      est.armorZone === "belt" || est.armorZone === "deck"
+        ? "#8EFCE6"
+        : est.armorZone === "immune"
+          ? "#FFE28A"
+          : est.armorZone === "overpen"
+            ? "#FFAD66"
+            : "#FF8787";
     return (
       <div>
         <div style={{ color: "#FFE28A", marginBottom: 2 }}>{label}</div>
@@ -1452,11 +1502,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           {est.inRange ? `${dict.hitChanceLabel}: ${pct}%` : dict.outOfRangeTag}
         </div>
         {est.inRange && (
-          <div style={{ fontSize: 10, color: "#CBD7DF", fontWeight: 500, marginTop: 2 }}>
-            {dict.barrelsTag}: {est.activeBarrels}
-            {est.crossingT ? ` · ${dict.crossingTTag}` : ""}
-            {est.smokePenalty > 0 ? ` · ${dict.smokePenaltyTag}` : ""}
-            {est.straddleBonus > 0 ? ` · ${dict.straddleTag} +${Math.round(est.straddleBonus * 100)}%` : ""}
+          <>
+            <div style={{ fontSize: 10, marginTop: 2, color: zoneColor, fontWeight: 700 }}>
+              [{est.expectedShell}] {zoneLbl}
+            </div>
+            <div style={{ fontSize: 10, color: "#CBD7DF", fontWeight: 500, marginTop: 1 }}>
+              {dict.barrelsTag}: {est.activeBarrels} ({est.readyTurrets}/{est.totalOperationalTurrets})
+              {est.traversingTurrets > 0 ? ` · ${dict.turretTraversingTag} ${est.traversingTurrets}` : ""}
+              {est.crossingT ? ` · ${dict.crossingTTag}` : ""}
+              {est.smokePenalty > 0 ? ` · ${dict.smokePenaltyTag}` : ""}
+              {est.straddleBonus > 0 ? ` · ${dict.straddleTag} +${Math.round(est.straddleBonus * 100)}%` : ""}
+            </div>
+          </>
+        )}
+        {est.inSecondaryRange && (
+          <div style={{ fontSize: 10, color: "#F4C259", fontWeight: 700, marginTop: 2 }}>
+            {dict.secondaryInRangeTag} ({est.secondarySide === "Port" ? dict.torpPortSlot : dict.torpStbdSlot} {est.secondaryBarrelsReady}×)
           </div>
         )}
       </div>
@@ -1584,8 +1645,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               inspectedEnemyId={inspectedEnemyId}
               targetShipId={currentOrder.primary_target ?? null}
               plannedTargetsByShip={plannedTargetsByShip}
+              plannedSecondaryTargetsByShip={plannedSecondaryTargetsByShip}
               targetLockLabel={dict.targetLockLabel}
+              secondaryLockLabel={dict.secondaryLockLabel}
               selectedShipRangeHex={selectedGun?.max_range_hex ?? 12}
+              selectedShipSecondaryRangeHex={selectedSecondaryRangeHex}
               weather={view.weather}
               windDir={view.wind_dir}
               interactionMode={canvasInteractionMode}
@@ -1612,6 +1676,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               onSelectShip={(sid) => {
                 setInspectedEnemyId(null);
                 handleSelectShip(sid);
+              }}
+              onSelectSecondaryEnemy={(enemyId) => {
+                if (selectedShip && phaseKind === "planning") {
+                  patchOrder(selectedShip.id, {
+                    secondary_stance: "PriorityTarget",
+                    secondary_priority_target: enemyId,
+                  });
+                  setPlanningAimMode("move");
+                }
               }}
               onSelectEnemy={(enemyId) => {
                 if (phaseKind === "interrupt" && interruptSubMode === "shift_fire" && interruptMenuShipId !== null) {
@@ -2100,6 +2173,38 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               <div style={{ fontSize: 12, color: "#4A6572" }}>{dict.noShipSelected}</div>
             ) : (
               <div style={{ fontSize: 12 }}>
+                <ShipPixelHullPreview
+                  ship={selectedShip}
+                  dict={dict}
+                  onToggleTorpedoAim={
+                    phaseKind === "planning" &&
+                    !submittedWait &&
+                    Boolean(findShipTorpedoDef(selectedShip, catalog))
+                      ? () =>
+                          setPlanningAimMode((m) => (m === "torpedo" ? "move" : "torpedo"))
+                      : undefined
+                  }
+                  onCycleSecondaryStance={
+                    phaseKind === "planning" &&
+                    !submittedWait &&
+                    selectedShip.design.hull.secondary_barrels > 0
+                      ? () => {
+                          const cur: SecondaryStance =
+                            currentOrder.secondary_stance ??
+                            selectedShip.secondary_stance ??
+                            "Auto";
+                          const next: SecondaryStance =
+                            cur === "Auto"
+                              ? "PriorityTarget"
+                              : cur === "PriorityTarget"
+                                ? "HoldFire"
+                                : "Auto";
+                          patchOrder(selectedShip.id, { secondary_stance: next });
+                        }
+                      : undefined
+                  }
+                />
+
                 <div className="mono" style={{ marginBottom: 8, color: "#4A6572" }}>
                   {dict.structureLabel}: {Math.round(selectedShip.structure)}/{selectedShip.max_structure} ·{" "}
                   {dict.buoyancyLabel}: {Math.round(selectedShip.buoyancy)}/{selectedShip.max_buoyancy}
@@ -2119,7 +2224,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       borderLeft: "3px solid #A67C2E",
                     }}
                   >
-                    {planningAimMode === "torpedo" ? dict.torpAimingHint : dict.moveHint}
+                    {planningAimMode === "torpedo"
+                      ? dict.torpAimingHint
+                      : planningAimMode === "secondary_target"
+                        ? dict.secondaryHint
+                        : dict.moveHint}
                   </div>
                 )}
 
@@ -2220,6 +2329,179 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     {dict.emitSmokeLabel}
                   </label>
                 </div>
+
+                {(() => {
+                  const mainTurrets = getShipMainTurrets(selectedShip);
+                  const activeSalvo: SalvoMode =
+                    currentOrder.salvo_mode ?? selectedShip.salvo_mode ?? "FullSalvo";
+                  const secState = getShipSecondaryState(selectedShip);
+                  const activeSecStance: SecondaryStance =
+                    currentOrder.secondary_stance ?? selectedShip.secondary_stance ?? "Auto";
+                  const activeSecTarget =
+                    currentOrder.secondary_priority_target !== undefined
+                      ? currentOrder.secondary_priority_target
+                      : (selectedShip.secondary_priority_target ?? null);
+                  const canEdit = phaseKind === "planning" && !submittedWait;
+
+                  return (
+                    <div
+                      style={{
+                        borderTop: "1px solid #E5EDF2",
+                        paddingTop: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <div className="between" style={{ marginBottom: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                          {dict.salvoModeLabel}
+                        </span>
+                        <div className="fc-toggle-row" style={{ marginBottom: 0 }}>
+                          {(["FullSalvo", "HalfSalvo"] as const).map((mode) => (
+                            <button
+                              key={mode}
+                              type="button"
+                              className={`btn btn-sm ${activeSalvo === mode ? "btn-primary" : "btn-navy"}`}
+                              style={{ padding: "1px 6px", fontSize: 10.5 }}
+                              disabled={
+                                !canEdit || (mode === "HalfSalvo" && mainTurrets.length < 2)
+                              }
+                              onClick={() => patchOrder(selectedShip.id, { salvo_mode: mode })}
+                            >
+                              {dict.salvoModes[mode] ?? mode}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {mainTurrets.length > 0 && (
+                        <div style={{ marginBottom: 6 }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#4A6572", marginBottom: 3 }}>
+                            {dict.mainTurretsLabel} ({mainTurrets.filter((t) => (t.status ?? "Operational") === "Operational").length}/{mainTurrets.length})
+                          </div>
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 3 }}>
+                            {mainTurrets.map((t, idx) => {
+                              const statusObj = t.status ?? "Operational";
+                              const isDestroyed = statusObj === "Destroyed";
+                              const isJammed = typeof statusObj === "object" && "Jammed" in statusObj;
+                              const travPulses = t.traverse_pulses_left ?? 0;
+                              const isTrav = !isDestroyed && !isJammed && travPulses > 0;
+                              const cls = isDestroyed
+                                ? "destroyed"
+                                : isJammed
+                                  ? "jammed"
+                                  : isTrav
+                                    ? "traversing"
+                                    : "ready";
+                              const stateLbl = isDestroyed
+                                ? dict.turretStates.Destroyed ?? "Destroyed"
+                                : isJammed
+                                  ? `${dict.turretStates.Jammed ?? "Jammed"} (${statusObj.Jammed.turns_left}T)`
+                                  : isTrav
+                                    ? `${dict.turretStates.Traversing ?? "Traversing"} (${travPulses}P)`
+                                    : dict.turretStates.Operational ?? "Operational";
+                              const mountLbl = dict.turretMounts[t.mount] ?? t.mount;
+                              const suffix = isJammed
+                                ? `·${statusObj.Jammed.turns_left}T`
+                                : isTrav
+                                  ? `·${travPulses}P`
+                                  : "";
+                              return (
+                                <span
+                                  key={`${t.label}-${idx}`}
+                                  className={`turret-chip ${cls}`}
+                                  title={`${t.label}×${t.barrels} · ${mountLbl} · ${stateLbl}`}
+                                >
+                                  {t.label}×{t.barrels}
+                                  {suffix}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedShip.design.hull.secondary_barrels > 0 && (
+                        <div
+                          style={{
+                            borderTop: "1px dashed #CBD7DF",
+                            paddingTop: 6,
+                            marginTop: 6,
+                          }}
+                        >
+                          <div className="between" style={{ marginBottom: 4 }}>
+                            <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                              {dict.secondaryBatteryLabel}
+                            </span>
+                            <span className="mono" style={{ fontSize: 10.5, color: "#4A6572" }}>
+                              {dict.torpPortSlot} {secState.port.operational}/{secState.port.total_barrels} ·{" "}
+                              {dict.torpStbdSlot} {secState.starboard.operational}/{secState.starboard.total_barrels}
+                            </span>
+                          </div>
+
+                          <div className="fc-toggle-row">
+                            <span style={{ fontSize: 10.5, color: "#4A6572", marginRight: 2 }}>
+                              {dict.secondaryStanceLabel}:
+                            </span>
+                            {(["Auto", "PriorityTarget", "HoldFire"] as const).map((stance) => (
+                              <button
+                                key={stance}
+                                type="button"
+                                className={`btn btn-sm ${activeSecStance === stance ? "btn-primary" : "btn-navy"}`}
+                                style={{ padding: "1px 6px", fontSize: 10 }}
+                                disabled={!canEdit}
+                                onClick={() =>
+                                  patchOrder(selectedShip.id, { secondary_stance: stance })
+                                }
+                              >
+                                {dict.secondaryStances[stance] ?? stance}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="row" style={{ gap: 4, marginBottom: 3, alignItems: "center" }}>
+                            <select
+                              className="select"
+                              style={{ flex: 1, fontSize: 11, padding: "2px 4px" }}
+                              disabled={!canEdit}
+                              value={activeSecTarget ?? ""}
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : null;
+                                patchOrder(selectedShip.id, {
+                                  secondary_priority_target: val,
+                                  ...(val !== null ? { secondary_stance: "PriorityTarget" as SecondaryStance } : {}),
+                                });
+                              }}
+                            >
+                              <option value="">{dict.noneOption}</option>
+                              {(view?.spotted_enemies ?? []).map((en) => (
+                                <option key={en.id} value={en.id}>
+                                  {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${planningAimMode === "secondary_target" ? "btn-primary" : "btn-navy"}`}
+                              style={{ fontSize: 10.5, padding: "2px 6px", whiteSpace: "nowrap" }}
+                              disabled={!canEdit}
+                              onClick={() =>
+                                setPlanningAimMode((m) =>
+                                  m === "secondary_target" ? "move" : "secondary_target",
+                                )
+                              }
+                            >
+                              {dict.secondaryPickBtn}
+                            </button>
+                          </div>
+
+                          <div style={{ fontSize: 10, color: "#64748B", lineHeight: 1.3 }}>
+                            {dict.secondaryHint}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {selectedShip && findShipTorpedoDef(selectedShip, catalog) && (() => {
                   const mounts = getShipTorpedoMounts(selectedShip);

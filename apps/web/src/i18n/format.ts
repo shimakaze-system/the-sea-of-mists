@@ -101,6 +101,8 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "magazine_detonation":
     case "air_shot_down_by_aa":
     case "fighter_shot_down_flight":
+    case "turret_damaged":
+    case "secondary_damaged":
       return "danger";
     case "torpedo_launch":
     case "aerial_torpedo_drop":
@@ -197,6 +199,22 @@ export function formatPulseEvent(
         hits: p.hits,
         shots: p.shots,
       });
+    case "turret_damaged":
+      return interpolate(
+        p.destroyed ? dict.logEvents.turret_destroyed : dict.logEvents.turret_jammed,
+        {
+          ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+          turret: p.turret_label,
+        },
+      );
+    case "secondary_damaged":
+      return interpolate(
+        p.destroyed ? dict.logEvents.secondary_destroyed : dict.logEvents.secondary_jammed,
+        {
+          ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+          side: p.side === "Port" ? dict.torpPortSlot : dict.torpStbdSlot,
+        },
+      );
     case "air_shot_down_by_aa":
       return interpolate(dict.logEvents.air_shot_down_by_aa, {
         flight: p.flight_id,

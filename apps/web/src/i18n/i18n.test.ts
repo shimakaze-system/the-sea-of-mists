@@ -114,6 +114,16 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
         expect(dict.torpMountKinds[mk], `${lang}.torpMountKinds.${mk}`).toBeTruthy();
       for (const cls of ["BB", "BC", "CA", "CL", "DD", "CV", "Merchant"])
         expect(dict.shipClasses[cls], `${lang}.shipClasses.${cls}`).toBeTruthy();
+      for (const sm of ["FullSalvo", "HalfSalvo"])
+        expect(dict.salvoModes[sm], `${lang}.salvoModes.${sm}`).toBeTruthy();
+      for (const st of ["Auto", "PriorityTarget", "HoldFire"])
+        expect(dict.secondaryStances[st], `${lang}.secondaryStances.${st}`).toBeTruthy();
+      for (const ts of ["Operational", "Traversing", "Jammed", "Destroyed"])
+        expect(dict.turretStates[ts], `${lang}.turretStates.${ts}`).toBeTruthy();
+      for (const tm of ["Fore", "Aft", "Midship", "PortWing", "StarboardWing"])
+        expect(dict.turretMounts[tm], `${lang}.turretMounts.${tm}`).toBeTruthy();
+      for (const az of ["belt", "deck", "immune", "overpen", "he"])
+        expect(dict.armorZoneLabels[az], `${lang}.armorZoneLabels.${az}`).toBeTruthy();
     }
   });
 });

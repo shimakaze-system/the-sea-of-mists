@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use crate::gunnery::{default_main_turrets, parse_main_turret_layout, MainTurretSpec};
 use crate::hex::Facing;
 use crate::toml_lite::{
     opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str, req_str_array,
@@ -240,6 +241,8 @@ pub struct HullDef {
     pub fore_turrets: u32,
     pub aft_turrets: u32,
     pub barrels_per_turret: u32,
+    #[serde(default)]
+    pub main_turrets: Vec<MainTurretSpec>,
     pub secondary_gun_id: String,
     pub secondary_barrels: u32,
     pub torpedo_id: String,
@@ -419,6 +422,19 @@ impl DataRegistry {
                 barrels_per_turret: req_u32(t, "barrels_per_turret")?,
                 secondary_gun_id: req_str(t, "secondary_gun_id")?,
                 secondary_barrels: req_u32(t, "secondary_barrels")?,
+                main_turrets: {
+                    let layout = opt_str(t, "main_turret_layout")?.unwrap_or_default();
+                    let parsed = parse_main_turret_layout(&layout)?;
+                    if parsed.is_empty() {
+                        default_main_turrets(
+                            req_u32(t, "fore_turrets")?,
+                            req_u32(t, "aft_turrets")?,
+                            req_u32(t, "barrels_per_turret")?,
+                        )
+                    } else {
+                        parsed
+                    }
+                },
                 torpedo_id: req_str(t, "torpedo_id")?,
                 torpedo_tubes: req_u32(t, "torpedo_tubes")?,
                 torpedo_salvos: req_u8(t, "torpedo_salvos")?,
