@@ -2,7 +2,7 @@ import React from "react";
 import type { UserProfile } from "@som/protocol";
 import { LANG_OPTIONS, type LangCode, type TranslationDict } from "../i18n";
 
-export type RouteView = "lobby" | "dockyard" | "replay" | "leaderboard" | "battle";
+export type RouteView = "lobby" | "dockyard" | "replay" | "leaderboard" | "battle" | "tutorial";
 
 interface HeaderBarProps {
   dict: TranslationDict;
@@ -39,6 +39,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           onClick={() => onNavigate("/")}
         >
           {dict.navLobby}
+        </button>
+        <button
+          className={`nav-btn ${route === "tutorial" ? "active" : ""}`}
+          onClick={() => onNavigate("/tutorial")}
+        >
+          {dict.navTutorial}
         </button>
         <button
           className={`nav-btn ${route === "dockyard" ? "active" : ""}`}

@@ -72,3 +72,22 @@ weather_schedule = [
     "16:Night",
     "22:LightMist",
 ]
+
+[[scenario]]
+id = "tutorial"
+name = "全机制教学演习"
+mode = "meeting"
+map_width = 30
+map_height = 20
+turn_limit = 20
+tp_budget = 1200
+wind_dir = 1
+wind_strength = 2
+objective_vp_per_turn = 15
+weather_schedule = [
+    "1:LightMist",
+    "3:Clear",
+    "5:Night",
+    "8:DenseFog",
+    "11:LightMist",
+]

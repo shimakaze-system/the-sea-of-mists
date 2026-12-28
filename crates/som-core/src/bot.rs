@@ -145,6 +145,7 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                         mode: TorpedoSpreadMode::Narrow,
                         speed_setting: TorpedoSpeedSetting::Standard,
                         salvo_mode: TorpedoSalvoMode::FullBroadside,
+                        mount_id: None,
                         pulse: 2,
                     });
                 }

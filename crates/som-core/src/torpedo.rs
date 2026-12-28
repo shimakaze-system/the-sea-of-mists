@@ -112,6 +112,8 @@ pub struct TorpedoLaunchOrder {
     pub speed_setting: TorpedoSpeedSetting,
     #[serde(default)]
     pub salvo_mode: TorpedoSalvoMode,
+    #[serde(default)]
+    pub mount_id: Option<u8>,
     pub pulse: u8,
 }
 

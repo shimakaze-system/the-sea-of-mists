@@ -1193,6 +1193,7 @@ mod tests {
                 mode: TorpedoSpreadMode::Narrow,
                 speed_setting: TorpedoSpeedSetting::HighSpeed,
                 salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: None,
                 pulse: 1,
             },
             TorpedoLaunchOrder {
@@ -1200,6 +1201,7 @@ mod tests {
                 mode: TorpedoSpreadMode::Wide,
                 speed_setting: TorpedoSpeedSetting::Standard,
                 salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: None,
                 pulse: 2,
             },
         ];
@@ -1220,6 +1222,152 @@ mod tests {
             .map(|t| t.salvo_id)
             .collect();
         assert_eq!(salvo_ids.len(), 2);
+    }
+
+    #[test]
+    fn multi_mount_single_shot_same_broadside_and_dedup() {
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoLaunchOrder, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![ShipBlueprintConfig::stock("Fubuki-Test", "dd_fubuki")];
+        let red = vec![ShipBlueprintConfig::stock("Target-DD", "dd_v_and_w")];
+        let mut eng = BattleEngine::new(reg, "meeting", &blue, &red, 42).unwrap();
+        let dd_id = eng.state.ships[0].id;
+        let dd_facing = eng.state.ships[0].facing;
+        assert_eq!(eng.state.ships[0].torpedo_mounts.len(), 3);
+
+        // Queue 3 SingleMount orders on the SAME Starboard broadside across pulses 1, 3, 5
+        // plus a duplicate mount_id=0 that must be ignored.
+        let stbd = Dir12::from_facing(dd_facing).rotate(3);
+        let mut ord = ShipOrder::hold(dd_id);
+        ord.launch_torpedoes = vec![
+            TorpedoLaunchOrder {
+                dir: stbd,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: Some(0),
+                pulse: 1,
+            },
+            TorpedoLaunchOrder {
+                dir: stbd,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: Some(0),
+                pulse: 2,
+            },
+            TorpedoLaunchOrder {
+                dir: stbd,
+                mode: TorpedoSpreadMode::Wide,
+                speed_setting: TorpedoSpeedSetting::HighSpeed,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: Some(1),
+                pulse: 3,
+            },
+            TorpedoLaunchOrder {
+                dir: stbd,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: Some(2),
+                pulse: 5,
+            },
+        ];
+        eng.submit_orders(0, TurnOrders { ship_orders: vec![ord], coordinated_actions: vec![] }).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        for _ in 0..24 {
+            match eng.phase().clone() {
+                Phase::Resolving { .. } => {
+                    eng.step().unwrap();
+                }
+                Phase::InterruptPause { pending_sides, .. } => {
+                    for s in 0..2 {
+                        if pending_sides[s] {
+                            eng.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        let dd_after = eng.state.ships.iter().find(|s| s.id == dd_id).unwrap();
+        assert_eq!(dd_after.torpedo_mounts.iter().filter(|m| !m.loaded).count(), 3);
+        let salvo_ids: std::collections::BTreeSet<u32> = eng
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.source_ship_id == dd_id)
+            .map(|t| t.salvo_id)
+            .collect();
+        assert_eq!(salvo_ids.len(), 3, "duplicate mount_id=0 must be deduplicated");
+    }
+
+    #[test]
+    fn cruiser_four_mount_dual_side_single_shot_and_tutorial_scenario() {
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoLaunchOrder, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        assert!(reg.scenario("tutorial").is_ok());
+
+        let blue = vec![
+            ShipBlueprintConfig::stock("Myoko-Test", "ca_myoko"),
+            ShipBlueprintConfig::stock("Screen-DD", "dd_v_and_w"),
+        ];
+        let red = vec![ShipBlueprintConfig::stock("Target-DD", "dd_v_and_w")];
+        let mut eng = BattleEngine::new_with_budgets(reg, "tutorial", &blue, &red, 1200, 1200, 99).unwrap();
+        assert_eq!(eng.state.sides[0].cp, CP_INITIAL + 4);
+        assert_eq!(eng.state.sides[1].cp, CP_INITIAL);
+
+        let ca_id = eng.state.ships[0].id;
+        let ca_facing = eng.state.ships[0].facing;
+        let mounts = eng.state.ships[0].torpedo_mounts.clone();
+        assert_eq!(mounts.len(), 4);
+
+        let port = Dir12::from_facing(ca_facing).rotate(-3);
+        let stbd = Dir12::from_facing(ca_facing).rotate(3);
+        let mut ord = ShipOrder::hold(ca_id);
+        ord.launch_torpedoes = mounts
+            .iter()
+            .enumerate()
+            .map(|(i, m)| TorpedoLaunchOrder {
+                dir: if m.kind.can_fire_side(crate::torpedo::TorpedoSide::Port) { port } else { stbd },
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                mount_id: Some(m.id),
+                pulse: (i as u8) + 1,
+            })
+            .collect();
+        eng.submit_orders(0, TurnOrders { ship_orders: vec![ord], coordinated_actions: vec![] }).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        for _ in 0..24 {
+            match eng.phase().clone() {
+                Phase::Resolving { .. } => {
+                    eng.step().unwrap();
+                }
+                Phase::InterruptPause { pending_sides, .. } => {
+                    for s in 0..2 {
+                        if pending_sides[s] {
+                            eng.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+        let ca_after = eng.state.ships.iter().find(|s| s.id == ca_id).unwrap();
+        assert_eq!(ca_after.torpedo_mounts.iter().filter(|m| !m.loaded).count(), 4);
+        let salvo_ids: std::collections::BTreeSet<u32> = eng
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.source_ship_id == ca_id)
+            .map(|t| t.salvo_id)
+            .collect();
+        assert_eq!(salvo_ids.len(), 4);
     }
 
     #[test]

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { CatalogData, GunDef, ShipState, SpottedEnemyView, TorpedoDef } from "@som/protocol";
+import type {
+  CatalogData,
+  GunDef,
+  ShipState,
+  SpottedEnemyView,
+  TorpedoDef,
+  TorpedoMountState,
+} from "@som/protocol";
 import {
   HEX_DIRS,
   hexLineTo,
@@ -20,6 +27,8 @@ import {
   computeTorpedoPreview,
   estimateGunneryHit,
   evaluateArmorZone,
+  getEligibleMountsForDir12,
+  groupTorpedoMounts,
   secondaryEffectiveRange,
   simulateTorpedoInterceptAnimation,
   stepTelegraph,
@@ -542,5 +551,67 @@ describe("tacticalPreview rules parity", () => {
     const estDd = estimateGunneryHit(bb, gun381, tgtDd, "Clear", [], [], sec152);
     expect(estDd.expectedShell).toBe("HE");
     expect(estDd.armorZone).toBe("he");
+  });
+
+  it("groups torpedo mounts by launcher side and targets explicit mountId in SingleMount previews", () => {
+    const mounts: TorpedoMountState[] = [
+      { id: 0, kind: "Port", tubes: 3, loaded: true, reload_progress: 0, reload_used: false },
+      { id: 1, kind: "Port", tubes: 3, loaded: false, reload_progress: 2, reload_used: false },
+      { id: 2, kind: "Starboard", tubes: 3, loaded: true, reload_progress: 0, reload_used: false },
+      { id: 3, kind: "Centerline", tubes: 4, loaded: true, reload_progress: 0, reload_used: false },
+    ];
+    const groups = groupTorpedoMounts(mounts);
+    expect(groups.map((g) => g.key)).toEqual(["Centerline", "Port", "Starboard"]);
+    expect(groups[0].items.map((x) => x.mount.id)).toEqual([3]);
+    expect(groups[1].items.map((x) => [x.mount.id, x.groupIndex])).toEqual([
+      [0, 1],
+      [1, 2],
+    ]);
+    expect(groups[2].items.map((x) => x.mount.id)).toEqual([2]);
+
+    // Facing 0 (North): Starboard beam is dir12=3 (East); Port mount #0 cannot fire East
+    expect(getEligibleMountsForDir12(mounts, 0, 3, "SingleMount", 0)).toEqual([]);
+    expect(getEligibleMountsForDir12(mounts, 0, 3, "SingleMount", 2).map((m) => m.id)).toEqual([2]);
+    expect(getEligibleMountsForDir12(mounts, 0, 3, "SingleMount", 3).map((m) => m.id)).toEqual([3]);
+
+    const tdef: TorpedoDef = {
+      id: "torp_610",
+      name: "610mm",
+      speed_hex_per_turn: 4,
+      range_hex: 12,
+      damage_structure: 120,
+      damage_buoyancy: 140,
+      crit_chance: 0.25,
+    };
+    const centerPreview = computeTorpedoPreview(
+      offsetToHex(10, 10),
+      0,
+      3,
+      "Narrow",
+      tdef,
+      10,
+      30,
+      20,
+      2,
+      { salvoMode: "SingleMount", mountId: 3, mounts },
+    );
+    expect(centerPreview.valid).toBe(true);
+    expect(centerPreview.mountCount).toBe(1);
+    expect(centerPreview.tubeCount).toBe(4);
+
+    const wrongSidePreview = computeTorpedoPreview(
+      offsetToHex(10, 10),
+      0,
+      3,
+      "Narrow",
+      tdef,
+      10,
+      30,
+      20,
+      2,
+      { salvoMode: "SingleMount", mountId: 0, mounts },
+    );
+    expect(wrongSidePreview.valid).toBe(false);
+    expect(wrongSidePreview.mountCount).toBe(0);
   });
 });

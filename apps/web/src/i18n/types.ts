@@ -320,4 +320,46 @@ export interface TranslationDict {
   scenarios: Record<string, string>;
   presets: Record<string, string>;
   errors: Record<string, string>;
+  // Tutorial, grouped torpedo launchers, aviation, star shell, coordinated actions
+  navTutorial: string;
+  tutorialBannerTitle: string;
+  tutorialBannerDesc: string;
+  tutorialStartBtn: string;
+  tutorialStepProgress: string;
+  tutorialCompleted: string;
+  tutorialPrev: string;
+  tutorialNext: string;
+  tutorialCollapse: string;
+  tutorialExpand: string;
+  tutorialReset: string;
+  tutorialAllDone: string;
+  tutorialSteps: Record<
+    | "movement"
+    | "gunnery"
+    | "secondary"
+    | "torpedo_multi"
+    | "smoke_spotting"
+    | "aviation"
+    | "damage_control"
+    | "cp_coord"
+    | "interrupt_resolve"
+    | "weather_victory",
+    { title: string; body: string; task: string }
+  >;
+  torpMountGroups: Record<"Centerline" | "Port" | "Starboard", string>;
+  torpMountReady: string;
+  torpMountQueued: string;
+  torpMountReloading: string;
+  torpMountSpent: string;
+  torpMultiHint: string;
+  aviationLabel: string;
+  airMissionRecon: string;
+  airMissionCap: string;
+  airMissionStrike: string;
+  starShellLabel: string;
+  starShellFireBtn: string;
+  coordActionsTitle: string;
+  coordConcFire: string;
+  coordTorpWall: string;
+  coordDcPush: string;
 }

@@ -12,6 +12,12 @@ import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { LobbyPage, type LocalPveLaunchConfig } from "./pages/LobbyPage";
 import { ReplayPage } from "./pages/ReplayPage";
 import { getCatalog, initWasm } from "./wasm/engine";
+import {
+  TUTORIAL_BLUE_FLEET,
+  TUTORIAL_RED_FLEET,
+  TUTORIAL_SCENARIO_ID,
+  TUTORIAL_TP_BUDGET,
+} from "./lib/tutorial";
 
 interface ParsedRoute {
   view: RouteView;
@@ -22,6 +28,7 @@ interface ParsedRoute {
 
 function parsePath(pathname: string): ParsedRoute {
   const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] === "tutorial") return { view: "tutorial" };
   if (parts[0] === "dockyard") return { view: "dockyard" };
   if (parts[0] === "bp" && parts[1]) return { view: "dockyard", shareCode: parts[1] };
   if (parts[0] === "leaderboard") return { view: "leaderboard" };
@@ -128,7 +135,7 @@ export const App: React.FC = () => {
         <UpdateBanner
           dict={dict}
           newVersion={updateVersion}
-          inBattle={parsed.view === "battle"}
+          inBattle={parsed.view === "battle" || parsed.view === "tutorial"}
           onRefresh={() => window.location.reload()}
           onDismiss={() => setUpdateDismissed(true)}
         />
@@ -144,6 +151,7 @@ export const App: React.FC = () => {
             setLocalCfg(cfg);
             navigate("/battle/local");
           }}
+          onStartTutorial={() => navigate("/tutorial")}
           onEnterRoom={(roomId, pwd) => {
             setRoomPassword(pwd);
             navigate(`/room/${roomId}`);
@@ -160,13 +168,23 @@ export const App: React.FC = () => {
         />
       )}
 
-      {parsed.view === "battle" && (
+      {(parsed.view === "battle" || parsed.view === "tutorial") && (
         <BattlePage
           dict={dict}
           catalog={catalog}
           user={user}
           mode={parsed.roomId ? "online" : "local"}
-          localConfig={localCfg}
+          isTutorial={parsed.view === "tutorial"}
+          localConfig={
+            parsed.view === "tutorial"
+              ? {
+                  scenarioId: TUTORIAL_SCENARIO_ID,
+                  tpBudget: TUTORIAL_TP_BUDGET,
+                  blueFleet: TUTORIAL_BLUE_FLEET,
+                  redFleet: TUTORIAL_RED_FLEET,
+                }
+              : localCfg
+          }
           roomId={parsed.roomId}
           roomPassword={roomPassword}
           onExit={() => navigate("/")}

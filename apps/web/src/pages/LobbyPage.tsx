@@ -25,6 +25,7 @@ interface LobbyPageProps {
   user: UserProfile | null;
   onOpenAccount: () => void;
   onStartLocalPve: (cfg: LocalPveLaunchConfig) => void;
+  onStartTutorial: () => void;
   onEnterRoom: (roomId: string, password?: string) => void;
 }
 
@@ -34,14 +35,17 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   user,
   onOpenAccount,
   onStartLocalPve,
+  onStartTutorial,
   onEnterRoom,
 }) => {
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [online, setOnline] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const skirmishScenarios = catalog.scenarios.filter((s) => s.id !== "tutorial");
+
   // Local PvE setup
-  const [pveScenario, setPveScenario] = useState(catalog.scenarios[0]?.id ?? "meeting");
+  const [pveScenario, setPveScenario] = useState(skirmishScenarios[0]?.id ?? "meeting");
   const [pveTp, setPveTp] = useState(1000);
   const [pveBlueId, setPveBlueId] = useState("preset:rn_home_fleet");
   const [pveRedId, setPveRedId] = useState("preset:ijn_combined_fleet");
@@ -281,6 +285,36 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     <div className="page-container">
       {error && <div className="alert alert-error">{dict.errorPrefix}{error}</div>}
 
+      <section
+        className="card"
+        style={{
+          marginBottom: 16,
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          background: "linear-gradient(120deg, #0E1D2B 0%, #1B3B54 100%)",
+          color: "#FBF6EC",
+          borderColor: "var(--brass)",
+        }}
+      >
+        <div style={{ flex: "1 1 320px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+            <h2 className="card-title" style={{ color: "#FFE28A", margin: 0 }}>
+              {dict.tutorialBannerTitle}
+            </h2>
+            <span className="badge badge-green">10</span>
+          </div>
+          <p style={{ fontSize: 13, color: "#D6E2EA", margin: 0 }}>
+            {dict.tutorialBannerDesc}
+          </p>
+        </div>
+        <button className="btn btn-primary" onClick={onStartTutorial}>
+          {dict.tutorialStartBtn}
+        </button>
+      </section>
+
       <div className="grid-2" style={{ marginBottom: 16 }}>
         {/* Local PvE */}
         <section className="card">
@@ -298,7 +332,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 value={pveScenario}
                 onChange={(e) => setPveScenario(e.target.value)}
               >
-                {catalog.scenarios.map((s) => (
+                {skirmishScenarios.map((s) => (
                   <option key={s.id} value={s.id}>
                     {dict.scenarios[s.id] ?? s.name}
                   </option>
@@ -616,7 +650,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   value={roomScenario}
                   onChange={(e) => setRoomScenario(e.target.value)}
                 >
-                  {catalog.scenarios.map((s) => (
+                  {skirmishScenarios.map((s) => (
                     <option key={s.id} value={s.id}>
                       {dict.scenarios[s.id] ?? s.name}
                     </option>

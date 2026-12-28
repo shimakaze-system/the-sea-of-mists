@@ -95,6 +95,8 @@ pub struct ScheduledTorpedo {
     pub speed_setting: TorpedoSpeedSetting,
     #[serde(default)]
     pub salvo_mode: TorpedoSalvoMode,
+    #[serde(default)]
+    pub mount_id: Option<u8>,
     pub launch_pulse: u8,
     #[serde(default)]
     pub is_wall: bool,
