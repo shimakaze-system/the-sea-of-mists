@@ -514,7 +514,8 @@ export class BattleRoomDO extends DurableObject<Env> {
       const saved = await saveReplay(this.env, matchId, archive);
       replayStorage = saved.storage;
       replayKey = saved.key;
-    } catch {
+    } catch (err) {
+      console.error(err);
       // still record match row even if archive fails
     }
 
@@ -549,7 +550,8 @@ export class BattleRoomDO extends DurableObject<Env> {
           Date.now(),
         )
         .run();
-    } catch {
+    } catch (err) {
+      console.error(err);
       // ignore D1 errors on shutdown
     }
 

@@ -36,7 +36,8 @@ export async function saveReplay(
         },
       });
       return { storage: "r2", key };
-    } catch {
+    } catch (err) {
+      console.error(err);
       // Seamless fallback to D1 if R2 write fails on free-tier/misconfigured bucket.
     }
   }
