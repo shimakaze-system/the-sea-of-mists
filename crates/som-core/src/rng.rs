@@ -22,6 +22,9 @@ impl DeterministicRng {
     }
 
     pub fn from_state(state: [u64; 4]) -> Self {
+        if state == [0, 0, 0, 0] {
+            return Self::from_seed(0);
+        }
         Self { state }
     }
 

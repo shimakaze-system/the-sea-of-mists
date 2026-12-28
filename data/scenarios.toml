@@ -3,6 +3,7 @@
 [[scenario]]
 id = "meeting"
 name = "舰队遭遇战"
+mode = "meeting"
 map_width = 48
 map_height = 36
 turn_limit = 24
@@ -21,6 +22,7 @@ weather_schedule = [
 [[scenario]]
 id = "convoy"
 name = "护航与破交战"
+mode = "convoy"
 map_width = 54
 map_height = 38
 turn_limit = 28
@@ -28,6 +30,7 @@ tp_budget = 1000
 wind_dir = 2
 wind_strength = 2
 objective_vp_per_turn = 20
+convoy_merchants = 4
 weather_schedule = [
     "1:LightMist",
     "7:Rain",
@@ -38,6 +41,7 @@ weather_schedule = [
 [[scenario]]
 id = "breakthrough"
 name = "迷雾突围"
+mode = "breakthrough"
 map_width = 44
 map_height = 34
 turn_limit = 22
@@ -54,6 +58,7 @@ objective_vp_per_turn = 12
 [[scenario]]
 id = "sea_control"
 name = "航道控制战"
+mode = "sea_control"
 map_width = 50
 map_height = 38
 turn_limit = 26

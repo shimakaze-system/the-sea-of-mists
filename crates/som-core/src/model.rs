@@ -3,15 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use crate::aviation::{AirFlight, AirMission};
+use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{CritKind, DcPriority, ShellPreference};
-use crate::data::{ShipClass, WeatherKind};
-use crate::hex::{Facing, Hex};
+use crate::data::{ScenarioMode, ShipClass, WeatherKind};
+use crate::hex::{DepthLayer, Facing, Hex};
 use crate::json::{json_array, json_escape, json_f64, ToJson};
 use crate::refit::ValidatedShipDesign;
 use crate::spotting::DetectionTier;
 use crate::torpedo::{TorpedoSpread, TorpedoSpreadMode};
-use crate::weather::MistField;
+use crate::weather::{CoverDensity, MistField};
 
 pub const CP_INITIAL: u32 = 3;
 pub const CP_PER_TURN: u32 = 2;
@@ -52,7 +52,12 @@ impl Telegraph {
         let cur = self.as_u8() as i16;
         let tgt = target.as_u8() as i16;
         let delta = (tgt - cur).clamp(-(max_delta as i16), max_delta as i16);
-        Telegraph::from_u8((cur + delta) as u8)
+        let mut next = Telegraph::from_u8((cur + delta) as u8);
+        // Ch. 04 L32: Entering Flank requires already being at Full telegraph.
+        if next == Telegraph::Flank && self < Telegraph::Full {
+            next = Telegraph::Full;
+        }
+        next
     }
 
     pub fn speed_hex(self, ship_max_speed: u8) -> u8 {
@@ -74,12 +79,23 @@ pub enum TurnCmd {
 }
 
 #[derive(Clone, Debug)]
+pub struct ScheduledTorpedo {
+    pub source_ship_id: u32,
+    pub dir: Facing,
+    pub mode: TorpedoSpreadMode,
+    pub launch_pulse: u8,
+}
+
+#[derive(Clone, Debug)]
 pub struct ShipState {
     pub id: u32,
     pub side: usize,
     pub design: ValidatedShipDesign,
     pub pos: Hex,
     pub facing: Facing,
+    pub depth_layer: DepthLayer,
+    pub is_flagship: bool,
+    pub is_merchant: bool,
     pub telegraph: Telegraph,
     pub speed_hex: u8,
     pub last_positions: Vec<Hex>,
@@ -89,7 +105,8 @@ pub struct ShipState {
     pub max_structure: f64,
     pub buoyancy: f64,
     pub max_buoyancy: f64,
-    pub fire_stacks: u8, // 0..=4; 4 = Severe Fire full-ship shutdown
+    pub flooding_severity: u8, // 0..=3 active waterline leaks draining buoyancy per turn
+    pub fire_stacks: u8,       // 0..=4; 4 = Severe Fire full-ship shutdown
     pub alive: bool,
     pub disengaged: bool,
     pub magazine_detonated: bool,
@@ -98,38 +115,52 @@ pub struct ShipState {
     pub fore_turrets_ok: u32,
     pub aft_turrets_ok: u32,
     pub rudder_jam_turns: u8,
+    pub rudder_jam_dir: TurnCmd,
     pub rudder_damaged_turns: u8,
     pub boiler_damage_turns: u8,
     pub fc_damage_turns: u8,
+    pub flight_deck_damaged_turns: u8,
 
     // Turn interval & rudder lag state (in sub-pulses)
     pub pulses_since_turn: u8,
     pub pending_turn: Option<(TurnCmd, u8)>, // (dir, pulses_remaining)
     pub turning_cooldown_pulses: u8,
+    pub turned_this_planning: bool,
+    pub turned_sharply_this_turn: bool,
 
     // Gunnery & C2 state
     pub primary_target: Option<u32>,
+    pub secondary_target: Option<u32>,
     pub straddle_target: Option<u32>,
     pub straddle_bonus: f64,
+    pub straddled_this_turn: bool,
+    pub gun_reload_cooldown: u8,
     pub shell_pref: ShellPreference,
     pub fired_recently: bool,
+    pub fired_flash_pulses: u8,
     pub follow_leader_id: Option<u32>,
 
     // Consumables & aviation
     pub torpedo_salvos_left: u8,
     pub torpedo_reload_progress: u8,
+    pub deck_reload_used: bool,
     pub smoke_charges_left: u8,
     pub smoke_active: bool,
+    pub smoke_turns_left: u8,
+    pub star_shells_left: u8,
+    pub illuminated_turns: u8,
     pub floatplanes_left: u8,
     pub recon_flights_left: u8,
     pub torpedo_flights_left: u8,
     pub fighter_flights_left: u8,
+    pub rearming_flights: Vec<(AirKind, u8)>,
 
     // Damage control
     pub dc_priority: DcPriority,
     pub dc_boost_this_turn: bool,
     pub concentrated_fire_this_turn: bool,
     pub emergency_used_pulse: Option<u8>,
+    pub emergency_telegraph_used_turn: bool,
 }
 
 impl ShipState {
@@ -144,6 +175,21 @@ impl ShipState {
         let recon_flights_left = design.hull.carrier_recon_flights;
         let torpedo_flights_left = design.hull.carrier_torpedo_flights;
         let fighter_flights_left = design.hull.carrier_fighter_flights;
+        let is_flagship = design.is_flagship;
+        let is_merchant = design.hull.ship_class == ShipClass::Merchant;
+        let star_shells_left = if is_merchant {
+            0
+        } else if design.has_enhanced_illum {
+            4
+        } else {
+            2
+        };
+        let initial_tele = if is_merchant {
+            Telegraph::Slow
+        } else {
+            Telegraph::Half
+        };
+        let initial_speed = initial_tele.speed_hex(design.max_speed_hex);
 
         Self {
             id,
@@ -151,13 +197,17 @@ impl ShipState {
             design,
             pos,
             facing,
-            telegraph: Telegraph::Half,
-            speed_hex: 2,
+            depth_layer: DepthLayer::Surface,
+            is_flagship,
+            is_merchant,
+            telegraph: initial_tele,
+            speed_hex: initial_speed,
             last_positions: vec![pos],
             structure: max_structure,
             max_structure,
             buoyancy: max_buoyancy,
             max_buoyancy,
+            flooding_severity: 0,
             fire_stacks: 0,
             alive: true,
             disengaged: false,
@@ -165,36 +215,56 @@ impl ShipState {
             fore_turrets_ok,
             aft_turrets_ok,
             rudder_jam_turns: 0,
+            rudder_jam_dir: TurnCmd::Right,
             rudder_damaged_turns: 0,
             boiler_damage_turns: 0,
             fc_damage_turns: 0,
+            flight_deck_damaged_turns: 0,
             pulses_since_turn: 6, // Ready to turn on battle start
             pending_turn: None,
             turning_cooldown_pulses: 0,
+            turned_this_planning: false,
+            turned_sharply_this_turn: false,
             primary_target: None,
+            secondary_target: None,
             straddle_target: None,
             straddle_bonus: 0.0,
+            straddled_this_turn: false,
+            gun_reload_cooldown: 0,
             shell_pref: ShellPreference::Auto,
             fired_recently: false,
+            fired_flash_pulses: 0,
             follow_leader_id: None,
             torpedo_salvos_left,
             torpedo_reload_progress: 0,
+            deck_reload_used: false,
             smoke_charges_left,
             smoke_active: false,
+            smoke_turns_left: 0,
+            star_shells_left,
+            illuminated_turns: 0,
             floatplanes_left,
             recon_flights_left,
             torpedo_flights_left,
             fighter_flights_left,
+            rearming_flights: Vec::new(),
             dc_priority: DcPriority::Balanced,
             dc_boost_this_turn: false,
             concentrated_fire_this_turn: false,
             emergency_used_pulse: None,
+            emergency_telegraph_used_turn: false,
         }
     }
 
     pub fn effective_max_speed(&self) -> u8 {
-        let mut max_s = self.design.max_speed_hex;
+        if self.fire_stacks >= 4 {
+            return 0;
+        }
         let buoy_ratio = self.buoyancy / self.max_buoyancy.max(1.0);
+        if buoy_ratio < 0.15 {
+            return 0;
+        }
+        let mut max_s = self.design.max_speed_hex;
         if buoy_ratio < 0.60 {
             max_s = max_s.saturating_sub(1);
         }
@@ -204,20 +274,26 @@ impl ShipState {
         if self.boiler_damage_turns > 0 {
             max_s = max_s.saturating_sub(1);
         }
-        if self.fire_stacks >= 4 {
-            return 0;
-        }
         max_s.max(1)
+    }
+
+    /// Recomputes `speed_hex` from current telegraph and damage/flooding penalties.
+    pub fn sync_speed(&mut self) {
+        let eff_max = self.effective_max_speed();
+        self.speed_hex = self.telegraph.speed_hex(eff_max);
     }
 
     pub fn effective_turn_interval(&self) -> u8 {
         let mut interval = self.design.hull.turn_interval_pulses;
-        let sev_pen = self.design.hull.ship_class.severe_turn_penalty_pulses();
+        let sev_pen = self.design.severe_turn_penalty_pulses;
         let buoy_ratio = self.buoyancy / self.max_buoyancy.max(1.0);
-        if buoy_ratio < 0.30 || self.telegraph == Telegraph::Flank {
+        // Ch. 04 L52: DD does not suffer turn-interval penalty from Flank speed (only flooding/rudder).
+        let flank_pen = self.telegraph == Telegraph::Flank
+            && self.design.hull.ship_class != ShipClass::DD;
+        if buoy_ratio < 0.30 || flank_pen {
             interval = interval.saturating_add(sev_pen);
         }
-        if self.rudder_damaged_turns > 0 && self.design.hull.ship_class.is_capital_or_cv() {
+        if self.rudder_damaged_turns > 0 {
             interval = interval.saturating_add(sev_pen);
         }
         interval
@@ -227,8 +303,22 @@ impl ShipState {
         self.alive
             && !self.disengaged
             && self.fire_stacks < 4
+            && self.telegraph != Telegraph::Stop
+            && self.speed_hex > 0
             && self.rudder_jam_turns == 0
             && self.pending_turn.is_none()
+            && self.pulses_since_turn >= self.effective_turn_interval()
+    }
+
+    /// Emergency interrupt turn can override a previously queued `pending_turn` (Ch. 02 L70),
+    /// while still strictly respecting minimum turn interval, rudder jam, stop, and severe fire.
+    pub fn can_emergency_turn_now(&self) -> bool {
+        self.alive
+            && !self.disengaged
+            && self.fire_stacks < 4
+            && self.telegraph != Telegraph::Stop
+            && self.speed_hex > 0
+            && self.rudder_jam_turns == 0
             && self.pulses_since_turn >= self.effective_turn_interval()
     }
 
@@ -236,6 +326,7 @@ impl ShipState {
         self.alive
             && !self.disengaged
             && ((self.structure / self.max_structure.max(1.0)) < 0.35
+                || (self.buoyancy / self.max_buoyancy.max(1.0)) < 0.30
                 || self.effective_max_speed() == 0)
     }
 }
@@ -246,12 +337,18 @@ pub struct ShipOrder {
     pub telegraph: Option<Telegraph>,
     pub turn: TurnCmd,
     pub primary_target: Option<u32>,
+    /// Explicitly hold fire / clear `primary_target` during Planning (Ch. 05 L14).
+    pub cease_fire: bool,
+    /// Optional secondary target fallback if `primary_target` is dead/unspotted/out of range.
+    pub secondary_target: Option<u32>,
     pub shell_pref: Option<ShellPreference>,
     pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // (dir, mode, pulse 1..=6)
     pub emit_smoke: Option<bool>,
     pub follow_leader_id: Option<Option<u32>>,
     pub dc_priority: Option<DcPriority>,
     pub launch_air: Option<AirMission>,
+    /// Optional night star-shell illumination target hex (Ch. 03 L73).
+    pub fire_star_shell: Option<Hex>,
 }
 
 impl ShipOrder {
@@ -261,12 +358,15 @@ impl ShipOrder {
             telegraph: None,
             turn: TurnCmd::None,
             primary_target: None,
+            cease_fire: false,
+            secondary_target: None,
             shell_pref: None,
             launch_torpedo: None,
             emit_smoke: None,
             follow_leader_id: None,
             dc_priority: None,
             launch_air: None,
+            fire_star_shell: None,
         }
     }
 }
@@ -329,6 +429,37 @@ pub enum InterruptTrigger {
     TorpedoWakeSpotted { spread_id: u32 },
     AmbushedByUnseen { victim_ship_id: u32 },
     CriticalModuleHit { ship_id: u32, crit: CritKind },
+    FireDangerWarning { ship_id: u32, fire_stacks: u8 },
+}
+
+impl ToJson for InterruptTrigger {
+    fn to_json(&self) -> String {
+        match self {
+            InterruptTrigger::NewEnemySpotted {
+                enemy_ship_id,
+                class,
+            } => format!(
+                "{{\"kind\":\"new_enemy_spotted\",\"enemy_ship_id\":{enemy_ship_id},\"class\":{}}}",
+                json_escape(class.as_str())
+            ),
+            InterruptTrigger::TorpedoWakeSpotted { spread_id } => format!(
+                "{{\"kind\":\"torpedo_wake_spotted\",\"spread_id\":{spread_id}}}"
+            ),
+            InterruptTrigger::AmbushedByUnseen { victim_ship_id } => format!(
+                "{{\"kind\":\"ambushed_by_unseen\",\"victim_ship_id\":{victim_ship_id}}}"
+            ),
+            InterruptTrigger::CriticalModuleHit { ship_id, crit } => format!(
+                "{{\"kind\":\"critical_module_hit\",\"ship_id\":{ship_id},\"crit\":{}}}",
+                json_escape(crit.as_str())
+            ),
+            InterruptTrigger::FireDangerWarning {
+                ship_id,
+                fire_stacks,
+            } => format!(
+                "{{\"kind\":\"fire_danger_warning\",\"ship_id\":{ship_id},\"fire_stacks\":{fire_stacks}}}"
+            ),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,6 +486,8 @@ pub struct PulseEvent {
     pub ship_id: Option<u32>,
     pub target_id: Option<u32>,
     pub detail: String,
+    /// `None` = public to both sides; `Some(side)` = visible only to `side` (PvP fog isolation).
+    pub visible_to_side: Option<usize>,
 }
 
 impl ToJson for PulseEvent {
@@ -380,6 +513,7 @@ pub struct SideState {
     pub pending_orders: TurnOrders,
     pub pending_interrupt_orders: Vec<EmergencyOrder>,
     pub spotted_ships_ever: BTreeMap<u32, bool>,
+    pub cued_ships_ever: BTreeMap<u32, bool>,
     pub spotted_torpedoes_ever: BTreeMap<u32, bool>,
     pub air_spot_bonus_used_turn: bool,
     pub air_spot_cooldown: BTreeMap<u32, u32>, // enemy_id -> last turn awarded
@@ -387,7 +521,7 @@ pub struct SideState {
     pub cue_cp_used_turn: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BattleStats {
     pub shots_fired: u64,
     pub hits: u64,
@@ -401,40 +535,34 @@ pub struct BattleStats {
     pub ships_disengaged: [u32; 2],
 }
 
-impl Default for BattleStats {
-    fn default() -> Self {
-        Self {
-            shots_fired: 0,
-            hits: 0,
-            citadels: 0,
-            magazine_detonations: 0,
-            torpedoes_launched: 0,
-            torpedo_hits: 0,
-            collisions: 0,
-            interrupts_triggered: 0,
-            ships_sunk: [0, 0],
-            ships_disengaged: [0, 0],
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct BattleState {
     pub scenario_id: String,
+    pub scenario_mode: ScenarioMode,
     pub map_width: i32,
     pub map_height: i32,
     pub turn_limit: u32,
     pub turn: u32,
     pub phase: Phase,
+    /// Tracks whether an active `InterruptPause` occurred after gunnery resolution on the pulse.
+    pub interrupt_post_gunnery: bool,
     pub weather: WeatherKind,
     pub wind_dir: Facing,
     pub wind_strength: u8,
     pub objective_hex: Hex,
+    pub objective_hexes: Vec<Hex>,
     pub objective_vp_per_turn: u32,
+    pub breakthrough_initial_tonnage: u64,
+    pub breakthrough_escaped_tonnage: u64,
+    pub breakthrough_bonus_awarded: bool,
+    pub convoy_escaped_count: u32,
+    pub convoy_sunk_count: u32,
+    pub cue_seed: u64,
     pub mist: MistField,
     pub sides: [SideState; 2],
     pub ships: Vec<ShipState>,
     pub torpedoes: Vec<TorpedoSpread>,
+    pub scheduled_torpedoes: Vec<ScheduledTorpedo>,
     pub flights: Vec<AirFlight>,
     pub intel: [BTreeMap<u32, DetectionTier>; 2],
     pub last_interrupt_triggers: [Vec<InterruptTrigger>; 2],
@@ -471,13 +599,19 @@ pub struct PlayerView {
     pub vp: u32,
     pub weather: WeatherKind,
     pub wind_dir: Facing,
+    pub objective_hex: Hex,
+    pub objective_hexes: Vec<Hex>,
     pub forecast: Vec<(u32, WeatherKind)>,
+    pub forecast_trend: Option<String>,
     pub friendly_ships: Vec<ShipState>,
+    pub friendly_flights: Vec<AirFlight>,
     pub spotted_enemies: Vec<SpottedEnemyView>,
     pub contact_cues: Vec<ContactCueView>,
     pub spotted_enemy_torpedoes: Vec<(u32, Hex, Facing)>,
+    pub smoke_cells: Vec<(Hex, CoverDensity)>,
     pub interrupt_pending_for_me: bool,
     pub my_interrupt_triggers: Vec<InterruptTrigger>,
+    pub events: Vec<PulseEvent>,
 }
 
 impl ToJson for PlayerView {
@@ -486,6 +620,16 @@ impl ToJson for PlayerView {
             self.forecast
                 .iter()
                 .map(|(t, w)| format!("{{\"turn\":{t},\"weather\":{}}}", json_escape(w.as_str()))),
+        );
+        let trend_json = self
+            .forecast_trend
+            .as_deref()
+            .map(json_escape)
+            .unwrap_or_else(|| "null".into());
+        let objectives_json = json_array(
+            self.objective_hexes
+                .iter()
+                .map(|h| format!("{{\"q\":{},\"r\":{}}}", h.q, h.r)),
         );
         let enemies_json = json_array(self.spotted_enemies.iter().map(|e| {
             format!(
@@ -505,9 +649,24 @@ impl ToJson for PlayerView {
                 c.cue_center.q, c.cue_center.r, c.radius_hex
             )
         }));
+        let torps_json = json_array(self.spotted_enemy_torpedoes.iter().map(|(id, h, d)| {
+            format!(
+                "{{\"id\":{id},\"q\":{},\"r\":{},\"dir\":{}}}",
+                h.q,
+                h.r,
+                d.index()
+            )
+        }));
+        let triggers_json = json_array(self.my_interrupt_triggers.iter().map(ToJson::to_json));
+        let flights_json = json_array(self.friendly_flights.iter().map(|f| {
+            format!(
+                "{{\"id\":{},\"q\":{},\"r\":{},\"strength\":{},\"endurance\":{}}}",
+                f.id, f.pos.q, f.pos.r, f.strength, f.endurance_turns
+            )
+        }));
         let friendlies_json = json_array(self.friendly_ships.iter().map(|s| {
             format!(
-                "{{\"id\":{},\"name\":{},\"class\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"structure\":{},\"buoyancy\":{},\"fire_stacks\":{},\"alive\":{},\"disengaged\":{}}}",
+                "{{\"id\":{},\"name\":{},\"class\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"structure\":{},\"buoyancy\":{},\"flooding\":{},\"fire_stacks\":{},\"alive\":{},\"disengaged\":{}}}",
                 s.id,
                 json_escape(&s.design.name),
                 json_escape(s.design.hull.ship_class.as_str()),
@@ -517,13 +676,14 @@ impl ToJson for PlayerView {
                 s.speed_hex,
                 json_f64(s.structure),
                 json_f64(s.buoyancy),
+                s.flooding_severity,
                 s.fire_stacks,
                 s.alive,
                 s.disengaged
             )
         }));
         format!(
-            "{{\"side\":{},\"turn\":{},\"phase\":{},\"cp\":{},\"vp\":{},\"weather\":{},\"wind_dir\":{},\"forecast\":{},\"friendlies\":{},\"spotted_enemies\":{},\"contact_cues\":{},\"interrupt_pending\":{}}}",
+            "{{\"side\":{},\"turn\":{},\"phase\":{},\"cp\":{},\"vp\":{},\"weather\":{},\"wind_dir\":{},\"objectives\":{},\"forecast\":{},\"forecast_trend\":{},\"friendlies\":{},\"friendly_flights\":{},\"spotted_enemies\":{},\"contact_cues\":{},\"spotted_enemy_torpedoes\":{},\"interrupt_pending\":{},\"interrupt_triggers\":{}}}",
             self.side,
             self.turn,
             json_escape(&self.phase_label),
@@ -531,11 +691,16 @@ impl ToJson for PlayerView {
             self.vp,
             json_escape(self.weather.as_str()),
             self.wind_dir.index(),
+            objectives_json,
             forecast_json,
+            trend_json,
             friendlies_json,
+            flights_json,
             enemies_json,
             cues_json,
-            self.interrupt_pending_for_me
+            torps_json,
+            self.interrupt_pending_for_me,
+            triggers_json
         )
     }
 }

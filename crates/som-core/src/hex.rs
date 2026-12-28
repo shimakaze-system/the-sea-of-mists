@@ -29,6 +29,17 @@ impl Hex {
         self + facing.unit_vec()
     }
 
+    pub fn neighbors(self) -> [Hex; 6] {
+        [
+            self.step(Facing(0)),
+            self.step(Facing(1)),
+            self.step(Facing(2)),
+            self.step(Facing(3)),
+            self.step(Facing(4)),
+            self.step(Facing(5)),
+        ]
+    }
+
     pub fn in_bounds(self, width: i32, height: i32) -> bool {
         // Offset (odd-q) bounds mapped cleanly from axial coordinates
         let col = self.q;
@@ -115,6 +126,16 @@ impl Sub for Hex {
     }
 }
 
+/// Reserved depth layer for surface vessels, torpedoes, and future submarine extensions (Appendix B).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DepthLayer {
+    #[default]
+    Surface,
+    Shallow,
+    Periscope,
+    Submerged,
+}
+
 /// Six discrete flat-top hex facings (0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Facing(pub u8);
@@ -135,6 +156,10 @@ impl Facing {
 
     pub const fn index(self) -> u8 {
         self.0 % 6
+    }
+
+    pub const fn opposite(self) -> Facing {
+        Facing((self.0 + 3) % 6)
     }
 
     pub const fn unit_vec(self) -> Hex {
@@ -158,7 +183,9 @@ impl Facing {
 
     /// Shortest signed step difference (`-2..=+3` in 60° units).
     pub const fn diff_to(self, other: Facing) -> i8 {
-        let raw = ((other.0 as i8 - self.0 as i8) + 6) % 6;
+        let a = self.index() as i8;
+        let b = other.index() as i8;
+        let raw = ((b - a) + 6) % 6;
         if raw > 3 {
             raw - 6
         } else {
@@ -192,7 +219,7 @@ impl FiringArc {
     }
 
     /// Aspect angle factor for armor obliquity (`cos(angle_from_normal)`).
-    /// Broadside hit = normal (1.0), oblique = 0.78, bow/aft = 0.55.
+    /// Broadside hex sectors (`1,2,4,5`) = `0.94`; steep bow/aft sectors (`0,3`) = `0.65`.
     pub fn aspect_obliquity_cos(target_facing: Facing, incoming_from_bearing: Facing) -> f64 {
         let rel = (incoming_from_bearing.index() + 6 - target_facing.index()) % 6;
         match rel {

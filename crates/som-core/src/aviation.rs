@@ -26,8 +26,10 @@ pub struct AirFlight {
     pub id: u32,
     pub owner_side: usize,
     pub home_ship_id: u32,
+    pub is_floatplane: bool,
     pub kind: AirKind,
     pub pos: Hex,
+    pub last_known_dest: Hex,
     pub speed_hex_per_turn: u8,
     pub recon_radius: u32,
     pub endurance_turns: u8,
@@ -38,15 +40,35 @@ pub struct AirFlight {
 }
 
 impl AirFlight {
-    pub fn can_operate(weather: WeatherKind, kind: AirKind) -> bool {
+    pub fn can_operate(weather: WeatherKind, kind: AirKind, is_floatplane: bool) -> bool {
         let wm = weather_modifiers(weather);
-        if !wm.allow_launch {
+        let deck_ok = if is_floatplane {
+            wm.allow_floatplane_launch
+        } else {
+            wm.allow_carrier_launch
+        };
+        if !deck_ok {
             return false;
         }
         if kind == AirKind::Torpedo && !wm.allow_torpedo_planes {
             return false;
         }
         true
+    }
+
+    /// Number of hexes this flight advances on sub-pulse `pulse` (`1..=6`), honoring `speed_hex_per_turn`.
+    pub fn steps_on_pulse(&self, pulse: u8) -> u32 {
+        let base = (self.speed_hex_per_turn / 6) as u32;
+        let rem = self.speed_hex_per_turn % 6;
+        let extra = match rem {
+            0 => false,
+            1 => pulse == 3,
+            2 => matches!(pulse, 2 | 5),
+            3 => matches!(pulse, 1 | 3 | 5),
+            4 => matches!(pulse, 1 | 2 | 4 | 5),
+            _ => pulse != 6,
+        };
+        (base + u32::from(extra)).max(1)
     }
 
     /// Steps the flight 1–2 hexes toward its mission target on a sub-pulse.

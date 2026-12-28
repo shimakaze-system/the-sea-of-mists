@@ -78,32 +78,41 @@ pub fn detect_from_ship(
         1.6
     };
     if target.fired_recently {
-        let cue_range = ((wm.base_vis_hex as f64 * cue_flash_mult).max(14.0)).round() as u32;
+        let cue_range = ((wm.base_vis_hex as f64 * cue_flash_mult).max(12.0)).round() as u32;
         if dist <= cue_range {
             return DetectionTier::Tier1Cue;
         }
     }
-    if target.is_flank_speed && dist <= wm.base_vis_hex + 5 {
+    // Funnel smoke plumes at Flank speed are only optically detectable outside DenseFog/Night.
+    if target.is_flank_speed
+        && !matches!(weather, WeatherKind::DenseFog | WeatherKind::Night)
+        && dist <= wm.base_vis_hex + 4
+    {
         return DetectionTier::Tier1Cue;
     }
-    if target.fire_stacks >= 3 && dist <= wm.base_vis_hex + 8 {
+    if target.fire_stacks >= 3 && dist <= wm.base_vis_hex + wm.fire_burning_bonus_hex * 2 {
         return DetectionTier::Tier1Cue;
     }
 
     DetectionTier::Undetected
 }
 
-/// Aerial spotting bypasses surface smoke screens & low mist edges, subject to weather.
+/// Aerial spotting bypasses surface smoke screens & low mist edges, subject to weather and target size.
 pub fn detect_from_aircraft(
     flight_pos: Hex,
     target_pos: Hex,
     base_recon_radius: u32,
     weather: WeatherKind,
+    target_size_spot_mod: f64,
+    target_beacon: bool,
 ) -> bool {
     let wm = weather_modifiers(weather);
     if wm.air_recon_mult <= 0.0 {
         return false;
     }
-    let eff = (base_recon_radius as f64 * wm.air_recon_mult).round() as u32;
+    let size_mult = target_size_spot_mod.clamp(0.75, 1.15);
+    let beacon_bonus = if target_beacon { 1.0 } else { 0.0 };
+    let eff = ((base_recon_radius as f64 * wm.air_recon_mult * size_mult) + beacon_bonus).round()
+        as u32;
     flight_pos.distance(target_pos) <= eff.max(1)
 }
