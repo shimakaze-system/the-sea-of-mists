@@ -15,14 +15,14 @@ pub mod toml_lite;
 pub mod torpedo;
 pub mod weather;
 
-pub use data::{DataRegistry, GunDef, HullDef, ScenarioDef, ShipClass, WeatherKind};
+pub use data::{DataRegistry, GunDef, HullDef, ScenarioDef, ScenarioMode, ShipClass, WeatherKind};
 pub use engine::BattleEngine;
-pub use hex::{Facing, FiringArc, Hex};
+pub use hex::{DepthLayer, Facing, FiringArc, Hex};
 pub use json::ToJson;
 pub use model::{
     BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, InterruptTrigger, Phase,
-    PlayerView, PulseEvent, ShipOrder, ShipState, Telegraph, TurnCmd, TurnOrders, CP_CAP,
-    CP_INITIAL, CP_PER_TURN,
+    PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState, Telegraph, TurnCmd, TurnOrders,
+    CP_CAP, CP_INITIAL, CP_PER_TURN,
 };
 pub use refit::{
     iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
@@ -115,8 +115,8 @@ mod tests {
             eng.submit_orders(1, TurnOrders::default()).unwrap();
             while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
                 if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
-                    for s in 0..2 {
-                        if pending_sides[s] {
+                    for (s, &is_pending) in pending_sides.iter().enumerate() {
+                        if is_pending {
                             eng.submit_interrupt_orders(s, vec![]).unwrap();
                         }
                     }
@@ -224,5 +224,662 @@ mod tests {
         assert_eq!(eng.state.sides[0].cp, cp_before - 1);
         assert_eq!(eng.state.ships[3].primary_target, Some(7));
         assert!(eng.state.ships[0].pending_turn.is_none());
+    }
+
+    #[test]
+    fn gunnery_ambush_interrupt_is_not_dropped() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            1234,
+        )
+        .unwrap();
+
+        // Place Blue BB-01 (id 1) in range of Red BC-01 (id 7); Blue spots Red, Red does NOT spot Blue (dense smoke).
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.ships[0].pos = Hex::from_offset(20, 18);
+        eng.state.ships[0].facing = Facing::new(0);
+        eng.state.ships[0].telegraph = Telegraph::Stop;
+        eng.state.ships[0].sync_speed();
+        eng.state.ships[0].straddle_bonus = 0.16;
+
+        eng.state.ships[6].pos = Hex::from_offset(26, 18);
+        eng.state.ships[6].facing = Facing::new(0);
+        eng.state.ships[6].telegraph = Telegraph::Stop;
+        eng.state.ships[6].sync_speed();
+
+        // Hide all other ships far away so only BB-01 -> BC-01 fires
+        for s in &mut eng.state.ships {
+            if s.id != 1 && s.id != 7 {
+                s.disengaged = true;
+            }
+        }
+        // Give Blue a recon flight spotting Red, and put Blue inside dense smoke so Red cannot spot Blue
+        eng.state.mist.add_smoke(eng.state.ships[0].pos, 5, false);
+        eng.state.intel[0].insert(7, crate::spotting::DetectionTier::Tier2Spotted);
+        eng.state.intel[1].insert(1, crate::spotting::DetectionTier::Undetected);
+        eng.state.sides[0].spotted_ships_ever.insert(7, true);
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 999,
+            owner_side: 0,
+            home_ship_id: 1,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: eng.state.ships[6].pos,
+            last_known_dest: eng.state.ships[6].pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 5,
+            mission: crate::aviation::AirMission::ArtillerySpotting { target_ship_id: 7 },
+            strength: 3,
+            torpedo_loaded: false,
+            active: true,
+        });
+
+        let mut ord = ShipOrder::hold(1);
+        ord.primary_target = Some(7);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        let mut saw_ambush_pause = false;
+        for _ in 0..10 {
+            match eng.phase().clone() {
+                Phase::Resolving { .. } => {
+                    eng.step().unwrap();
+                }
+                Phase::InterruptPause {
+                    pulse,
+                    pending_sides,
+                } => {
+                    if eng.state.interrupt_post_gunnery
+                        && eng.state.last_interrupt_triggers[1].iter().any(|t| {
+                            matches!(t, InterruptTrigger::AmbushedByUnseen { victim_ship_id: 7 })
+                        })
+                    {
+                        saw_ambush_pause = true;
+                        assert_eq!(pulse, 3);
+                    }
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            eng.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                    if saw_ambush_pause {
+                        // Must advance cleanly to pulse 4 without double-firing pulse 3
+                        assert_eq!(*eng.phase(), Phase::Resolving { pulse: 4 });
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        assert!(
+            saw_ambush_pause,
+            "expected post-gunnery InterruptPause for AmbushedByUnseen"
+        );
+    }
+
+    #[test]
+    fn collisions_block_stationary_headon_and_three_way_pileups() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            55,
+        )
+        .unwrap();
+
+        for s in &mut eng.state.ships {
+            s.disengaged = true;
+        }
+
+        // Case 1: Ship 1 moving East (facing 2) into stationary Ship 2 -> blocked, no overlap!
+        let h_a = Hex::from_offset(10, 10);
+        let h_b = h_a.step(Facing::new(2));
+        eng.state.ships[0].disengaged = false;
+        eng.state.ships[0].pos = h_a;
+        eng.state.ships[0].facing = Facing::new(2);
+        eng.state.ships[0].telegraph = Telegraph::Half;
+        eng.state.ships[0].sync_speed();
+
+        eng.state.ships[1].disengaged = false;
+        eng.state.ships[1].pos = h_b;
+        eng.state.ships[1].facing = Facing::new(2);
+        eng.state.ships[1].telegraph = Telegraph::Stop;
+        eng.state.ships[1].sync_speed();
+
+        // Case 2: Head-on swap between Blue Ship 4 and Red Ship 7
+        let h_c = Hex::from_offset(20, 20);
+        let h_d = h_c.step(Facing::new(2));
+        eng.state.ships[3].disengaged = false;
+        eng.state.ships[3].pos = h_c;
+        eng.state.ships[3].facing = Facing::new(2);
+        eng.state.ships[3].telegraph = Telegraph::Half;
+        eng.state.ships[3].sync_speed();
+
+        eng.state.ships[6].disengaged = false;
+        eng.state.ships[6].pos = h_d;
+        eng.state.ships[6].facing = Facing::new(5); // opposite of 2
+        eng.state.ships[6].telegraph = Telegraph::Half;
+        eng.state.ships[6].sync_speed();
+
+        // Case 3: 3 ships converging on the exact same center hex
+        let center = Hex::from_offset(30, 15);
+        let s3_indices = [4usize, 5, 7];
+        let dirs = [Facing::new(0), Facing::new(2), Facing::new(4)];
+        for (&idx, &d) in s3_indices.iter().zip(dirs.iter()) {
+            eng.state.ships[idx].disengaged = false;
+            eng.state.ships[idx].pos = center.step(d.opposite());
+            eng.state.ships[idx].facing = d;
+            eng.state.ships[idx].telegraph = Telegraph::Half;
+            eng.state.ships[idx].sync_speed();
+        }
+
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        // Step through pulse 1 and pulse 2 (Half speed moves on pulse 2)
+        while matches!(eng.phase(), Phase::Resolving { pulse } if *pulse <= 2) {
+            eng.step().unwrap();
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, vec![]).unwrap();
+                    }
+                }
+            }
+        }
+
+        // Verify zero ships share a hex!
+        let mut occupied = std::collections::BTreeSet::new();
+        for s in eng.state.ships.iter().filter(|s| s.alive && !s.disengaged) {
+            assert!(
+                occupied.insert(s.pos),
+                "ship {} overlapped another ship at {:?}",
+                s.id,
+                s.pos
+            );
+        }
+        // Stationary target was not overlapped; head-on ships did not swap; none of the 3 entered center
+        assert_eq!(eng.state.ships[0].pos, h_a);
+        assert_eq!(eng.state.ships[1].pos, h_b);
+        assert_eq!(eng.state.ships[3].pos, h_c);
+        assert_eq!(eng.state.ships[6].pos, h_d);
+        assert!(eng.state.stats.collisions >= 3);
+        // Enemy head-on collision forced mutual Tier 2 reveal
+        assert_eq!(
+            eng.state.intel[0].get(&eng.state.ships[6].id).copied(),
+            Some(crate::spotting::DetectionTier::Tier2Spotted)
+        );
+    }
+
+    #[test]
+    fn smoke_auto_expires_after_turn_and_penalizes_gunnery() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            101,
+        )
+        .unwrap();
+
+        let dd_id = eng.state.ships[3].id;
+        let start_charges = eng.state.ships[3].smoke_charges_left;
+        let mut ord = ShipOrder::hold(dd_id);
+        ord.emit_smoke = Some(true);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        assert!(eng.state.ships[3].smoke_active);
+        assert_eq!(eng.state.ships[3].smoke_charges_left, start_charges - 1);
+
+        while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, vec![]).unwrap();
+                    }
+                }
+            } else {
+                eng.step().unwrap();
+            }
+        }
+        // Must NOT stay active infinitely after turn 1
+        assert!(!eng.state.ships[3].smoke_active);
+
+        // MistField smoke_gunnery_penalty & mist-band preservation
+        let mut mist = crate::weather::MistField::default();
+        let a = Hex::from_offset(10, 10);
+        let b = Hex::from_offset(14, 10);
+        mist.add_smoke(b, 1, false);
+        mist.cells.get_mut(&b).unwrap().density = crate::weather::CoverDensity::Light;
+        assert!((mist.smoke_gunnery_penalty(a, b, false) - 0.20).abs() < 1e-6);
+
+        let band = Hex::from_offset(12, 10);
+        mist.add_smoke(band, 25, true);
+        mist.add_smoke(band, 3, false); // must NOT overwrite natural mist band
+        assert!(mist.cells[&band].is_mist_band);
+        assert!((mist.smoke_gunnery_penalty(a, b, false) - 0.35).abs() < 1e-6);
+        assert!((mist.smoke_gunnery_penalty(a, b, true) - 0.20).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pvp_fog_blocks_unspotted_torpedowall_and_masks_zero_met_forecast() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            77,
+        )
+        .unwrap();
+
+        // Damage Blue's met station bridge -> 0 working met stations -> exact forecast hidden, trend shown
+        eng.state.ships[0].fc_damage_turns = 2;
+        let v0 = eng.view_for(0);
+        assert!(v0.forecast.is_empty());
+        assert!(v0.forecast_trend.is_some());
+
+        // Attempt TorpedoWall against unspotted Red ship #7 -> must be ignored (0 CP charged)
+        let cp_before = eng.state.sides[0].cp;
+        let dd_ids = vec![eng.state.ships[3].id, eng.state.ships[4].id];
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![],
+                coordinated_actions: vec![CoordinatedAction::TorpedoWall {
+                    ship_ids: dd_ids,
+                    target_ship_id: eng.state.ships[6].id,
+                    pulse: 3,
+                }],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        assert_eq!(eng.state.sides[0].cp, cp_before);
+        assert!(eng.state.scheduled_torpedoes.is_empty());
+        assert!(v0.to_json().contains("\"spotted_enemy_torpedoes\""));
+        assert!(v0.to_json().contains("\"interrupt_triggers\""));
+    }
+
+    #[test]
+    fn early_disengagement_still_settles_vp_and_victory_tiers() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            88,
+        )
+        .unwrap();
+
+        // Red has already lost 2 heavy ships; Blue has 1 unspotted DD left at West edge sailing West
+        eng.state.ships[6].alive = false;
+        eng.state.ships[7].alive = false;
+        for s in eng.state.ships.iter_mut().filter(|s| s.side == 0) {
+            s.disengaged = true;
+        }
+        // Keep one Blue DD alive on West edge heading NW (5) so it exits col < 0 on pulse 2
+        eng.state.ships[3].disengaged = false;
+        eng.state.ships[3].pos = Hex::from_offset(0, 10);
+        eng.state.ships[3].facing = Facing::new(5);
+        eng.state.ships[3].telegraph = Telegraph::Half;
+        eng.state.ships[3].sync_speed();
+        eng.state.intel[1].insert(
+            eng.state.ships[3].id,
+            crate::spotting::DetectionTier::Undetected,
+        );
+
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        while !matches!(eng.phase(), Phase::Finished { .. } | Phase::Planning) {
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, vec![]).unwrap();
+                    }
+                }
+            } else {
+                eng.step().unwrap();
+            }
+        }
+
+        // Blue led massively in VP and cleanly disengaged -> Blue MUST win (major_victory), not lose!
+        match eng.phase() {
+            Phase::Finished { winner, reason } => {
+                assert_eq!(*winner, Some(0));
+                assert!(
+                    reason.contains("blue_major_victory"),
+                    "expected blue_major_victory, got {reason}"
+                );
+            }
+            other => panic!("expected Finished, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scheduled_torpedo_launches_on_requested_pulse_and_blocks_bow_arc() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            33,
+        )
+        .unwrap();
+
+        let dd1 = eng.state.ships[3].id;
+        let dd2 = eng.state.ships[4].id;
+        // DD1 facing 2 (SE), launches Starboard (3) on pulse 4; DD2 tries illegal Bow (2) launch on pulse 2
+        let mut o1 = ShipOrder::hold(dd1);
+        o1.launch_torpedo = Some((Facing::new(3), crate::torpedo::TorpedoSpreadMode::Narrow, 4));
+        let mut o2 = ShipOrder::hold(dd2);
+        o2.launch_torpedo = Some((Facing::new(2), crate::torpedo::TorpedoSpreadMode::Narrow, 2));
+
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![o1, o2],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        // Before pulse 4, zero torpedoes should be spawned (DD2 bow launch rejected at pulse 2)
+        assert_eq!(eng.state.torpedoes.len(), 0);
+        for _ in 0..3 {
+            eng.step().unwrap();
+        }
+        assert_eq!(eng.state.torpedoes.len(), 0);
+
+        // On pulse 4, DD1 broadside torpedo spawns
+        eng.step().unwrap();
+        assert_eq!(eng.state.torpedoes.len(), 1);
+        assert_eq!(eng.state.torpedoes[0].source_ship_id, dd1);
+        assert_eq!(eng.state.torpedoes[0].depth_layer, DepthLayer::Shallow);
+    }
+
+    #[test]
+    fn ballistics_monotonic_select_shell_and_85pct_bounce() {
+        let reg = DataRegistry::load_default().unwrap();
+        let g381 = reg.gun("gun_381").unwrap();
+        let g120 = reg.gun("gun_120").unwrap();
+        let g102 = reg.gun("gun_102").unwrap();
+
+        // Accuracy must be monotonically non-increasing across range 1..=max_range
+        let mut prev = 1.0;
+        for r in 1..=g381.max_range_hex {
+            let acc = crate::ballistics::base_range_accuracy(g381, r);
+            assert!(
+                acc <= prev + 1e-9,
+                "accuracy jumped upward at hex {r}: {acc} > {prev}"
+            );
+            prev = acc;
+        }
+
+        // Light DD 120mm in Auto vs BB must pick HE, not AP
+        assert_eq!(
+            crate::combat::select_shell(g120, ShipClass::BB, crate::combat::ShellPreference::Auto),
+            crate::combat::ShellType::HE
+        );
+
+        // 102mm AP forced against 343mm BB belt (pen << 85% armor) must always bounce/shatter
+        let mut rng = crate::rng::DeterministicRng::from_seed(99);
+        let ctx = crate::combat::ShotContext {
+            range_hex: 6,
+            attacker_class: ShipClass::CV,
+            target_class: ShipClass::BB,
+            target_belt_mm: 343.0,
+            target_deck_mm: 102.0,
+            target_flash_protection: true,
+            target_anti_flash_upgrade: true,
+            aspect_obliquity_cos: 0.94,
+            straddle_bonus: 0.16,
+            air_spot_bonus: 0.0,
+            enhanced_fc: false,
+            weather: WeatherKind::Clear,
+            smoke_acc_penalty: 0.0,
+            attacker_turning: false,
+            attacker_flank: false,
+            attacker_fc_damaged: false,
+            crossing_t_bonus: false,
+            multi_ship_penalty: 0.0,
+            target_speed_hex: 0,
+            shell_pref: crate::combat::ShellPreference::PreferAP,
+        };
+        for _ in 0..200 {
+            let res = crate::combat::resolve_shell(&mut rng, g102, &ctx);
+            if res.hit {
+                assert_eq!(res.outcome, crate::ballistics::PenOutcome::BounceOrShatter);
+                assert!(res.structure_dmg <= g102.ap_damage * 0.10 + 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn refit_rejects_nan_duplicates_and_armor_below_min() {
+        let reg = DataRegistry::load_default().unwrap();
+
+        let mut nan_bb = ShipBlueprintConfig::stock("NaN BB", "BB-01");
+        nan_bb.belt_delta_mm = f64::NAN;
+        assert!(matches!(
+            validate_ship_design(&reg, &nan_bb),
+            Err(RefitError::InvalidArmorDelta { .. })
+        ));
+
+        let dup_bb = ShipBlueprintConfig::stock("Dup BB", "BB-01")
+            .with_equipment(&["torp_bulge", "torp_bulge"]);
+        assert!(matches!(
+            validate_ship_design(&reg, &dup_bb),
+            Err(RefitError::DuplicateEquipment { .. })
+        ));
+
+        let mut thin_bb = ShipBlueprintConfig::stock("Paper BB", "BB-01");
+        thin_bb.belt_delta_mm = -120.0; // 343 - 120 = 223 < 260 min
+        assert!(matches!(
+            validate_ship_design(&reg, &thin_bb),
+            Err(RefitError::ArmorOutOfRange { .. })
+        ));
+
+        // TorpedoBulge lowers cruise_knots by 0.5 and applies multiplicative 30% reduction
+        let bulge_bb =
+            validate_ship_design(&reg, &ShipBlueprintConfig::stock("Bulge BB", "BB-01").with_equipment(&["torp_bulge"]))
+                .unwrap();
+        assert!((bulge_bb.cruise_knots - 20.5).abs() < 1e-6);
+        assert!((bulge_bb.torpedo_defense - (1.0 - 0.65 * 0.70)).abs() < 1e-6);
+
+        // Anti-flash upgrade is tracked distinctly from stock default_flash_protection
+        let af_bb = validate_ship_design(
+            &reg,
+            &ShipBlueprintConfig::stock("AF BB", "BB-01").with_equipment(&["anti_flash"]),
+        )
+        .unwrap();
+        assert!(af_bb.flash_protection);
+        assert!(af_bb.has_anti_flash_upgrade);
+    }
+
+    #[test]
+    fn stop_blocks_turning_flank_needs_full_and_cease_fire_clears_target() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            12,
+        )
+        .unwrap();
+
+        // Stopped ship cannot turn
+        eng.state.ships[0].telegraph = Telegraph::Stop;
+        eng.state.ships[0].sync_speed();
+        assert!(!eng.state.ships[0].can_turn_now());
+
+        // DD jumping Half -> Flank must stop at Full first; DD at Flank has no turn interval penalty
+        let dd_id = eng.state.ships[3].id;
+        eng.state.ships[3].primary_target = Some(7);
+        eng.state.ships[3].straddle_bonus = 0.12;
+        let mut ord = ShipOrder::hold(dd_id);
+        ord.telegraph = Some(Telegraph::Flank);
+        ord.cease_fire = true;
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        assert_eq!(eng.state.ships[3].telegraph, Telegraph::Full);
+        assert_eq!(eng.state.ships[3].primary_target, None);
+        assert_eq!(eng.state.ships[3].straddle_bonus, 0.0);
+
+        eng.state.ships[3].telegraph = Telegraph::Flank;
+        assert_eq!(eng.state.ships[3].effective_turn_interval(), 3);
+    }
+
+    #[test]
+    fn flooding_night_star_shells_and_aviation_weather_work() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "sea_control",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            202,
+        )
+        .unwrap();
+
+        // Rough sea: floatplanes can operate, carrier launches are paused
+        assert!(crate::aviation::AirFlight::can_operate(
+            WeatherKind::Rough,
+            crate::aviation::AirKind::Recon,
+            true
+        ));
+        assert!(!crate::aviation::AirFlight::can_operate(
+            WeatherKind::Rough,
+            crate::aviation::AirKind::Recon,
+            false
+        ));
+
+        // Night star shell illuminates enemy within radius 3 (CL-01 has star_shells)
+        eng.state.weather = WeatherKind::Night;
+        let enemy_pos = eng.state.ships[6].pos;
+        let cl_id = eng.state.ships[2].id;
+        let mut ord = ShipOrder::hold(cl_id);
+        ord.fire_star_shell = Some(enemy_pos);
+
+        // Give BB-01 active flooding severity 3 and check net buoyancy drops at EOT
+        eng.state.ships[0].flooding_severity = 3;
+        let buoy_before = eng.state.ships[0].buoyancy;
+
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        assert!(eng.state.ships[6].illuminated_turns >= 1);
+
+        while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, vec![]).unwrap();
+                    }
+                }
+            } else {
+                eng.step().unwrap();
+            }
+        }
+        assert!(eng.state.ships[0].buoyancy < buoy_before);
+    }
+
+    #[test]
+    fn all_four_scenario_modes_initialize_distinctly() {
+        let reg = DataRegistry::load_default().unwrap();
+
+        let sea = BattleEngine::new(
+            reg.clone(),
+            "sea_control",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            1,
+        )
+        .unwrap();
+        assert_eq!(sea.state.scenario_mode, ScenarioMode::SeaControl);
+        assert_eq!(sea.state.objective_hexes.len(), 3);
+
+        let convoy = BattleEngine::new(
+            reg.clone(),
+            "convoy",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(convoy.state.scenario_mode, ScenarioMode::Convoy);
+        let merchants = convoy.state.ships.iter().filter(|s| s.is_merchant).count();
+        assert_eq!(merchants, 4);
+
+        let bt = BattleEngine::new(
+            reg,
+            "breakthrough",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            3,
+        )
+        .unwrap();
+        assert_eq!(bt.state.scenario_mode, ScenarioMode::Breakthrough);
+        assert!(bt.state.breakthrough_initial_tonnage > 0);
+    }
+
+    #[test]
+    fn toml_lite_rejects_malformed_inputs_and_overflows() {
+        use crate::toml_lite::{parse_toml, req_u32};
+
+        let overflow = "[[t]]\nv = 4294967296\n";
+        let doc = parse_toml(overflow).unwrap();
+        assert!(req_u32(&doc.get_array("t")[0], "v").is_err());
+
+        assert!(parse_toml("[[t]]\na = 1\na = 2\n").is_err());
+        assert!(parse_toml("[[t]]\ns = \"a\" + \"b\"\n").is_err());
+        assert!(parse_toml("[[t]]\narr = [\"a\", , \"b\"]\n").is_err());
+        assert!(parse_toml("[[t]]\narr = [1, 2]]\n").is_err());
+        assert!(parse_toml("[[]]\na = 1\n").is_err());
+        // Scientific notation float parses cleanly
+        let sci = parse_toml("[[t]]\nf = 1e3\n").unwrap();
+        assert!((sci.get_array("t")[0]["f"].as_f64().unwrap() - 1000.0).abs() < 1e-6);
     }
 }

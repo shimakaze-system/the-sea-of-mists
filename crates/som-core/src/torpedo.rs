@@ -1,6 +1,6 @@
 //! Physical hex torpedo spreads, stealthy wakes, and coordinated torpedo walls.
 
-use crate::hex::{Facing, Hex};
+use crate::hex::{DepthLayer, Facing, Hex};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TorpedoSpreadMode {
@@ -15,6 +15,7 @@ pub struct TorpedoSpread {
     pub source_ship_id: u32,
     pub pos: Hex,
     pub dir: Facing,
+    pub depth_layer: DepthLayer,
     pub mode: TorpedoSpreadMode,
     pub speed_hex_per_turn: u8,
     pub range_remaining: u32,
@@ -32,15 +33,16 @@ impl TorpedoSpread {
         movement_pulses(self.speed_hex_per_turn).contains(&pulse)
     }
 
-    /// Computes occupied danger hexes on the map (1 hex for Narrow, 2–3 abreast for Wide).
+    /// Computes occupied danger hexes on the map (1 hex for Narrow, 2–3 lateral abreast hexes for Wide).
     pub fn footprint(&self) -> Vec<Hex> {
         let mut out = vec![self.pos];
-        if self.mode == TorpedoSpreadMode::Wide && self.count >= 3 {
-            let left = self.dir.turn_left();
-            let right = self.dir.turn_right();
-            out.push(self.pos.step(left));
-            if self.count >= 5 {
-                out.push(self.pos.step(right));
+        if self.mode == TorpedoSpreadMode::Wide && self.count >= 2 {
+            // Lateral abreast flanks (120° port/starboard from heading)
+            let port_flank = self.dir.turn_left().turn_left();
+            let stbd_flank = self.dir.turn_right().turn_right();
+            out.push(self.pos.step(port_flank));
+            if self.count >= 4 {
+                out.push(self.pos.step(stbd_flank));
             }
         }
         out

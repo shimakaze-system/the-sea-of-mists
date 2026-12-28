@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use crate::hex::Facing;
 use crate::toml_lite::{
-    parse_toml, req_bool, req_f64, req_str, req_str_array, req_u32, req_u8,
+    opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str, req_str_array,
+    req_u32, req_u8,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -16,6 +17,7 @@ pub enum ShipClass {
     CL,
     DD,
     CV,
+    Merchant,
 }
 
 impl ShipClass {
@@ -27,6 +29,7 @@ impl ShipClass {
             "CL" => Ok(ShipClass::CL),
             "DD" => Ok(ShipClass::DD),
             "CV" => Ok(ShipClass::CV),
+            "Merchant" => Ok(ShipClass::Merchant),
             other => Err(format!("unknown ship_class '{other}'")),
         }
     }
@@ -39,6 +42,7 @@ impl ShipClass {
             ShipClass::CL => "CL",
             ShipClass::DD => "DD",
             ShipClass::CV => "CV",
+            ShipClass::Merchant => "Merchant",
         }
     }
 
@@ -51,7 +55,7 @@ impl ShipClass {
             ShipClass::DD => 3,
             ShipClass::CL => 4,
             ShipClass::CA => 5,
-            ShipClass::BB | ShipClass::BC | ShipClass::CV => 6,
+            ShipClass::BB | ShipClass::BC | ShipClass::CV | ShipClass::Merchant => 6,
         }
     }
 
@@ -59,14 +63,44 @@ impl ShipClass {
         match self {
             ShipClass::DD => 0,
             ShipClass::CL | ShipClass::CA => 1,
-            ShipClass::BB | ShipClass::BC | ShipClass::CV => 2,
+            ShipClass::BB | ShipClass::BC | ShipClass::CV | ShipClass::Merchant => 2,
         }
     }
 
     pub const fn severe_turn_penalty_pulses(self) -> u8 {
         match self {
             ShipClass::DD | ShipClass::CL | ShipClass::CA => 2,
-            ShipClass::BB | ShipClass::BC | ShipClass::CV => 4,
+            ShipClass::BB | ShipClass::BC | ShipClass::CV | ShipClass::Merchant => 4,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ScenarioMode {
+    #[default]
+    Meeting,
+    Convoy,
+    Breakthrough,
+    SeaControl,
+}
+
+impl ScenarioMode {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "meeting" => Ok(Self::Meeting),
+            "convoy" => Ok(Self::Convoy),
+            "breakthrough" => Ok(Self::Breakthrough),
+            "sea_control" => Ok(Self::SeaControl),
+            other => Err(format!("unknown scenario mode '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Meeting => "meeting",
+            Self::Convoy => "convoy",
+            Self::Breakthrough => "breakthrough",
+            Self::SeaControl => "sea_control",
         }
     }
 }
@@ -171,8 +205,11 @@ pub struct ClassRedline {
     pub ship_class: ShipClass,
     pub caliber_min_mm: f64,
     pub caliber_max_mm: f64,
+    pub belt_min_mm: f64,
     pub belt_max_mm: f64,
+    pub deck_min_mm: f64,
     pub deck_max_mm: f64,
+    pub min_speed_hex: u8,
     pub max_speed_hex: u8,
     pub equipment_slots: u8,
     pub min_turn_interval_pulses: u8,
@@ -236,10 +273,14 @@ pub struct WeatherKeyframe {
 pub struct ScenarioDef {
     pub id: String,
     pub name: String,
+    pub mode: ScenarioMode,
     pub map_width: i32,
     pub map_height: i32,
     pub turn_limit: u32,
     pub tp_budget: u32,
+    pub blue_tp_budget: u32,
+    pub red_tp_budget: u32,
+    pub convoy_merchants: u8,
     pub wind_dir: Facing,
     pub wind_strength: u8,
     pub objective_vp_per_turn: u32,
@@ -303,7 +344,9 @@ impl DataRegistry {
                 shots_per_barrel: req_u32(t, "shots_per_barrel")?,
                 is_heavy: req_bool(t, "is_heavy")?,
             };
-            guns.insert(g.id.clone(), g);
+            if guns.insert(g.id.clone(), g.clone()).is_some() {
+                return Err(format!("duplicate gun id '{}'", g.id));
+            }
         }
 
         let mut torpedoes = BTreeMap::new();
@@ -317,7 +360,9 @@ impl DataRegistry {
                 damage_buoyancy: req_f64(t, "damage_buoyancy")?,
                 crit_chance: req_f64(t, "crit_chance")?,
             };
-            torpedoes.insert(td.id.clone(), td);
+            if torpedoes.insert(td.id.clone(), td.clone()).is_some() {
+                return Err(format!("duplicate torpedo id '{}'", td.id));
+            }
         }
 
         let mut redlines = BTreeMap::new();
@@ -326,15 +371,23 @@ impl DataRegistry {
                 ship_class: ShipClass::parse(&req_str(t, "ship_class")?)?,
                 caliber_min_mm: req_f64(t, "caliber_min_mm")?,
                 caliber_max_mm: req_f64(t, "caliber_max_mm")?,
+                belt_min_mm: opt_f64(t, "belt_min_mm", 0.0)?,
                 belt_max_mm: req_f64(t, "belt_max_mm")?,
+                deck_min_mm: opt_f64(t, "deck_min_mm", 0.0)?,
                 deck_max_mm: req_f64(t, "deck_max_mm")?,
+                min_speed_hex: opt_u8(t, "min_speed_hex", 1)?,
                 max_speed_hex: req_u8(t, "max_speed_hex")?,
                 equipment_slots: req_u8(t, "equipment_slots")?,
                 min_turn_interval_pulses: req_u8(t, "min_turn_interval_pulses")?,
                 rudder_lag_pulses: req_u8(t, "rudder_lag_pulses")?,
                 severe_turn_penalty_pulses: req_u8(t, "severe_turn_penalty_pulses")?,
             };
-            redlines.insert(r.ship_class, r);
+            if redlines.insert(r.ship_class, r.clone()).is_some() {
+                return Err(format!(
+                    "duplicate class_redline for {}",
+                    r.ship_class.as_str()
+                ));
+            }
         }
 
         let mut hulls = BTreeMap::new();
@@ -374,7 +427,9 @@ impl DataRegistry {
                 equipment_slots: req_u8(t, "equipment_slots")?,
                 max_refit_points: req_u32(t, "max_refit_points")?,
             };
-            hulls.insert(h.id.clone(), h);
+            if hulls.insert(h.id.clone(), h.clone()).is_some() {
+                return Err(format!("duplicate hull id '{}'", h.id));
+            }
         }
 
         let mut equipment = BTreeMap::new();
@@ -390,12 +445,53 @@ impl DataRegistry {
                 allowed_classes: classes,
                 effect: EquipmentEffect::parse(&req_str(t, "effect")?)?,
             };
-            equipment.insert(e.id.clone(), e);
+            if equipment.insert(e.id.clone(), e.clone()).is_some() {
+                return Err(format!("duplicate equipment id '{}'", e.id));
+            }
         }
 
         let mut scenarios = BTreeMap::new();
         for t in sdoc.get_array("scenario") {
+            let id = req_str(t, "id")?;
+            let mode_str = opt_str(t, "mode")?.unwrap_or_else(|| match id.as_str() {
+                "convoy" => "convoy".to_string(),
+                "breakthrough" => "breakthrough".to_string(),
+                "sea_control" => "sea_control".to_string(),
+                _ => "meeting".to_string(),
+            });
+            let mode = ScenarioMode::parse(&mode_str)?;
+            let map_w_u32 = req_u32(t, "map_width")?;
+            let map_h_u32 = req_u32(t, "map_height")?;
+            let map_width = i32::try_from(map_w_u32)
+                .map_err(|_| format!("scenario '{id}': map_width out of i32 range"))?;
+            let map_height = i32::try_from(map_h_u32)
+                .map_err(|_| format!("scenario '{id}': map_height out of i32 range"))?;
+            if map_width < 10 || map_height < 8 {
+                return Err(format!(
+                    "scenario '{id}': map dimensions {map_width}x{map_height} too small (min 10x8)"
+                ));
+            }
+            let turn_limit = req_u32(t, "turn_limit")?;
+            if turn_limit == 0 {
+                return Err(format!("scenario '{id}': turn_limit must be >= 1"));
+            }
+            let wind_dir_raw = req_u8(t, "wind_dir")?;
+            if wind_dir_raw >= 6 {
+                return Err(format!(
+                    "scenario '{id}': wind_dir must be in 0..=5, got {wind_dir_raw}"
+                ));
+            }
+            let tp_budget = req_u32(t, "tp_budget")?;
+            let blue_tp_budget = opt_u32(t, "blue_tp_budget", tp_budget)?;
+            let red_tp_budget = opt_u32(t, "red_tp_budget", tp_budget)?;
+            let convoy_merchants = opt_u8(
+                t,
+                "convoy_merchants",
+                if mode == ScenarioMode::Convoy { 4 } else { 0 },
+            )?;
+
             let mut schedule = Vec::new();
+            let mut seen_turns = std::collections::BTreeSet::new();
             for item in req_str_array(t, "weather_schedule")? {
                 let (turn_s, kind_s) = item
                     .split_once(':')
@@ -403,25 +499,44 @@ impl DataRegistry {
                 let turn = turn_s
                     .parse::<u32>()
                     .map_err(|_| format!("invalid turn in '{item}'"))?;
+                if turn == 0 || turn > turn_limit {
+                    return Err(format!(
+                        "scenario '{id}': weather_schedule turn {turn} out of 1..={turn_limit}"
+                    ));
+                }
+                if !seen_turns.insert(turn) {
+                    return Err(format!(
+                        "scenario '{id}': duplicate weather_schedule entry for turn {turn}"
+                    ));
+                }
                 schedule.push(WeatherKeyframe {
                     turn,
                     weather: WeatherKind::parse(kind_s)?,
                 });
             }
+            if schedule.is_empty() {
+                return Err(format!("scenario '{id}': weather_schedule cannot be empty"));
+            }
             schedule.sort_by_key(|k| k.turn);
             let sc = ScenarioDef {
-                id: req_str(t, "id")?,
+                id: id.clone(),
                 name: req_str(t, "name")?,
-                map_width: req_u32(t, "map_width")? as i32,
-                map_height: req_u32(t, "map_height")? as i32,
-                turn_limit: req_u32(t, "turn_limit")?,
-                tp_budget: req_u32(t, "tp_budget")?,
-                wind_dir: Facing::new(req_u8(t, "wind_dir")?),
+                mode,
+                map_width,
+                map_height,
+                turn_limit,
+                tp_budget,
+                blue_tp_budget,
+                red_tp_budget,
+                convoy_merchants,
+                wind_dir: Facing::new(wind_dir_raw),
                 wind_strength: req_u8(t, "wind_strength")?,
                 objective_vp_per_turn: req_u32(t, "objective_vp_per_turn")?,
                 weather_schedule: schedule,
             };
-            scenarios.insert(sc.id.clone(), sc);
+            if scenarios.insert(sc.id.clone(), sc).is_some() {
+                return Err(format!("duplicate scenario id '{id}'"));
+            }
         }
 
         let reg = Self {
@@ -438,17 +553,44 @@ impl DataRegistry {
 
     fn validate_cross_refs(&self) -> Result<(), String> {
         for h in self.hulls.values() {
-            if !self.redlines.contains_key(&h.ship_class) {
+            let Some(rl) = self.redlines.get(&h.ship_class) else {
                 return Err(format!(
                     "hull '{}' missing class redline for {}",
                     h.id,
                     h.ship_class.as_str()
                 ));
-            }
-            if !self.guns.contains_key(&h.main_gun_id) {
+            };
+            let Some(main_gun) = self.guns.get(&h.main_gun_id) else {
                 return Err(format!(
                     "hull '{}' references unknown main gun '{}'",
                     h.id, h.main_gun_id
+                ));
+            };
+            if h.fore_turrets + h.aft_turrets > 0
+                && (main_gun.caliber_mm < rl.caliber_min_mm
+                    || main_gun.caliber_mm > rl.caliber_max_mm)
+            {
+                return Err(format!(
+                    "hull '{}' main gun '{}' caliber {}mm outside class redline {}..={}mm",
+                    h.id, main_gun.id, main_gun.caliber_mm, rl.caliber_min_mm, rl.caliber_max_mm
+                ));
+            }
+            if h.belt_armor_mm < rl.belt_min_mm || h.belt_armor_mm > rl.belt_max_mm {
+                return Err(format!(
+                    "hull '{}' belt armor {}mm outside class redline {}..={}mm",
+                    h.id, h.belt_armor_mm, rl.belt_min_mm, rl.belt_max_mm
+                ));
+            }
+            if h.deck_armor_mm < rl.deck_min_mm || h.deck_armor_mm > rl.deck_max_mm {
+                return Err(format!(
+                    "hull '{}' deck armor {}mm outside class redline {}..={}mm",
+                    h.id, h.deck_armor_mm, rl.deck_min_mm, rl.deck_max_mm
+                ));
+            }
+            if h.max_speed_hex < rl.min_speed_hex || h.max_speed_hex > rl.max_speed_hex {
+                return Err(format!(
+                    "hull '{}' max_speed_hex {} outside class redline {}..={}",
+                    h.id, h.max_speed_hex, rl.min_speed_hex, rl.max_speed_hex
                 ));
             }
             if !h.secondary_gun_id.is_empty() && !self.guns.contains_key(&h.secondary_gun_id) {
@@ -457,10 +599,22 @@ impl DataRegistry {
                     h.id, h.secondary_gun_id
                 ));
             }
+            if h.secondary_barrels > 0 && h.secondary_gun_id.is_empty() {
+                return Err(format!(
+                    "hull '{}' has secondary_barrels > 0 without secondary_gun_id",
+                    h.id
+                ));
+            }
             if !h.torpedo_id.is_empty() && !self.torpedoes.contains_key(&h.torpedo_id) {
                 return Err(format!(
                     "hull '{}' references unknown torpedo '{}'",
                     h.id, h.torpedo_id
+                ));
+            }
+            if h.torpedo_tubes > 0 && h.torpedo_id.is_empty() {
+                return Err(format!(
+                    "hull '{}' has torpedo_tubes > 0 without torpedo_id",
+                    h.id
                 ));
             }
         }

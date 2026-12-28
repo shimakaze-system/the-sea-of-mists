@@ -101,16 +101,13 @@ pub fn base_range_accuracy(gun: &GunDef, range_hex: u32) -> f64 {
     if range_hex == 0 || range_hex > gun.max_range_hex {
         return 0.0;
     }
-    let ratio = range_hex as f64 / gun.max_range_hex as f64;
+    let ratio = (range_hex as f64 / gun.max_range_hex as f64).clamp(0.0, 1.0);
     if ratio <= 0.45 {
         let t = ratio / 0.45;
-        gun.base_acc_near + (gun.base_acc_mid - gun.base_acc_near) * t * 0.5
-    } else if ratio <= 0.78 {
-        let t = (ratio - 0.45) / 0.33;
-        gun.base_acc_mid + (gun.base_acc_far - gun.base_acc_mid) * t * 0.65
+        gun.base_acc_near + (gun.base_acc_mid - gun.base_acc_near) * t
     } else {
-        let t = ((ratio - 0.78) / 0.22).clamp(0.0, 1.0);
-        gun.base_acc_mid * 0.35 + gun.base_acc_far * 0.65 * (1.0 - t * 0.4)
+        let t = ((ratio - 0.45) / 0.55).clamp(0.0, 1.0);
+        gun.base_acc_mid + (gun.base_acc_far - gun.base_acc_mid) * t
     }
 }
 

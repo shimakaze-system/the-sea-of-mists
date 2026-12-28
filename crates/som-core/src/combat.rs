@@ -73,12 +73,16 @@ pub struct ShotContext {
     pub target_class: ShipClass,
     pub target_belt_mm: f64,
     pub target_deck_mm: f64,
+    /// Baseline hull flash-door safety (`false` = missing flash doors -> 2.0x detonation risk).
     pub target_flash_protection: bool,
+    /// Upgraded anti-flash doors refit (`true` = -55% detonation risk).
+    pub target_anti_flash_upgrade: bool,
     pub aspect_obliquity_cos: f64,
     pub straddle_bonus: f64,
     pub air_spot_bonus: f64,
     pub enhanced_fc: bool,
     pub weather: WeatherKind,
+    pub smoke_acc_penalty: f64,
     pub attacker_turning: bool,
     pub attacker_flank: bool,
     pub attacker_fc_damaged: bool,
@@ -105,15 +109,20 @@ pub fn select_shell(gun: &GunDef, target_class: ShipClass, pref: ShellPreference
         ShellPreference::PreferAP => ShellType::AP,
         ShellPreference::PreferHE => ShellType::HE,
         ShellPreference::Auto => {
-            if !gun.is_heavy {
+            if gun.is_heavy {
                 match target_class {
                     ShipClass::BB | ShipClass::BC | ShipClass::CA => ShellType::AP,
-                    ShipClass::CL | ShipClass::DD | ShipClass::CV => ShellType::HE,
+                    ShipClass::CL | ShipClass::DD | ShipClass::CV | ShipClass::Merchant => {
+                        ShellType::HE
+                    }
                 }
             } else {
-                match target_class {
-                    ShipClass::BB | ShipClass::BC | ShipClass::CA => ShellType::AP,
-                    ShipClass::CL | ShipClass::DD | ShipClass::CV => ShellType::HE,
+                // Light guns (<= 152mm) fire HE against armored capitals/CAs and thin targets,
+                // using AP only when 152mm engages CLs.
+                if gun.caliber_mm >= 150.0 && target_class == ShipClass::CL {
+                    ShellType::AP
+                } else {
+                    ShellType::HE
                 }
             }
         }
@@ -155,7 +164,8 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
         + fc_eq_mod
         + cross_t_mod
         + speed_mod
-        - ctx.multi_ship_penalty)
+        - ctx.smoke_acc_penalty.max(0.0)
+        - ctx.multi_ship_penalty.max(0.0))
         .clamp(0.01, 0.65)
 }
 
@@ -163,15 +173,15 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
 pub fn roll_citadel_crit(
     rng: &mut DeterministicRng,
     target_flash_protection: bool,
+    target_anti_flash_upgrade: bool,
     target_is_heavy_gun_hit: bool,
 ) -> CritKind {
-    // Base magazine detonation rate: 1.5%–4% with flash doors, doubled without!
+    // Base magazine detonation rate: 1.5%–3%, doubled without stock flash doors,
+    // reduced by 55% (* 0.45) when upgraded anti-flash doors are installed.
     let base_det = if target_is_heavy_gun_hit { 0.03 } else { 0.015 };
-    let det_prob = if target_flash_protection {
-        base_det * 0.45 // Anti-flash doors reduce detonation risk by 55%
-    } else {
-        base_det * 2.0
-    };
+    let stock_mult = if target_flash_protection { 1.0 } else { 2.0 };
+    let upgrade_mult = if target_anti_flash_upgrade { 0.45 } else { 1.0 };
+    let det_prob = base_det * stock_mult * upgrade_mult;
 
     let roll = rng.next_f64();
     if roll < det_prob {
@@ -215,6 +225,14 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
             let armor_mit = (1.0 - ctx.target_belt_mm / 900.0).clamp(0.55, 1.0);
             let dmg = gun.he_damage * variance * armor_mit;
             let fire_added = u8::from(rng.chance(gun.he_fire_chance));
+            // Ch. 05: HE damages exposed rangefinders/FC or turrets with low probability
+            let crit = if rng.chance(0.06) {
+                Some(CritKind::BridgeFcHit)
+            } else if gun.is_heavy && ctx.target_belt_mm <= 30.0 && rng.chance(0.05) {
+                Some(CritKind::TurretBurnout)
+            } else {
+                None
+            };
             ShellHitResult {
                 hit: true,
                 shell_type,
@@ -222,13 +240,25 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                 structure_dmg: dmg,
                 buoyancy_dmg: dmg * 0.08,
                 fire_added,
-                crit: None,
+                crit,
             }
         }
         ShellType::AP => {
-            // Large-caliber AP shells often overpenetrate unarmored DDs/light hulls
-            if ctx.target_belt_mm < 25.0 && gun.caliber_mm >= 203.0 && rng.chance(0.72) {
+            // Overpenetration on unarmored/thin hulls (DD, Merchant, CV belt <= 25mm)
+            let overpen_prob = if ctx.target_belt_mm <= 25.0 && gun.caliber_mm >= 203.0 {
+                0.72
+            } else if ctx.target_belt_mm <= 25.0 && gun.caliber_mm >= 150.0 {
+                0.45
+            } else {
+                0.0
+            };
+            if overpen_prob > 0.0 && rng.chance(overpen_prob) {
                 let dmg = gun.ap_damage * (0.15 + rng.next_f64() * 0.10);
+                let minor_crit = if rng.chance(0.10) {
+                    Some(CritKind::BridgeFcHit)
+                } else {
+                    None
+                };
                 return ShellHitResult {
                     hit: true,
                     shell_type,
@@ -236,26 +266,37 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     structure_dmg: dmg,
                     buoyancy_dmg: dmg * 0.10,
                     fire_added: 0,
-                    crit: None,
+                    crit: minor_crit,
                 };
             }
 
+            let obliq = ctx.aspect_obliquity_cos.clamp(0.45, 1.0);
             let zone = evaluate_armor_zone(
                 gun,
                 ctx.range_hex,
                 ctx.target_belt_mm,
                 ctx.target_deck_mm,
-                ctx.aspect_obliquity_cos,
+                obliq,
             );
             let b = compute_ballistics(gun, ctx.range_hex);
             let variance = 0.85 + rng.next_f64() * 0.35;
 
             let outcome = match zone {
                 ArmorZoneResult::Immune => {
-                    // Small chance of partial penetration on weak superstructure / upper belt
-                    if rng.chance(0.18) {
+                    let eff_belt = ctx.target_belt_mm.max(10.0) / obliq;
+                    let belt_ratio = b.belt_pen_mm / eff_belt;
+                    let deck_ratio = if b.angle_of_fall_deg >= 12.0 {
+                        b.deck_pen_mm / ctx.target_deck_mm.max(8.0)
+                    } else {
+                        0.0
+                    };
+                    let best_ratio = belt_ratio.max(deck_ratio);
+                    // Ch. 05 L58: pen < 85% of effective armor always bounces/shatters
+                    if best_ratio < 0.85 {
+                        PenOutcome::BounceOrShatter
+                    } else if rng.chance(0.16) {
                         PenOutcome::NormalPenetration
-                    } else if rng.chance(0.20) {
+                    } else if rng.chance(0.18) {
                         PenOutcome::Overpenetration
                     } else {
                         PenOutcome::BounceOrShatter
@@ -264,11 +305,12 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                 ArmorZoneResult::BeltPenetrated | ArmorZoneResult::DeckPenetrated => {
                     let eff_ratio = match zone {
                         ArmorZoneResult::BeltPenetrated => {
-                            b.belt_pen_mm / (ctx.target_belt_mm.max(10.0) / ctx.aspect_obliquity_cos)
+                            b.belt_pen_mm / (ctx.target_belt_mm.max(10.0) / obliq)
                         }
                         _ => b.deck_pen_mm / ctx.target_deck_mm.max(8.0),
                     };
-                    let cit_chance = (0.30 + (eff_ratio - 1.0) * 0.45).clamp(0.22, 0.72);
+                    let max_cit = if ctx.target_belt_mm <= 5.0 { 0.15 } else { 0.72 };
+                    let cit_chance = (0.30 + (eff_ratio - 1.0) * 0.45).clamp(0.15, max_cit);
                     if rng.chance(cit_chance) {
                         PenOutcome::CitadelPenetration
                     } else {
@@ -282,7 +324,8 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     hit: true,
                     shell_type,
                     outcome,
-                    structure_dmg: gun.ap_damage * 0.05,
+                    // Ch. 05 L58: 0%–10% scratch damage
+                    structure_dmg: gun.ap_damage * (rng.next_f64() * 0.10),
                     buoyancy_dmg: 0.0,
                     fire_added: 0,
                     crit: None,
@@ -291,27 +334,56 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     hit: true,
                     shell_type,
                     outcome,
-                    structure_dmg: gun.ap_damage * 0.20,
+                    // Ch. 05 L59: 15%–25% damage
+                    structure_dmg: gun.ap_damage * (0.15 + rng.next_f64() * 0.10),
                     buoyancy_dmg: gun.ap_damage * 0.05,
                     fire_added: 0,
-                    crit: None,
+                    crit: if rng.chance(0.08) {
+                        Some(CritKind::BridgeFcHit)
+                    } else {
+                        None
+                    },
                 },
-                PenOutcome::NormalPenetration => ShellHitResult {
-                    hit: true,
-                    shell_type,
-                    outcome,
-                    structure_dmg: gun.ap_damage * 0.52 * variance,
-                    buoyancy_dmg: gun.ap_damage * 0.14 * variance,
-                    fire_added: u8::from(rng.chance(0.10)),
-                    crit: None,
-                },
+                PenOutcome::NormalPenetration => {
+                    // Ch. 05 L60: 40%–65% standard damage with chance of non-catastrophic module damage
+                    let dmg_mult = 0.40 + rng.next_f64() * 0.25;
+                    let minor_crit = if rng.chance(0.10) {
+                        let r = rng.next_f64();
+                        if r < 0.40 {
+                            Some(CritKind::BridgeFcHit)
+                        } else if r < 0.75 {
+                            Some(CritKind::BoilerRupture)
+                        } else {
+                            Some(CritKind::RudderJam)
+                        }
+                    } else {
+                        None
+                    };
+                    ShellHitResult {
+                        hit: true,
+                        shell_type,
+                        outcome,
+                        structure_dmg: gun.ap_damage * dmg_mult * variance,
+                        buoyancy_dmg: gun.ap_damage * 0.14 * variance,
+                        fire_added: u8::from(rng.chance(0.12)),
+                        crit: minor_crit,
+                    }
+                }
                 PenOutcome::CitadelPenetration => {
-                    let crit = roll_citadel_crit(rng, ctx.target_flash_protection, gun.is_heavy);
-                    let mut struct_dmg = gun.ap_damage * 1.25 * variance;
+                    let crit = roll_citadel_crit(
+                        rng,
+                        ctx.target_flash_protection,
+                        ctx.target_anti_flash_upgrade,
+                        gun.is_heavy,
+                    );
+                    // Ch. 05 L61: 100%–150% damage
+                    let cit_mult = 1.0 + rng.next_f64() * 0.50;
+                    let mut struct_dmg = gun.ap_damage * cit_mult;
                     let mut buoy_dmg = gun.ap_damage * 0.35 * variance;
                     let mut fire_added = u8::from(rng.chance(0.22));
                     if crit == CritKind::TurretBurnout {
-                        fire_added = fire_added.max(2);
+                        // Ch. 05 L75: 2–3 fire stacks
+                        fire_added = 2 + u8::from(rng.chance(0.45));
                         struct_dmg *= 1.15;
                     } else if crit == CritKind::WaterlineBreach {
                         buoy_dmg *= 2.0;
@@ -338,15 +410,17 @@ pub const fn is_severe_fire_shutdown(fire_stacks: u8) -> bool {
 }
 
 /// Probability of secondary magazine detonation at end of turn (applies at 3–4 fire stacks).
-pub fn secondary_fire_detonation_chance(fire_stacks: u8, flash_protection: bool) -> f64 {
+pub fn secondary_fire_detonation_chance(
+    fire_stacks: u8,
+    anti_flash_upgrade: bool,
+    dc_priority_fire: bool,
+) -> f64 {
     let base = match fire_stacks {
         3 => 0.03,
         4 => 0.06,
         _ => 0.0,
     };
-    if flash_protection {
-        base * 0.45
-    } else {
-        base
-    }
+    let flash_mult = if anti_flash_upgrade { 0.45 } else { 1.0 };
+    let dc_mult = if dc_priority_fire { 0.55 } else { 1.0 };
+    base * flash_mult * dc_mult
 }

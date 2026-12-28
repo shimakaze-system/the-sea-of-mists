@@ -1,11 +1,13 @@
 //! Lightweight scripted test bot driving end-to-end WEGO + CP interrupt skirmishes.
 
+use std::collections::BTreeSet;
+
 use som_core::aviation::AirMission;
 use som_core::combat::DcPriority;
 use som_core::torpedo::TorpedoSpreadMode;
 use som_core::{
-    BattleEngine, CoordinatedAction, EmergencyAction, EmergencyOrder, Hex, InterruptTrigger,
-    ShipClass, ShipOrder, Telegraph, TurnCmd, TurnOrders,
+    BattleEngine, CoordinatedAction, EmergencyAction, EmergencyOrder, FiringArc, Hex,
+    InterruptTrigger, ShipClass, ShipOrder, Telegraph, TurnCmd, TurnOrders,
 };
 
 pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
@@ -13,18 +15,25 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     let mut ship_orders = Vec::new();
     let mut coordinated_actions = Vec::new();
 
-    let obj = engine.state.objective_hex;
-    let nearest_enemy = view.spotted_enemies.first().map(|e| (e.id, e.pos));
+    // Strictly use Fog-of-War PlayerView (never read engine.state directly)
+    let obj = view.objective_hex;
+    let mut wall_ship_ids: BTreeSet<u32> = BTreeSet::new();
 
-    // Try launching a 2-CP coordinated torpedo wall if >= 2 DDs/CLs are within 9 hexes
+    // Try launching a 2-CP coordinated torpedo wall if >= 2 DDs/CLs are within 9 hexes of an enemy
     if view.cp >= 2 {
-        if let Some((eid, epos)) = nearest_enemy {
+        if let Some((eid, epos)) = view
+            .spotted_enemies
+            .iter()
+            .min_by_key(|e| e.pos.distance(obj))
+            .map(|e| (e.id, e.pos))
+        {
             let torp_ships: Vec<u32> = view
                 .friendly_ships
                 .iter()
                 .filter(|s| {
                     s.alive
                         && !s.disengaged
+                        && !s.is_merchant
                         && s.fire_stacks < 4
                         && s.torpedo_salvos_left > 0
                         && matches!(
@@ -37,6 +46,9 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                 .take(3)
                 .collect();
             if torp_ships.len() >= 2 {
+                for &id in &torp_ships {
+                    wall_ship_ids.insert(id);
+                }
                 coordinated_actions.push(CoordinatedAction::TorpedoWall {
                     ship_ids: torp_ships,
                     target_ship_id: eid,
@@ -47,13 +59,15 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     }
 
     for ship in &view.friendly_ships {
-        if !ship.alive || ship.disengaged {
+        if !ship.alive || ship.disengaged || ship.is_merchant {
             continue;
         }
         let mut ord = ShipOrder::hold(ship.id);
         ord.dc_priority = Some(if ship.fire_stacks >= 2 {
             DcPriority::Fire
-        } else if ship.buoyancy / ship.max_buoyancy.max(1.0) < 0.65 {
+        } else if ship.flooding_severity > 0
+            || ship.buoyancy / ship.max_buoyancy.max(1.0) < 0.65
+        {
             DcPriority::Flooding
         } else if ship.rudder_jam_turns > 0 {
             DcPriority::PropulsionAndFc
@@ -61,7 +75,14 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             DcPriority::Balanced
         });
 
-        let goal: Hex = nearest_enemy.map(|(_, p)| p).unwrap_or(obj);
+        // Pick truly nearest spotted enemy to THIS ship
+        let nearest = view
+            .spotted_enemies
+            .iter()
+            .min_by_key(|e| ship.pos.distance(e.pos))
+            .map(|e| (e.id, e.pos));
+
+        let goal: Hex = nearest.map(|(_, p)| p).unwrap_or(obj);
         let dist = ship.pos.distance(goal);
         let desired_bearing = ship.pos.bearing_to(goal);
         let diff = ship.facing.diff_to(desired_bearing);
@@ -73,6 +94,7 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             ShipClass::CA => 10,
             ShipClass::CL => 8,
             ShipClass::DD => 5,
+            ShipClass::Merchant => 1,
         };
 
         if dist > hold_dist {
@@ -86,38 +108,48 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             }
         } else {
             ord.telegraph = Some(Telegraph::Half);
-            if ship.design.hull.ship_class == ShipClass::CV && ship.can_turn_now() {
-                // Retreat carrier if enemy closes
-                if diff.abs() <= 1 {
-                    ord.turn = TurnCmd::Right;
-                }
+            if ship.design.hull.ship_class == ShipClass::CV
+                && ship.can_turn_now()
+                && diff.abs() <= 1
+            {
+                ord.turn = TurnCmd::Right;
             }
         }
 
         // Assign best spotted enemy target
-        if let Some((eid, epos)) = view
-            .spotted_enemies
-            .iter()
-            .min_by_key(|e| ship.pos.distance(e.pos))
-            .map(|e| (e.id, e.pos))
-        {
+        if let Some((eid, epos)) = nearest {
             ord.primary_target = Some(eid);
-            if ship.torpedo_salvos_left > 0
+            if !wall_ship_ids.contains(&ship.id)
+                && ship.torpedo_salvos_left > 0
                 && !ship.design.hull.torpedo_id.is_empty()
                 && ship.pos.distance(epos) <= 7
                 && ship.design.hull.ship_class == ShipClass::DD
             {
-                ord.launch_torpedo = Some((
-                    ship.pos.bearing_to(epos),
-                    TorpedoSpreadMode::Narrow,
-                    2,
-                ));
+                let bear = ship.pos.bearing_to(epos);
+                let arc = FiringArc::from_relative(ship.facing, bear);
+                if matches!(arc, FiringArc::Port | FiringArc::Starboard) {
+                    ord.launch_torpedo = Some((bear, TorpedoSpreadMode::Narrow, 2));
+                }
             }
         }
 
-        // Launch recon aircraft early toward center objective
+        // Launch recon aircraft early toward center objective (align CV into headwind first if needed)
         if ship.recon_flights_left > 0 || ship.floatplanes_left > 0 {
-            ord.launch_air = Some(AirMission::SectorRecon { center: obj });
+            if ship.design.hull.ship_class == ShipClass::CV {
+                let headwind = view.wind_dir.opposite();
+                if ship.facing.angle_diff_deg(headwind) <= 60 {
+                    ord.launch_air = Some(AirMission::SectorRecon { center: obj });
+                } else if ship.can_turn_now() {
+                    let wdiff = ship.facing.diff_to(headwind);
+                    ord.turn = if wdiff > 0 {
+                        TurnCmd::Right
+                    } else {
+                        TurnCmd::Left
+                    };
+                }
+            } else {
+                ord.launch_air = Some(AirMission::SectorRecon { center: obj });
+            }
         }
 
         ship_orders.push(ord);
@@ -135,25 +167,49 @@ pub fn respond_interrupt(engine: &BattleEngine, side: usize) -> Vec<EmergencyOrd
         return Vec::new();
     }
     let mut out = Vec::new();
+    let mut ordered_ships: BTreeSet<u32> = BTreeSet::new();
     let mut budget = view.cp;
 
     for trigger in &view.my_interrupt_triggers {
         if budget == 0 {
             break;
         }
-        if matches!(trigger, InterruptTrigger::TorpedoWakeSpotted { .. }) {
-            if let Some(cap) = view.friendly_ships.iter().find(|s| {
-                s.alive
-                    && !s.disengaged
-                    && s.design.hull.ship_class.is_capital_or_cv()
-                    && s.can_turn_now()
-            }) {
-                out.push(EmergencyOrder {
-                    ship_id: cap.id,
-                    action: EmergencyAction::Turn(TurnCmd::Right),
-                });
-                budget -= 1;
+        match trigger {
+            InterruptTrigger::TorpedoWakeSpotted { .. } => {
+                if let Some(cap) = view.friendly_ships.iter().find(|s| {
+                    s.alive
+                        && !s.disengaged
+                        && !ordered_ships.contains(&s.id)
+                        && s.design.hull.ship_class.is_capital_or_cv()
+                        && s.can_emergency_turn_now()
+                }) {
+                    ordered_ships.insert(cap.id);
+                    out.push(EmergencyOrder {
+                        ship_id: cap.id,
+                        action: EmergencyAction::Turn(TurnCmd::Right),
+                    });
+                    budget -= 1;
+                }
             }
+            InterruptTrigger::AmbushedByUnseen { victim_ship_id }
+                if !ordered_ships.contains(victim_ship_id) =>
+            {
+                if let Some(ship) = view.friendly_ships.iter().find(|s| {
+                    s.id == *victim_ship_id
+                        && s.alive
+                        && !s.disengaged
+                        && s.smoke_charges_left > 0
+                        && !s.smoke_active
+                }) {
+                    ordered_ships.insert(ship.id);
+                    out.push(EmergencyOrder {
+                        ship_id: ship.id,
+                        action: EmergencyAction::PopSmoke,
+                    });
+                    budget -= 1;
+                }
+            }
+            _ => {}
         }
     }
     out
