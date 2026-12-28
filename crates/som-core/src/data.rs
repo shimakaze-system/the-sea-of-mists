@@ -1,6 +1,7 @@
 //! Strongly-typed TOML data registry with built-in defaults (`include_str!`)
 //! and runtime override loading support.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::hex::Facing;
@@ -9,7 +10,7 @@ use crate::toml_lite::{
     req_u32, req_u8,
 };
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ShipClass {
     BB,
     BC,
@@ -75,7 +76,7 @@ impl ShipClass {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScenarioMode {
     #[default]
     Meeting,
@@ -105,7 +106,7 @@ impl ScenarioMode {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WeatherKind {
     Clear,
     LightMist,
@@ -140,7 +141,7 @@ impl WeatherKind {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EquipmentEffect {
     MeteorologicalStation,
     AntiFlashDoors,
@@ -168,7 +169,7 @@ impl EquipmentEffect {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GunDef {
     pub id: String,
     pub name: String,
@@ -189,7 +190,7 @@ pub struct GunDef {
     pub is_heavy: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TorpedoDef {
     pub id: String,
     pub name: String,
@@ -200,7 +201,7 @@ pub struct TorpedoDef {
     pub crit_chance: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClassRedline {
     pub ship_class: ShipClass,
     pub caliber_min_mm: f64,
@@ -217,7 +218,7 @@ pub struct ClassRedline {
     pub severe_turn_penalty_pulses: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HullDef {
     pub id: String,
     pub name: String,
@@ -254,7 +255,7 @@ pub struct HullDef {
     pub max_refit_points: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EquipmentDef {
     pub id: String,
     pub name: String,
@@ -263,13 +264,13 @@ pub struct EquipmentDef {
     pub effect: EquipmentEffect,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WeatherKeyframe {
     pub turn: u32,
     pub weather: WeatherKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScenarioDef {
     pub id: String,
     pub name: String,
@@ -287,7 +288,7 @@ pub struct ScenarioDef {
     pub weather_schedule: Vec<WeatherKeyframe>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DataRegistry {
     pub guns: BTreeMap<String, GunDef>,
     pub torpedoes: BTreeMap<String, TorpedoDef>,

@@ -1,6 +1,6 @@
 //! `som-sim` — Ballistics analyzer, Monte Carlo balance runner, and skirmish CLI.
 
-mod bot;
+use som_core::bot;
 
 use som_core::ballistics::{
     base_range_accuracy, compute_ballistics, compute_immunity_zone, evaluate_armor_zone,

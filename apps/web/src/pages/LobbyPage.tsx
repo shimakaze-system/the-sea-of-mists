@@ -1,0 +1,534 @@
+import React, { useEffect, useRef, useState } from "react";
+import type {
+  CatalogData,
+  LobbyServerMsg,
+  MatchmakerServerMsg,
+  RoomSummary,
+  ShipBlueprintConfig,
+  UserProfile,
+} from "@som/protocol";
+import { translateError, type TranslationDict } from "../i18n";
+import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
+import { loadLocalBlueprints } from "../lib/storage";
+
+export interface LocalPveLaunchConfig {
+  scenarioId: string;
+  tpBudget: number;
+  blueFleet: ShipBlueprintConfig[];
+  redFleet: ShipBlueprintConfig[];
+}
+
+interface LobbyPageProps {
+  dict: TranslationDict;
+  catalog: CatalogData;
+  user: UserProfile | null;
+  onOpenAccount: () => void;
+  onStartLocalPve: (cfg: LocalPveLaunchConfig) => void;
+  onEnterRoom: (roomId: string, password?: string) => void;
+}
+
+export const LobbyPage: React.FC<LobbyPageProps> = ({
+  dict,
+  catalog,
+  user,
+  onOpenAccount,
+  onStartLocalPve,
+  onEnterRoom,
+}) => {
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [online, setOnline] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  // Local PvE setup
+  const [pveScenario, setPveScenario] = useState(catalog.scenarios[0]?.id ?? "meeting");
+  const [pveTp, setPveTp] = useState(1000);
+  const [pveBlueId, setPveBlueId] = useState("preset:iron_mist");
+  const [pveRedId, setPveRedId] = useState("preset:swift_shadow");
+
+  // Create Room modal
+  const [showCreate, setShowCreate] = useState(false);
+  const [roomTitle, setRoomTitle] = useState("");
+  const [roomScenario, setRoomScenario] = useState("meeting");
+  const [roomTp, setRoomTp] = useState(1000);
+  const [roomRanked, setRoomRanked] = useState(false);
+  const [roomPassword, setRoomPassword] = useState("");
+  const [roomPublic, setRoomPublic] = useState(true);
+
+  // Join by invite code
+  const [inviteCode, setInviteCode] = useState("");
+  const [joinPassword, setJoinPassword] = useState("");
+
+  // Matchmaking
+  const [queuing, setQueuing] = useState<"casual" | "ranked" | null>(null);
+  const mmWsRef = useRef<WebSocket | null>(null);
+
+  const localBps = loadLocalBlueprints();
+
+  const resolveFleet = (key: string): ShipBlueprintConfig[] => {
+    if (key.startsWith("local:")) {
+      const id = key.slice(6);
+      const found = localBps.find((b) => b.id === id);
+      if (found) return found.ships;
+    }
+    const presetId = key.startsWith("preset:") ? key.slice(7) : key;
+    const p = catalog.presets.find((x) => x.id === presetId) ?? catalog.presets[0];
+    return p.ships;
+  };
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listRooms()
+      .then((res) => {
+        if (!active) return;
+        setRooms(res.rooms);
+        setOnline(res.online);
+      })
+      .catch(() => {
+        // silent initial fallback
+      });
+
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(lobbyWsUrl());
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(String(evt.data)) as LobbyServerMsg;
+          if (msg.type === "rooms_update") {
+            setRooms(msg.rooms);
+            setOnline(msg.online);
+          }
+        } catch {
+          // ignore
+        }
+      };
+    } catch {
+      // ignore
+    }
+
+    return () => {
+      active = false;
+      ws?.close();
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      mmWsRef.current?.close();
+    };
+  }, []);
+
+  const handleStartQueue = (mode: "casual" | "ranked") => {
+    setError(null);
+    if (!user) {
+      onOpenAccount();
+      return;
+    }
+    if (mode === "ranked" && user.is_guest) {
+      setError(dict.rankedRequiresPasskey);
+      return;
+    }
+
+    mmWsRef.current?.close();
+    const ws = new WebSocket(matchmakeWsUrl());
+    mmWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({
+          type: "enqueue",
+          mode,
+          tp_budget: pveTp,
+          scenarios: [pveScenario],
+          fleet: resolveFleet(pveBlueId),
+        }),
+      );
+      setQueuing(mode);
+    };
+    ws.onmessage = (evt) => {
+      const msg = JSON.parse(String(evt.data)) as MatchmakerServerMsg;
+      if (msg.type === "match_found") {
+        setQueuing(null);
+        ws.close();
+        onEnterRoom(msg.room_id);
+      } else if (msg.type === "error") {
+        setQueuing(null);
+        setError(translateError(dict, msg.message));
+        ws.close();
+      } else if (msg.type === "cancelled") {
+        setQueuing(null);
+      }
+    };
+    ws.onerror = () => {
+      setQueuing(null);
+      setError("Matchmaker connection error");
+    };
+  };
+
+  const handleCancelQueue = () => {
+    if (mmWsRef.current && mmWsRef.current.readyState === WebSocket.OPEN) {
+      mmWsRef.current.send(JSON.stringify({ type: "cancel" }));
+    }
+    mmWsRef.current?.close();
+    setQueuing(null);
+  };
+
+  const handleCreateRoom = async () => {
+    setError(null);
+    if (!user) {
+      onOpenAccount();
+      return;
+    }
+    try {
+      const res = await api.createRoom({
+        title: roomTitle.trim() || `${user.display_name} · ${dict.scenarios[roomScenario] ?? roomScenario}`,
+        scenario_id: roomScenario,
+        tp_budget: roomTp,
+        is_ranked: roomRanked,
+        password: roomPassword || undefined,
+        is_public: roomPublic,
+      });
+      setShowCreate(false);
+      onEnterRoom(res.room_id, roomPassword || undefined);
+    } catch (err) {
+      setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const handleJoinByCode = async () => {
+    setError(null);
+    const code = inviteCode.trim().toUpperCase();
+    if (!code) return;
+    try {
+      const res = await api.lookupInvite(code);
+      onEnterRoom(res.room_id, joinPassword || undefined);
+    } catch (err) {
+      setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  return (
+    <div className="page-container">
+      {error && <div className="alert alert-error">{dict.errorPrefix}{error}</div>}
+
+      <div className="grid-2" style={{ marginBottom: 16 }}>
+        {/* Local PvE */}
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">{dict.localPveTitle}</h2>
+            <span className="badge badge-green">Wasm</span>
+          </div>
+          <p style={{ fontSize: 13, color: "#4A6572", marginTop: 0 }}>{dict.localPveDesc}</p>
+
+          <div className="grid-2">
+            <div className="field">
+              <label className="label">{dict.scenarioLabel}</label>
+              <select
+                className="select"
+                value={pveScenario}
+                onChange={(e) => setPveScenario(e.target.value)}
+              >
+                {catalog.scenarios.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {dict.scenarios[s.id] ?? s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">{dict.tpBudgetLabel}</label>
+              <select
+                className="select"
+                value={pveTp}
+                onChange={(e) => setPveTp(Number(e.target.value))}
+              >
+                <option value={600}>600 TP</option>
+                <option value={1000}>1000 TP</option>
+                <option value={1500}>1500 TP</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label className="label">{dict.playerFleetLabel}</label>
+              <select
+                className="select"
+                value={pveBlueId}
+                onChange={(e) => setPveBlueId(e.target.value)}
+              >
+                {catalog.presets.map((p) => (
+                  <option key={p.id} value={`preset:${p.id}`}>
+                    {dict.presets[p.id] ?? p.id}
+                  </option>
+                ))}
+                {localBps.map((b) => (
+                  <option key={b.id} value={`local:${b.id}`}>
+                    [Local] {b.name} ({b.tp_budget} TP)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">{dict.enemyFleetLabel}</label>
+              <select
+                className="select"
+                value={pveRedId}
+                onChange={(e) => setPveRedId(e.target.value)}
+              >
+                {catalog.presets.map((p) => (
+                  <option key={p.id} value={`preset:${p.id}`}>
+                    {dict.presets[p.id] ?? p.id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <button
+            className="btn btn-primary"
+            onClick={() =>
+              onStartLocalPve({
+                scenarioId: pveScenario,
+                tpBudget: pveTp,
+                blueFleet: resolveFleet(pveBlueId),
+                redFleet: resolveFleet(pveRedId),
+              })
+            }
+          >
+            {dict.startPveBtn}
+          </button>
+        </section>
+
+        {/* Quick Matchmaking */}
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">{dict.matchmakingTitle}</h2>
+            <span className="badge badge-navy">PvP</span>
+          </div>
+
+          <div className="field">
+            <label className="label">{dict.joinByCodeLabel}</label>
+            <div className="row">
+              <input
+                className="input mono"
+                style={{ flex: 1, textTransform: "uppercase" }}
+                placeholder="ABC123"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                maxLength={8}
+              />
+              <input
+                className="input"
+                style={{ width: 130 }}
+                type="password"
+                placeholder={dict.roomPasswordLabel}
+                value={joinPassword}
+                onChange={(e) => setJoinPassword(e.target.value)}
+              />
+              <button className="btn btn-navy" onClick={handleJoinByCode}>
+                {dict.joinBtn}
+              </button>
+            </div>
+          </div>
+
+          {queuing ? (
+            <div className="alert alert-warn between">
+              <span>
+                {dict.queuingStatus} ({queuing === "ranked" ? dict.rankedBadge : dict.casualBadge})
+              </span>
+              <button className="btn btn-sm btn-danger" onClick={handleCancelQueue}>
+                {dict.cancelQueueBtn}
+              </button>
+            </div>
+          ) : (
+            <div className="row" style={{ marginTop: 14 }}>
+              <button className="btn btn-navy" onClick={() => handleStartQueue("casual")}>
+                {dict.casualQueueBtn}
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={() => handleStartQueue("ranked")}
+                title={user?.is_guest ? dict.rankedRequiresPasskey : ""}
+              >
+                {dict.rankedQueueBtn}
+              </button>
+            </div>
+          )}
+
+          {(!user || user.is_guest) && (
+            <p style={{ fontSize: 12, color: "#4A6572", marginTop: 10 }}>
+              {dict.rankedRequiresPasskey}
+            </p>
+          )}
+        </section>
+      </div>
+
+      {/* Public Rooms Table */}
+      <section className="card">
+        <div className="card-header">
+          <div className="row">
+            <h2 className="card-title">{dict.publicRoomsTitle}</h2>
+            <span className="badge badge-fog">
+              {dict.onlineCountLabel}: {online}
+            </span>
+          </div>
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => (user ? setShowCreate(true) : onOpenAccount())}
+          >
+            {dict.createRoomBtn}
+          </button>
+        </div>
+
+        {rooms.length === 0 ? (
+          <div style={{ padding: 20, textAlign: "center", color: "#4A6572", fontSize: 13 }}>
+            {dict.noRoomsMsg}
+          </div>
+        ) : (
+          <div style={{ overflowX: "auto" }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{dict.roomTitleLabel}</th>
+                  <th>{dict.scenarioLabel}</th>
+                  <th>TP</th>
+                  <th>{dict.inviteCodeLabel}</th>
+                  <th>Status</th>
+                  <th>{dict.actionCol}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rooms.map((r) => (
+                  <tr key={r.room_id}>
+                    <td>
+                      <strong>{r.title}</strong>{" "}
+                      <span style={{ color: "#4A6572", fontSize: 11 }}>({r.host_name})</span>
+                    </td>
+                    <td>{dict.scenarios[r.scenario_id] ?? r.scenario_id}</td>
+                    <td className="mono">{r.tp_budget}</td>
+                    <td className="mono">{r.invite_code}</td>
+                    <td>
+                      <span className={`badge ${r.status === "waiting" ? "badge-green" : "badge-brass"}`}>
+                        {r.status === "waiting" ? dict.waitingBadge : dict.activeBadge}
+                      </span>{" "}
+                      <span className={`badge ${r.is_ranked ? "badge-crimson" : "badge-fog"}`}>
+                        {r.is_ranked ? dict.rankedBadge : dict.casualBadge}
+                      </span>{" "}
+                      {r.has_password && <span className="badge badge-navy">{dict.lockedBadge}</span>}
+                    </td>
+                    <td>
+                      <button
+                        className="btn btn-sm btn-navy"
+                        onClick={() => {
+                          if (!user) {
+                            onOpenAccount();
+                            return;
+                          }
+                          if (r.has_password) {
+                            const pwd = window.prompt(dict.roomPasswordLabel) ?? "";
+                            onEnterRoom(r.room_id, pwd);
+                          } else {
+                            onEnterRoom(r.room_id);
+                          }
+                        }}
+                      >
+                        {dict.joinBtn} ({r.players_count}/2)
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {showCreate && (
+        <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
+          <div className="card modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <h3 className="card-title">{dict.createRoomBtn}</h3>
+              <button className="btn btn-sm" onClick={() => setShowCreate(false)}>
+                {dict.close}
+              </button>
+            </div>
+            <div className="field">
+              <label className="label">{dict.roomTitleLabel}</label>
+              <input
+                className="input"
+                value={roomTitle}
+                onChange={(e) => setRoomTitle(e.target.value)}
+                maxLength={40}
+              />
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">{dict.scenarioLabel}</label>
+                <select
+                  className="select"
+                  value={roomScenario}
+                  onChange={(e) => setRoomScenario(e.target.value)}
+                >
+                  {catalog.scenarios.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {dict.scenarios[s.id] ?? s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">{dict.tpBudgetLabel}</label>
+                <select
+                  className="select"
+                  value={roomTp}
+                  onChange={(e) => setRoomTp(Number(e.target.value))}
+                >
+                  <option value={600}>600 TP</option>
+                  <option value={1000}>1000 TP</option>
+                  <option value={1500}>1500 TP</option>
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <label className="label">{dict.roomPasswordLabel}</label>
+              <input
+                className="input"
+                type="password"
+                value={roomPassword}
+                onChange={(e) => setRoomPassword(e.target.value)}
+              />
+            </div>
+            <div className="row" style={{ marginBottom: 14 }}>
+              <label className="row" style={{ fontSize: 13, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={roomPublic}
+                  onChange={(e) => setRoomPublic(e.target.checked)}
+                />
+                {dict.roomPublicLabel}
+              </label>
+              <label className="row" style={{ fontSize: 13, cursor: user?.is_guest ? "not-allowed" : "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={roomRanked}
+                  disabled={!user || user.is_guest}
+                  onChange={(e) => setRoomRanked(e.target.checked)}
+                />
+                {dict.rankedBadge}
+              </label>
+            </div>
+            <div className="row">
+              <button className="btn btn-primary" onClick={handleCreateRoom}>
+                {dict.confirm}
+              </button>
+              <button className="btn" onClick={() => setShowCreate(false)}>
+                {dict.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

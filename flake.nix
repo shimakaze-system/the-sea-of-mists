@@ -93,12 +93,16 @@
               pkgs.rustc
               pkgs.clippy
               pkgs.rustfmt
+              pkgs.wasm-pack
+              pkgs.nodejs_22
+              pkgs.pnpm
             ];
             TYPST_FONT_PATHS = "${fonts}/share/fonts";
             shellHook = ''
-              echo "The Sea of Mists devShell (Typst + Rust)"
+              echo "The Sea of Mists devShell (Typst + Rust + Wasm + Node/pnpm)"
               echo "  Rules: typst compile --ignore-system-fonts --root docs/rules docs/rules/main.typ docs/rules/the-sea-of-mists-rules.pdf"
               echo "  Test:  cargo test"
+              echo "  Wasm:  wasm-pack build crates/som-wasm --target web --out-dir ../../packages/som-wasm-pkg"
               echo "  Sim:   cargo run -p som-sim -- ballistics"
             '';
           };

@@ -1,6 +1,7 @@
 //! Dynamic weather state machine, 6-direction wind drift, smoke/mist patches,
 //! and meteorological forecasting horizon (1 / 2 / 4 turns).
 
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 use crate::data::{WeatherKeyframe, WeatherKind};
@@ -191,13 +192,13 @@ pub fn weather_trend_for_side(
     Some(trend.to_string())
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoverDensity {
     Dense,
     Light,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SmokeCell {
     pub pos: Hex,
     pub density: CoverDensity,
@@ -205,8 +206,33 @@ pub struct SmokeCell {
     pub is_mist_band: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+mod smoke_cells_serde {
+    use super::*;
+
+    pub fn serialize<S>(map: &BTreeMap<Hex, SmokeCell>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let items: Vec<&SmokeCell> = map.values().collect();
+        items.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<Hex, SmokeCell>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let items: Vec<SmokeCell> = Vec::deserialize(deserializer)?;
+        let mut map = BTreeMap::new();
+        for cell in items {
+            map.insert(cell.pos, cell);
+        }
+        Ok(map)
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MistField {
+    #[serde(with = "smoke_cells_serde")]
     pub cells: BTreeMap<Hex, SmokeCell>,
 }
 

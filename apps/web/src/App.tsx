@@ -1,0 +1,173 @@
+import React, { useEffect, useState } from "react";
+import type { CatalogData, UserProfile } from "@som/protocol";
+import { AccountModal } from "./components/AccountModal";
+import { HeaderBar, type RouteView } from "./components/HeaderBar";
+import { detectLang, DICTS, persistLang, type LangCode } from "./i18n";
+import { api } from "./lib/api";
+import { BattlePage } from "./pages/BattlePage";
+import { DockyardPage } from "./pages/DockyardPage";
+import { LeaderboardPage } from "./pages/LeaderboardPage";
+import { LobbyPage, type LocalPveLaunchConfig } from "./pages/LobbyPage";
+import { ReplayPage } from "./pages/ReplayPage";
+import { getCatalog, initWasm } from "./wasm/engine";
+
+interface ParsedRoute {
+  view: RouteView;
+  roomId?: string;
+  matchId?: string;
+  shareCode?: string;
+}
+
+function parsePath(pathname: string): ParsedRoute {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] === "dockyard") return { view: "dockyard" };
+  if (parts[0] === "bp" && parts[1]) return { view: "dockyard", shareCode: parts[1] };
+  if (parts[0] === "leaderboard") return { view: "leaderboard" };
+  if (parts[0] === "replay") return { view: "replay", matchId: parts[1] };
+  if (parts[0] === "room" && parts[1]) return { view: "battle", roomId: parts[1] };
+  if (parts[0] === "battle" && parts[1] === "local") return { view: "battle" };
+  return { view: "lobby" };
+}
+
+export const App: React.FC = () => {
+  const [lang, setLang] = useState<LangCode>(() => detectLang());
+  const dict = DICTS[lang];
+
+  const [ready, setReady] = useState(false);
+  const [catalog, setCatalog] = useState<CatalogData | null>(null);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [showAccount, setShowAccount] = useState(false);
+
+  const [path, setPath] = useState(() => window.location.pathname);
+  const [localCfg, setLocalCfg] = useState<LocalPveLaunchConfig | null>(null);
+  const [roomPassword, setRoomPassword] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname);
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    initWasm()
+      .then(() => {
+        setCatalog(getCatalog());
+        setReady(true);
+      })
+      .catch((err) => setBootError(err instanceof Error ? err.message : String(err)));
+
+    api
+      .me()
+      .then((res) => setUser(res.user))
+      .catch(() => {
+        // user not signed in or offline
+      });
+  }, []);
+
+  const navigate = (nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, "", nextPath);
+    }
+    setPath(nextPath);
+  };
+
+  const handleLangChange = (next: LangCode) => {
+    setLang(next);
+    persistLang(next);
+  };
+
+  const parsed = parsePath(path);
+
+  if (bootError) {
+    return (
+      <div className="app-shell" style={{ padding: 32 }}>
+        <div className="alert alert-error">{dict.errorPrefix}{bootError}</div>
+      </div>
+    );
+  }
+
+  if (!ready || !catalog) {
+    return (
+      <div className="app-shell" style={{ display: "grid", placeItems: "center", color: "#FBF6EC" }}>
+        <div className="mono">{dict.loadingEngine}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app-shell">
+      <HeaderBar
+        dict={dict}
+        lang={lang}
+        onChangeLang={handleLangChange}
+        route={parsed.view}
+        onNavigate={navigate}
+        user={user}
+        onOpenAccount={() => setShowAccount(true)}
+      />
+
+      {parsed.view === "lobby" && (
+        <LobbyPage
+          dict={dict}
+          catalog={catalog}
+          user={user}
+          onOpenAccount={() => setShowAccount(true)}
+          onStartLocalPve={(cfg) => {
+            setLocalCfg(cfg);
+            navigate("/battle/local");
+          }}
+          onEnterRoom={(roomId, pwd) => {
+            setRoomPassword(pwd);
+            navigate(`/room/${roomId}`);
+          }}
+        />
+      )}
+
+      {parsed.view === "dockyard" && (
+        <DockyardPage
+          dict={dict}
+          catalog={catalog}
+          user={user}
+          initialShareCode={parsed.shareCode}
+        />
+      )}
+
+      {parsed.view === "battle" && (
+        <BattlePage
+          dict={dict}
+          catalog={catalog}
+          user={user}
+          mode={parsed.roomId ? "online" : "local"}
+          localConfig={localCfg}
+          roomId={parsed.roomId}
+          roomPassword={roomPassword}
+          onExit={() => navigate("/")}
+          onOpenReplay={(matchId) => navigate(`/replay/${matchId}`)}
+          onOpenAccount={() => setShowAccount(true)}
+        />
+      )}
+
+      {parsed.view === "replay" && (
+        <ReplayPage dict={dict} initialMatchId={parsed.matchId} />
+      )}
+
+      {parsed.view === "leaderboard" && (
+        <LeaderboardPage
+          dict={dict}
+          user={user}
+          onOpenReplay={(matchId) => navigate(`/replay/${matchId}`)}
+        />
+      )}
+
+      {showAccount && (
+        <AccountModal
+          dict={dict}
+          user={user}
+          onUserChange={setUser}
+          onClose={() => setShowAccount(false)}
+        />
+      )}
+    </div>
+  );
+};

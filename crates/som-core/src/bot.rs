@@ -1,25 +1,26 @@
-//! Lightweight scripted test bot driving end-to-end WEGO + CP interrupt skirmishes.
+//! Shared scripted AI bot driving WEGO turns & emergency interrupts (used by `som-sim` and browser Wasm PvE).
 
 use std::collections::BTreeSet;
 
-use som_core::aviation::AirMission;
-use som_core::combat::DcPriority;
-use som_core::torpedo::TorpedoSpreadMode;
-use som_core::{
-    BattleEngine, CoordinatedAction, EmergencyAction, EmergencyOrder, FiringArc, Hex,
-    InterruptTrigger, ShipClass, ShipOrder, Telegraph, TurnCmd, TurnOrders,
+use crate::aviation::AirMission;
+use crate::combat::DcPriority;
+use crate::data::ShipClass;
+use crate::engine::BattleEngine;
+use crate::hex::{FiringArc, Hex};
+use crate::model::{
+    CoordinatedAction, EmergencyAction, EmergencyOrder, InterruptTrigger, ShipOrder, Telegraph,
+    TurnCmd, TurnOrders,
 };
+use crate::torpedo::TorpedoSpreadMode;
 
 pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     let view = engine.view_for(side);
     let mut ship_orders = Vec::new();
     let mut coordinated_actions = Vec::new();
 
-    // Strictly use Fog-of-War PlayerView (never read engine.state directly)
     let obj = view.objective_hex;
     let mut wall_ship_ids: BTreeSet<u32> = BTreeSet::new();
 
-    // Try launching a 2-CP coordinated torpedo wall if >= 2 DDs/CLs are within 9 hexes of an enemy
     if view.cp >= 2 {
         if let Some((eid, epos)) = view
             .spotted_enemies
@@ -75,7 +76,6 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             DcPriority::Balanced
         });
 
-        // Pick truly nearest spotted enemy to THIS ship
         let nearest = view
             .spotted_enemies
             .iter()
@@ -87,7 +87,6 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
         let desired_bearing = ship.pos.bearing_to(goal);
         let diff = ship.facing.diff_to(desired_bearing);
 
-        // Keep capitals slightly oblique at mid range; DDs close aggressively
         let hold_dist = match ship.design.hull.ship_class {
             ShipClass::BB | ShipClass::BC => 13,
             ShipClass::CV => 18,
@@ -116,7 +115,6 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             }
         }
 
-        // Assign best spotted enemy target
         if let Some((eid, epos)) = nearest {
             ord.primary_target = Some(eid);
             if !wall_ship_ids.contains(&ship.id)
@@ -133,7 +131,6 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             }
         }
 
-        // Launch recon aircraft early toward center objective (align CV into headwind first if needed)
         if ship.recon_flights_left > 0 || ship.floatplanes_left > 0 {
             if ship.design.hull.ship_class == ShipClass::CV {
                 let headwind = view.wind_dir.opposite();

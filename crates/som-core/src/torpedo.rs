@@ -1,14 +1,16 @@
 //! Physical hex torpedo spreads, stealthy wakes, and coordinated torpedo walls.
 
+use serde::{Deserialize, Serialize};
+
 use crate::hex::{DepthLayer, Facing, Hex};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TorpedoSpreadMode {
     Narrow,
     Wide,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TorpedoSpread {
     pub id: u32,
     pub owner_side: usize,

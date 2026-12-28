@@ -2,18 +2,20 @@
 //! Enforces optical LOS, smoke/mist blocking, firing flash, fire beacon, flank smoke,
 //! and aerial spotting over low mist edges.
 
+use serde::{Deserialize, Serialize};
+
 use crate::data::WeatherKind;
 use crate::hex::Hex;
 use crate::weather::{weather_modifiers, CoverDensity, MistField};
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DetectionTier {
     Undetected,
     Tier1Cue,
     Tier2Spotted,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 pub struct SpotTargetInfo {
     pub pos: Hex,
     pub size_spot_mod: f64,

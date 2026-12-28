@@ -1,0 +1,92 @@
+import React from "react";
+import type { UserProfile } from "@som/protocol";
+import { LANG_OPTIONS, type LangCode, type TranslationDict } from "../i18n";
+
+export type RouteView = "lobby" | "dockyard" | "replay" | "leaderboard" | "battle";
+
+interface HeaderBarProps {
+  dict: TranslationDict;
+  lang: LangCode;
+  onChangeLang: (lang: LangCode) => void;
+  route: RouteView;
+  onNavigate: (path: string) => void;
+  user: UserProfile | null;
+  onOpenAccount: () => void;
+}
+
+export const HeaderBar: React.FC<HeaderBarProps> = ({
+  dict,
+  lang,
+  onChangeLang,
+  route,
+  onNavigate,
+  user,
+  onOpenAccount,
+}) => {
+  return (
+    <header className="topbar">
+      <div className="brand" onClick={() => onNavigate("/")}>
+        <div className="brand-mark">SM</div>
+        <div>
+          <div className="brand-title">{dict.appTitle}</div>
+          <div className="brand-sub">{dict.appSubtitle}</div>
+        </div>
+      </div>
+
+      <nav className="nav-tabs">
+        <button
+          className={`nav-btn ${route === "lobby" ? "active" : ""}`}
+          onClick={() => onNavigate("/")}
+        >
+          {dict.navLobby}
+        </button>
+        <button
+          className={`nav-btn ${route === "dockyard" ? "active" : ""}`}
+          onClick={() => onNavigate("/dockyard")}
+        >
+          {dict.navDockyard}
+        </button>
+        <button
+          className={`nav-btn ${route === "replay" ? "active" : ""}`}
+          onClick={() => onNavigate("/replay")}
+        >
+          {dict.navReplay}
+        </button>
+        <button
+          className={`nav-btn ${route === "leaderboard" ? "active" : ""}`}
+          onClick={() => onNavigate("/leaderboard")}
+        >
+          {dict.navLeaderboard}
+        </button>
+      </nav>
+
+      <div className="topbar-right">
+        <select
+          aria-label="Language"
+          className="select-inline"
+          value={lang}
+          onChange={(e) => onChangeLang(e.target.value as LangCode)}
+        >
+          {LANG_OPTIONS.map((opt) => (
+            <option key={opt.code} value={opt.code}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        <button className="btn btn-primary btn-sm" onClick={onOpenAccount}>
+          {user ? (
+            <>
+              <span>{user.display_name}</span>
+              <span className="badge badge-navy">
+                {user.is_guest ? dict.guestTag : `${dict.eloLabel} ${user.elo}`}
+              </span>
+            </>
+          ) : (
+            dict.signIn
+          )}
+        </button>
+      </div>
+    </header>
+  );
+};
