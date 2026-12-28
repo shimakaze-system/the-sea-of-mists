@@ -22,8 +22,8 @@ pub use hex::{DepthLayer, Facing, FiringArc, Hex};
 pub use json::ToJson;
 pub use model::{
     BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, GodView, InterruptTrigger,
-    Phase, PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState, Telegraph, TurnCmd,
-    TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
+    LogEventPayload, Phase, PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState,
+    Telegraph, TurnCmd, TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
 };
 pub use refit::{
     iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
@@ -976,5 +976,66 @@ mod tests {
             serde_json::to_string(&eng.god_view()).unwrap(),
             serde_json::to_string(&restored.god_view()).unwrap()
         );
+    }
+
+    #[test]
+    fn structured_log_event_payload_round_trips() {
+        let ev = PulseEvent {
+            turn: 3,
+            pulse: 2,
+            kind: "emergency_order".into(),
+            message: "fallback".into(),
+            ship_id: Some(7),
+            target_id: None,
+            detail: String::new(),
+            visible_to_side: Some(0),
+            payload: Some(LogEventPayload::EmergencyOrder {
+                side: 0,
+                ship_id: 7,
+                action: EmergencyAction::Turn(TurnCmd::Left),
+                cp_cost: 1,
+            }),
+        };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert!(json.contains("\"type\":\"emergency_order\""));
+        let decoded: PulseEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.payload, ev.payload);
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            1000,
+            1000,
+            20260404,
+        )
+        .unwrap();
+        for _ in 0..8 {
+            if matches!(eng.phase(), Phase::Finished { .. }) {
+                break;
+            }
+            if matches!(eng.phase(), Phase::Planning) {
+                let o0 = bot::plan_orders(&eng, 0);
+                let o1 = bot::plan_orders(&eng, 1);
+                eng.submit_orders(0, o0).unwrap();
+                eng.submit_orders(1, o1).unwrap();
+            }
+            while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+                if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            let eo = bot::respond_interrupt(&eng, s);
+                            eng.submit_interrupt_orders(s, eo).unwrap();
+                        }
+                    }
+                } else {
+                    eng.step().unwrap();
+                }
+            }
+        }
+        assert!(!eng.state.events.is_empty());
+        assert!(eng.state.events.iter().all(|e| e.payload.is_some()));
     }
 }

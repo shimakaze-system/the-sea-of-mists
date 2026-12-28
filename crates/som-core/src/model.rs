@@ -496,6 +496,76 @@ pub enum Phase {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LogEventPayload {
+    StarShell {
+        ship_id: u32,
+        radius: u32,
+    },
+    EmergencyOrder {
+        side: usize,
+        ship_id: u32,
+        action: EmergencyAction,
+        cp_cost: u32,
+    },
+    FormationDetached {
+        ship_id: u32,
+    },
+    ConvoyEscaped {
+        ship_id: u32,
+        ship_name: String,
+        vp: u32,
+    },
+    BreakthroughEscaped {
+        ship_id: u32,
+        ship_name: String,
+    },
+    Disengaged {
+        ship_id: u32,
+        ship_name: String,
+    },
+    Collision {
+        ship_a_id: u32,
+        ship_b_id: u32,
+    },
+    TorpedoLaunch {
+        ship_id: u32,
+        spread_id: u32,
+    },
+    AerialTorpedoDrop {
+        flight_id: u32,
+        spread_id: u32,
+    },
+    TorpedoHit {
+        spread_id: u32,
+        target_ship_id: u32,
+        hits: u8,
+    },
+    AirShotDownByAa {
+        flight_id: u32,
+        target_ship_id: u32,
+    },
+    AirRepelledByAa {
+        flight_id: u32,
+        target_ship_id: u32,
+    },
+    FighterShotDownFlight {
+        fighter_id: u32,
+        target_flight_id: u32,
+    },
+    FighterDroveOffFlight {
+        fighter_id: u32,
+        target_flight_id: u32,
+    },
+    MagazineDetonation {
+        ship_id: u32,
+        ship_name: String,
+        attacker_id: Option<u32>,
+        from_fire: bool,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PulseEvent {
     pub turn: u32,
@@ -507,6 +577,8 @@ pub struct PulseEvent {
     pub detail: String,
     /// `None` = public to both sides; `Some(side)` = visible only to `side` (PvP fog isolation).
     pub visible_to_side: Option<usize>,
+    #[serde(default)]
+    pub payload: Option<LogEventPayload>,
 }
 
 impl ToJson for PulseEvent {

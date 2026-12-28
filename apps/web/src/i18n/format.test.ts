@@ -1,0 +1,122 @@
+import { describe, expect, it } from "vitest";
+import type { LogEventPayload, PulseEvent, ShipState, SpottedEnemyView } from "@som/protocol";
+import { DICTS } from "./index";
+import { formatPulseEvent, getPulseEventTone } from "./format";
+
+const FRIENDLY: ShipState[] = [
+  {
+    id: 1,
+    design: { name: "HMS Warspite" },
+  } as unknown as ShipState,
+];
+
+const ENEMIES: SpottedEnemyView[] = [
+  {
+    id: 12,
+    ship_class: "CL",
+    pos: { q: 5, r: 5 },
+    facing: 0,
+    approx_speed_hex: 3,
+    visible_fire: false,
+  },
+];
+
+const ALL_PAYLOADS: LogEventPayload[] = [
+  { type: "star_shell", ship_id: 1, radius: 3 },
+  { type: "emergency_order", side: 0, ship_id: 1, action: { Turn: "Left" }, cp_cost: 1 },
+  { type: "formation_detached", ship_id: 1 },
+  { type: "convoy_escaped", ship_id: 4, ship_name: "SS Liberty", vp: 120 },
+  { type: "breakthrough_escaped", ship_id: 1, ship_name: "HMS Warspite" },
+  { type: "disengaged", ship_id: 1, ship_name: "HMS Warspite" },
+  { type: "collision", ship_a_id: 1, ship_b_id: 12 },
+  { type: "torpedo_launch", ship_id: 1, spread_id: 13 },
+  { type: "aerial_torpedo_drop", flight_id: 21, spread_id: 22 },
+  { type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 2 },
+  { type: "air_shot_down_by_aa", flight_id: 21, target_ship_id: 12 },
+  { type: "air_repelled_by_aa", flight_id: 21, target_ship_id: 12 },
+  { type: "fighter_shot_down_flight", fighter_id: 30, target_flight_id: 21 },
+  { type: "fighter_drove_off_flight", fighter_id: 30, target_flight_id: 21 },
+  { type: "magazine_detonation", ship_id: 12, ship_name: "IJN Sendai", attacker_id: 1, from_fire: false },
+  { type: "magazine_detonation", ship_id: 1, ship_name: "HMS Warspite", attacker_id: null, from_fire: true },
+];
+
+function wrap(payload: LogEventPayload): PulseEvent {
+  return {
+    turn: 3,
+    pulse: 2,
+    kind: payload.type,
+    message: "raw english fallback",
+    ship_id: null,
+    target_id: null,
+    detail: "",
+    visible_to_side: null,
+    payload,
+  };
+}
+
+describe("formatPulseEvent structured combat logs", () => {
+  it("formats every payload variant in all 4 languages without unresolved placeholders", () => {
+    for (const lang of ["zh-TW", "zh-CN", "ja", "en"] as const) {
+      const dict = DICTS[lang];
+      for (const payload of ALL_PAYLOADS) {
+        const text = formatPulseEvent(dict, wrap(payload), FRIENDLY, ENEMIES);
+        expect(text, `${lang} ${payload.type}`).toBeTruthy();
+        expect(text, `${lang} ${payload.type} should not leave placeholders`).not.toMatch(/\{\w+\}/);
+        expect(text, `${lang} ${payload.type} should not use English fallback`).not.toBe(
+          "raw english fallback",
+        );
+      }
+    }
+  });
+
+  it("resolves friendly names, spotted enemy class+id, and unspotted Fog-of-War id fallback", () => {
+    const zh = DICTS["zh-TW"];
+    const collision = formatPulseEvent(
+      zh,
+      wrap({ type: "collision", ship_a_id: 1, ship_b_id: 12 }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(collision).toBe("HMS Warspite 與 輕巡洋艦 #12 發生碰撞");
+
+    const unseenHit = formatPulseEvent(
+      zh,
+      wrap({ type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 1 }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(unseenHit).toBe("魚雷齊射 #13 命中 艦艇 #99（1 發）");
+
+    const emerg = formatPulseEvent(
+      zh,
+      wrap({ type: "emergency_order", side: 0, ship_id: 1, action: { Turn: "Left" }, cp_cost: 1 }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(emerg).toBe("藍方執行緊急指令：HMS Warspite 緊急左舵（消耗 1 CP）");
+  });
+
+  it("falls back to ev.message for legacy events without payload", () => {
+    const legacy: PulseEvent = {
+      turn: 1,
+      pulse: 1,
+      kind: "collision",
+      message: "Legacy message",
+      ship_id: 1,
+      target_id: 2,
+      detail: "",
+      visible_to_side: null,
+    };
+    expect(formatPulseEvent(DICTS["zh-TW"], legacy, FRIENDLY, ENEMIES)).toBe("Legacy message");
+  });
+
+  it("assigns semantic tones to combat log events", () => {
+    expect(getPulseEventTone(wrap({ type: "collision", ship_a_id: 1, ship_b_id: 2 }))).toBe("danger");
+    expect(getPulseEventTone(wrap({ type: "torpedo_launch", ship_id: 1, spread_id: 5 }))).toBe("torpedo");
+    expect(
+      getPulseEventTone(
+        wrap({ type: "emergency_order", side: 0, ship_id: 1, action: "PopSmoke", cp_cost: 1 }),
+      ),
+    ).toBe("order");
+  });
+});

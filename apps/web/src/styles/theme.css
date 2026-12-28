@@ -589,6 +589,18 @@ canvas {
   word-break: break-word;
 }
 
+.combat-log-line.tone-danger {
+  color: #ffb3a7;
+}
+
+.combat-log-line.tone-torpedo {
+  color: #9bf6e4;
+}
+
+.combat-log-line.tone-order {
+  color: #ffe8a3;
+}
+
 .combat-log-tag {
   color: #ffd97d;
   font-weight: 700;

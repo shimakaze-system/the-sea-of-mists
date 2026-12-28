@@ -42,7 +42,7 @@ import {
   type ReachableMoveOption,
 } from "../canvas/tacticalPreview";
 import { translateError, type TranslationDict } from "../i18n";
-import { formatEmergencyActionLabel, formatInterruptTrigger } from "../i18n/format";
+import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
 import { roomWsUrl } from "../lib/api";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { WasmBattleEngine } from "../wasm/engine";
@@ -1293,14 +1293,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               {recentEvents.length === 0 ? (
                 <div className="combat-log-line">{dict.combatLogEmpty}</div>
               ) : (
-                recentEvents.map((ev, idx) => (
-                  <div key={`${ev.turn}-${ev.pulse}-${idx}`} className="combat-log-line">
-                    <span className="combat-log-tag">
-                      [T{ev.turn}·P{ev.pulse}]
-                    </span>
-                    {ev.message}
-                  </div>
-                ))
+                recentEvents.map((ev, idx) => {
+                  const tone = getPulseEventTone(ev);
+                  return (
+                    <div
+                      key={`${ev.turn}-${ev.pulse}-${idx}`}
+                      className={`combat-log-line${tone !== "info" ? ` tone-${tone}` : ""}`}
+                    >
+                      <span className="combat-log-tag">
+                        [T{ev.turn}·P{ev.pulse}]
+                      </span>
+                      {formatPulseEvent(dict, ev, view?.friendly_ships, view?.spotted_enemies)}
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
