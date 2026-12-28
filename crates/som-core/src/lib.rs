@@ -1911,4 +1911,178 @@ mod tests {
         assert!(!ca_after.cease_fire_active, "ShiftFire(Some) must clear cease_fire_active");
         assert_eq!(ca_after.primary_target, Some(enemy_id));
     }
+
+    #[test]
+    fn ship_sunk_events_logged_for_gunfire_torpedo_and_eot_with_fow() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &km_raider_squadron_fleet(),
+            &mn_force_de_raid_fleet(),
+            600,
+            600,
+            777,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+
+        // 1. Spotted gunfire kill -> both sides see ShipSunk with ship_class
+        let km_ca_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA)
+            .unwrap();
+        let mn_dd_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.design.hull.ship_class == ShipClass::DD)
+            .unwrap();
+        let mn_dd_id = eng.state.ships[mn_dd_idx].id;
+        let km_ca_id = eng.state.ships[km_ca_idx].id;
+        eng.state.ships[km_ca_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[km_ca_idx].facing = Facing(1);
+        eng.state.ships[km_ca_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[km_ca_idx].speed_hex = 0;
+        eng.state.ships[mn_dd_idx].pos = Hex::from_offset(12, 10);
+        eng.state.ships[mn_dd_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[mn_dd_idx].speed_hex = 0;
+        eng.state.ships[mn_dd_idx].structure = 1.0;
+        eng.state.intel[0].insert(mn_dd_id, crate::spotting::DetectionTier::Tier2Spotted);
+        eng.state.sides[0].spotted_ships_ever.insert(mn_dd_id, true);
+
+        let mut ord = ShipOrder::hold(km_ca_id);
+        ord.primary_target = Some(mn_dd_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        // Advance until mn_dd sinks or turn ends
+        for _ in 0..30 {
+            if !eng.state.ships.iter().find(|s| s.id == mn_dd_id).unwrap().alive {
+                break;
+            }
+            match eng.phase().clone() {
+                Phase::InterruptPause { pending_sides, .. } => {
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            eng.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                }
+                Phase::Planning | Phase::Finished { .. } => break,
+                _ => {
+                    eng.step().unwrap();
+                }
+            }
+        }
+        assert!(
+            !eng.state.ships.iter().find(|s| s.id == mn_dd_id).unwrap().alive,
+            "target DD should have sunk from gunfire"
+        );
+        let gun_sunk = eng
+            .view_for(0)
+            .events
+            .into_iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == mn_dd_id))
+            .expect("attacker should see ShipSunk event");
+        assert!(matches!(
+            gun_sunk.payload,
+            Some(LogEventPayload::ShipSunk {
+                ship_class: Some(ShipClass::DD),
+                ..
+            })
+        ));
+
+        // 2. Unspotted enemy ShipSunk (blind torpedo) masks ship_class from attacker view
+        let mn_dd2_id = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == 1 && s.alive && s.design.hull.ship_class == ShipClass::DD)
+            .unwrap()
+            .id;
+        eng.state.intel[0].remove(&mn_dd2_id);
+        eng.state.sides[0].spotted_ships_ever.remove(&mn_dd2_id);
+        eng.state.events.push(PulseEvent {
+            turn: eng.state.turn,
+            pulse: 3,
+            kind: "ship_sunk".into(),
+            message: "sunk".into(),
+            ship_id: Some(mn_dd2_id),
+            target_id: Some(mn_dd2_id),
+            detail: "torpedo".into(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::ShipSunk {
+                ship_id: mn_dd2_id,
+                ship_class: Some(ShipClass::DD),
+                cause: "torpedo".into(),
+            }),
+        });
+        let att_ev = eng
+            .view_for(0)
+            .events
+            .into_iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == mn_dd2_id))
+            .expect("attacker should still hear blind torpedo sinking");
+        assert!(matches!(
+            att_ev.payload,
+            Some(LogEventPayload::ShipSunk {
+                ship_class: None,
+                ..
+            })
+        ));
+        let vic_ev = eng
+            .view_for(1)
+            .events
+            .into_iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == mn_dd2_id))
+            .expect("victim should see its own ShipSunk event");
+        assert!(matches!(
+            vic_ev.payload,
+            Some(LogEventPayload::ShipSunk {
+                ship_class: Some(ShipClass::DD),
+                ..
+            })
+        ));
+
+        // 3. Unspotted EOT flooding sinking is isolated to victim side only
+        let mn_cl_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.alive && s.design.hull.ship_class == ShipClass::CL)
+            .unwrap();
+        let mn_cl_id = eng.state.ships[mn_cl_idx].id;
+        eng.state.intel[0].remove(&mn_cl_id);
+        eng.state.ships[mn_cl_idx].buoyancy = 1.0;
+        eng.state.ships[mn_cl_idx].flooding_severity = 3;
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+
+        assert!(
+            eng.view_for(0)
+                .events
+                .iter()
+                .all(|e| !matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == mn_cl_id)),
+            "attacker must not see unspotted EOT flooding sinking"
+        );
+        assert!(
+            eng.view_for(1).events.iter().any(|e| matches!(
+                &e.payload,
+                Some(LogEventPayload::ShipSunk { ship_id, cause, .. })
+                    if *ship_id == mn_cl_id && cause == "flooding"
+            )),
+            "victim must see its own EOT flooding sinking"
+        );
+    }
 }

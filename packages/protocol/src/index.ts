@@ -451,6 +451,12 @@ export type LogEventPayload =
       ship_name: string;
       attacker_id: number | null;
       from_fire: boolean;
+    }
+  | {
+      type: "ship_sunk";
+      ship_id: number;
+      ship_class?: ShipClass | null;
+      cause?: string;
     };
 
 export interface PulseEvent {
@@ -637,6 +643,8 @@ export interface RoomSummary {
   has_password: boolean;
   invite_code: string;
   host_name: string;
+  host_user_id?: string;
+  is_public?: boolean;
   players_count: number;
   status: "waiting" | "active" | "finished";
   created_at: number;
@@ -699,6 +707,7 @@ export type ClientToRoomMsg =
   | { type: "set_ready"; ready: boolean }
   | { type: "submit_orders"; orders: TurnOrders }
   | { type: "submit_interrupt"; orders: EmergencyOrder[] }
+  | { type: "disband_room" }
   | { type: "forfeit" }
   | { type: "ping" };
 
@@ -722,6 +731,7 @@ export type RoomToClientMsg =
       tp_budget: number;
       is_ranked: boolean;
       invite_code: string;
+      host_user_id?: string;
       status: "waiting" | "active" | "finished";
       my_side: number | null;
       members: RoomMemberState[];
@@ -756,7 +766,7 @@ export type RoomToClientMsg =
       elo_delta: number;
       view: PlayerView;
     }
-  | { type: "room_closed"; reason: "waiting_timeout" | "empty_timeout" }
+  | { type: "room_closed"; reason: "waiting_timeout" | "empty_timeout" | "disbanded" }
   | { type: "error"; message: string }
   | { type: "pong" };
 

@@ -99,6 +99,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "collision":
     case "torpedo_hit":
     case "magazine_detonation":
+    case "ship_sunk":
     case "air_shot_down_by_aa":
     case "fighter_shot_down_flight":
     case "turret_damaged":
@@ -242,5 +243,36 @@ export function formatPulseEvent(
           ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies, p.ship_name),
         },
       );
+    case "ship_sunk": {
+      const friendly = friendlyShips?.find((s) => s.id === p.ship_id);
+      const enemy = spottedEnemies?.find((e) => e.id === p.ship_id);
+      let shipLabel: string;
+      if (friendly) {
+        shipLabel = friendly.design.name;
+      } else if (enemy) {
+        const cls = dict.shipClasses[enemy.ship_class] ?? enemy.ship_class;
+        shipLabel = `${cls} #${enemy.id}`;
+      } else if (p.ship_class) {
+        const cls = dict.shipClasses[p.ship_class] ?? p.ship_class;
+        shipLabel = `${cls} #${p.ship_id}`;
+      } else {
+        shipLabel = interpolate(dict.logEvents.unknown_ship, { id: p.ship_id });
+      }
+      const tmpl =
+        p.cause === "gunfire"
+          ? dict.logEvents.ship_sunk_gunfire
+          : p.cause === "torpedo"
+            ? dict.logEvents.ship_sunk_torpedo
+            : p.cause === "collision"
+              ? dict.logEvents.ship_sunk_collision
+              : p.cause === "flooding"
+                ? dict.logEvents.ship_sunk_flooding
+                : p.cause === "fire"
+                  ? dict.logEvents.ship_sunk_fire
+                  : p.cause === "shockwave"
+                    ? dict.logEvents.ship_sunk_shockwave
+                    : dict.logEvents.ship_sunk;
+      return interpolate(tmpl, { ship: shipLabel });
+    }
   }
 }

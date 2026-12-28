@@ -737,6 +737,13 @@ pub enum LogEventPayload {
         attacker_id: Option<u32>,
         from_fire: bool,
     },
+    ShipSunk {
+        ship_id: u32,
+        #[serde(default)]
+        ship_class: Option<ShipClass>,
+        #[serde(default)]
+        cause: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

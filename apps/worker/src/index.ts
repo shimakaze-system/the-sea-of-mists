@@ -8,6 +8,7 @@ import { randomCode, randomId } from "./util";
 import { LobbyDO } from "./do/LobbyDO";
 import { MatchmakerDO } from "./do/MatchmakerDO";
 import { BattleRoomDO } from "./do/BattleRoomDO";
+import { WAITING_ROOM_TIMEOUT_MS } from "./timeouts";
 
 export { LobbyDO, MatchmakerDO, BattleRoomDO };
 
@@ -57,8 +58,10 @@ app.route("/api", apiRoutes);
 // --- Rooms HTTP endpoints ---
 
 app.get("/api/rooms", async (c) => {
+  const user = await getSessionUserFromRequest(c.env, c.req.raw);
   const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
-  const res = await lobby.fetch("https://do/rooms");
+  const qs = user ? `?user_id=${encodeURIComponent(user.id)}` : "";
+  const res = await lobby.fetch(`https://do/rooms${qs}`);
   return new Response(res.body, {
     status: res.status,
     headers: { "Content-Type": "application/json" },
@@ -92,26 +95,96 @@ app.post("/api/rooms", async (c) => {
     return c.json({ error: "passkey_required_for_ranked" }, 403);
   }
 
+  const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
+  const hostRoomRes = await lobby.fetch(
+    `https://do/host-room?user_id=${encodeURIComponent(user.id)}`,
+  );
+  if (hostRoomRes.ok) {
+    const existing = (await hostRoomRes.json()) as { room_id: string | null };
+    if (existing.room_id) {
+      const existingStub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(existing.room_id));
+      const infoRes = await existingStub.fetch("https://do/info");
+      if (infoRes.ok) {
+        const info = (await infoRes.json()) as { status?: string };
+        if (info.status === "waiting" || info.status === "active") {
+          return c.json(
+            { error: "already_has_active_room", room_id: existing.room_id },
+            409,
+          );
+        }
+      }
+      await lobby.fetch("https://do/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ room_id: existing.room_id }),
+      });
+    }
+  }
+
   const roomId = `r_${randomId(8)}`;
   const inviteCode = randomCode(6);
-  const roomStub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(roomId));
-  const res = await roomStub.fetch("https://do/init", {
+  const title = (body.title ?? `${user.display_name}'s Room`).slice(0, 40);
+  const scenarioId = body.scenario_id ?? "meeting";
+  const tpBudget = typeof body.tp_budget === "number" ? body.tp_budget : 1000;
+  const isRanked = Boolean(body.is_ranked);
+  const isPublic = body.is_public !== false;
+  const now = Date.now();
+
+  const reserveRes = await lobby.fetch("https://do/reserve", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       room_id: roomId,
-      title: (body.title ?? `${user.display_name}'s Room`).slice(0, 40),
-      scenario_id: body.scenario_id ?? "meeting",
-      tp_budget: typeof body.tp_budget === "number" ? body.tp_budget : 1000,
-      is_ranked: Boolean(body.is_ranked),
+      title,
+      scenario_id: scenarioId,
+      tp_budget: tpBudget,
+      is_ranked: isRanked,
+      has_password: Boolean(body.password),
       invite_code: inviteCode,
-      password: body.password || undefined,
       host_name: user.display_name,
-      is_public: body.is_public !== false,
+      host_user_id: user.id,
+      is_public: isPublic,
+      players_count: 0,
+      status: "waiting",
+      created_at: now,
+      expires_at: now + WAITING_ROOM_TIMEOUT_MS,
     }),
   });
-  const data = (await res.json()) as { room_id: string; invite_code: string };
-  return c.json(data, 201);
+  if (reserveRes.status === 409) {
+    return new Response(reserveRes.body, {
+      status: 409,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const roomStub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(roomId));
+  try {
+    const res = await roomStub.fetch("https://do/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        room_id: roomId,
+        title,
+        scenario_id: scenarioId,
+        tp_budget: tpBudget,
+        is_ranked: isRanked,
+        invite_code: inviteCode,
+        password: body.password || undefined,
+        host_name: user.display_name,
+        host_user_id: user.id,
+        is_public: isPublic,
+      }),
+    });
+    const data = (await res.json()) as { room_id: string; invite_code: string };
+    return c.json(data, 201);
+  } catch (err) {
+    await lobby.fetch("https://do/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ room_id: roomId }),
+    });
+    throw err;
+  }
 });
 
 app.get("/api/rooms/:id", async (c) => {
@@ -124,14 +197,51 @@ app.get("/api/rooms/:id", async (c) => {
   });
 });
 
+app.delete("/api/rooms/:id", async (c) => {
+  const user = await getSessionUserFromRequest(c.env, c.req.raw);
+  if (!user) return c.json({ error: "unauthorized" }, 401);
+
+  const roomId = c.req.param("id");
+  const stub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(roomId));
+  const res = await stub.fetch("https://do/disband", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: user.id }),
+  });
+  if (res.status === 404) {
+    const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
+    const hostRes = await lobby.fetch(
+      `https://do/host-room?user_id=${encodeURIComponent(user.id)}`,
+    );
+    if (hostRes.ok) {
+      const existing = (await hostRes.json()) as { room_id: string | null };
+      if (existing.room_id === roomId) {
+        await lobby.fetch("https://do/remove", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ room_id: roomId }),
+        });
+        return c.json({ ok: true });
+      }
+    }
+  }
+  return new Response(res.body, {
+    status: res.status,
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
 // --- WebSocket Upgrades ---
 
 app.get("/ws/lobby", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
+  const user = await getSessionUserFromRequest(c.env, c.req.raw);
+  const headers = new Headers(c.req.raw.headers);
+  headers.set("X-User-Id", user?.id ?? "");
   const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
-  return lobby.fetch(c.req.raw);
+  return lobby.fetch(new Request(c.req.url, { headers, method: "GET" }));
 });
 
 app.get("/ws/matchmake", async (c) => {

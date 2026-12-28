@@ -87,6 +87,8 @@ export interface TranslationDict {
   roomExpiresInLabel: string;
   roomClosedWaitingTimeout: string;
   roomClosedEmptyTimeout: string;
+  roomClosedDisbanded: string;
+  disbandRoomBtn: string;
   updateAvailableMsg: string;
   updateInBattleHint: string;
   refreshNowBtn: string;
@@ -106,6 +108,7 @@ export interface TranslationDict {
   rankedBadge: string;
   casualBadge: string;
   lockedBadge: string;
+  privateBadge: string;
   // Dockyard
   dockyardTitle: string;
   presetLabel: string;
