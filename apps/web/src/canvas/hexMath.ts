@@ -112,3 +112,37 @@ export function hexCorners(cx: number, cy: number, radius: number): Array<[numbe
   }
   return pts;
 }
+
+// Nearest discrete facing from `from` toward `to` (matches Hex::bearing_to in som-core).
+export function hexBearingTo(from: Hex, to: Hex): number {
+  if (from.q === to.q && from.r === to.r) return 0;
+  const p1 = hexToWorld(from, 1);
+  const p2 = hexToWorld(to, 1);
+  return vectorToFacing(p2.x - p1.x, p2.y - p1.y);
+}
+
+// Cube linear interpolation LOS line (excluding start, including end; matches Hex::line_to).
+export function hexLineTo(from: Hex, to: Hex): Hex[] {
+  const n = hexDistance(from, to);
+  if (n === 0) return [];
+  const out: Hex[] = [];
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const q = from.q + (to.q - from.q) * t + 1e-6;
+    const r = from.r + (to.r - from.r) * t + 1e-6;
+    out.push(axialRound(q, r));
+  }
+  return out;
+}
+
+// Matches FiringArc::is_crossing_t in crates/som-core/src/hex.rs.
+export function isCrossingT(
+  attPos: Hex,
+  attFacing: number,
+  tgtPos: Hex,
+  tgtFacing: number,
+): boolean {
+  const attArc = relativeArc(attFacing, hexBearingTo(attPos, tgtPos));
+  const tgtArc = relativeArc(tgtFacing, hexBearingTo(tgtPos, attPos));
+  return (attArc === "Port" || attArc === "Starboard") && (tgtArc === "Bow" || tgtArc === "Aft");
+}

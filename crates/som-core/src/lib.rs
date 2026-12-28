@@ -23,7 +23,7 @@ pub use json::ToJson;
 pub use model::{
     BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, GodView, InterruptTrigger,
     LogEventPayload, Phase, PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState,
-    Telegraph, TurnCmd, TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
+    SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
 };
 pub use refit::{
     iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
@@ -1037,5 +1037,62 @@ mod tests {
         }
         assert!(!eng.state.events.is_empty());
         assert!(eng.state.events.iter().all(|e| e.payload.is_some()));
+    }
+
+    #[test]
+    fn torpedo_trails_and_fow_details_are_isolated() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            1000,
+            1000,
+            999111,
+        )
+        .unwrap();
+
+        let dd = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == 0 && s.torpedo_salvos_left > 0)
+            .unwrap()
+            .clone();
+        let launch_dir = dd.facing.turn_right();
+        let mut orders = TurnOrders::default();
+        orders.ship_orders.push(ShipOrder {
+            ship_id: dd.id,
+            launch_torpedo: Some((launch_dir, crate::torpedo::TorpedoSpreadMode::Narrow, 1)),
+            ..ShipOrder::hold(dd.id)
+        });
+        eng.submit_orders(0, orders).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, Vec::new()).unwrap();
+                    }
+                }
+            } else {
+                eng.step().unwrap();
+            }
+        }
+
+        let v0 = eng.view_for(0);
+        assert!(!v0.friendly_torpedoes.is_empty());
+        assert!(v0.friendly_torpedoes[0].trail.len() >= 2);
+        let v1 = eng.view_for(1);
+        // Unspotted enemy torpedoes must never appear in enemy's spotted_torpedo_details
+        let any_spotted_by_1 = eng
+            .state
+            .torpedoes
+            .iter()
+            .any(|t| t.active && t.owner_side == 0 && t.spotted_by[1]);
+        assert_eq!(!v1.spotted_torpedo_details.is_empty(), any_spotted_by_1);
+        assert_eq!(v1.spotted_torpedo_details.len(), v1.spotted_enemy_torpedoes.len());
     }
 }

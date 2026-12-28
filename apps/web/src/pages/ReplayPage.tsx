@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { EmergencyOrder, GodView, PlayerView, ReplayArchive, TurnOrders } from "@som/protocol";
 import { HexCanvas } from "../canvas/HexCanvas";
+import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
 import type { TranslationDict } from "../i18n";
 import { api } from "../lib/api";
 import { WasmBattleEngine } from "../wasm/engine";
@@ -219,6 +220,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               enemyShips={frame.god.ships.filter((s) => s.side === 1)}
               contactCues={[]}
               torpedoes={frame.god.torpedoes}
+              visibleTorpedoes={normalizeGodTorpedoes(frame.god.torpedoes, 0)}
               flights={frame.god.flights}
               smokeCells={frame.god.smoke_cells}
               selectedShipId={null}
@@ -236,6 +238,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               enemyShips={(perspective === "blue" ? frame.blue : frame.red).spotted_enemies}
               contactCues={(perspective === "blue" ? frame.blue : frame.red).contact_cues}
               torpedoes={(perspective === "blue" ? frame.blue : frame.red).spotted_enemy_torpedoes}
+              visibleTorpedoes={collectVisibleTorpedoes(
+                perspective === "blue" ? frame.blue : frame.red,
+                perspective === "blue" ? 0 : 1,
+              )}
               flights={(perspective === "blue" ? frame.blue : frame.red).friendly_flights}
               smokeCells={(perspective === "blue" ? frame.blue : frame.red).smoke_cells}
               selectedShipId={null}

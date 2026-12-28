@@ -6,7 +6,6 @@ import type {
   Hex,
   ShipState,
   SpottedEnemyView,
-  TorpedoDef,
   TorpedoSpread,
   TorpedoSpreadMode,
 } from "@som/protocol";
@@ -16,6 +15,7 @@ import {
   hexDistance,
   hexToWorld,
   inMapBounds,
+  normalizeFacing,
   offsetToHex,
   relativeArc,
   stepHex,
@@ -27,8 +27,11 @@ import { defaultPixelAtlas, type SpriteAtlasProvider } from "./pixelAtlas";
 import {
   computeTorpedoPreview,
   pickClosestReachableMove,
+  type CanvasTorpedo,
   type EmergencyMapPreview,
+  type GunneryHitEstimate,
   type ReachableMoveOption,
+  type TorpedoPredictionAnim,
   type TorpedoPreview,
 } from "./tacticalPreview";
 
@@ -59,10 +62,16 @@ export interface CommittedTorpedoPreview {
 export interface TorpedoAimOrigin {
   pos: Hex;
   facing: number;
-  torpedoDef: TorpedoDef;
+  torpedoDef: { range_hex: number };
   tubes: number;
   mode: TorpedoSpreadMode;
   pulse?: number;
+}
+
+export interface HighlightedTarget {
+  kind: "ship" | "enemy" | "torpedo";
+  id: number;
+  hex: Hex;
 }
 
 export interface HexCanvasProps {
@@ -74,6 +83,7 @@ export interface HexCanvasProps {
   enemyShips: Array<ShipState | SpottedEnemyView>;
   contactCues: ContactCueView[];
   torpedoes: Array<TorpedoSpread | [number, Hex, number]>;
+  visibleTorpedoes?: CanvasTorpedo[];
   flights: AirFlight[];
   smokeCells: Array<[Hex, CoverDensity]>;
   selectedShipId: number | null;
@@ -88,11 +98,18 @@ export interface HexCanvasProps {
   committedTorpedoPreviews?: CommittedTorpedoPreview[];
   torpedoAimOrigin?: TorpedoAimOrigin | null;
   emergencyPreviews?: EmergencyMapPreview[];
+  highlightedTarget?: HighlightedTarget | null;
+  focusHex?: { hex: Hex; nonce: number } | null;
+  torpedoPrediction?: TorpedoPredictionAnim | null;
+  torpedoPredictionBanner?: React.ReactNode;
+  hoveredEnemyEstimate?: (enemy: ShipState | SpottedEnemyView) => GunneryHitEstimate | null;
+  renderEnemyHoverTooltip?: (enemy: ShipState | SpottedEnemyView, est: GunneryHitEstimate) => React.ReactNode;
   anchoredShipPopover?: { shipId: number; content: React.ReactNode } | null;
   zoomResetLabel?: string;
   renderCursorTooltip?: (ctx: CursorTooltipContext) => React.ReactNode;
   onSelectShip?: (shipId: number) => void;
   onSelectEnemy?: (enemyId: number) => void;
+  onSelectTorpedo?: (torpedoId: number) => void;
   onSelectMoveOption?: (opt: ReachableMoveOption) => void;
   onConfirmTorpedoDir?: (dir: number) => void;
   onCancelAimMode?: () => void;
@@ -104,6 +121,8 @@ function isFullShip(s: ShipState | SpottedEnemyView): s is ShipState {
 }
 
 const HEX_RADIUS = 22;
+const PRED_STEP_MS = 420;
+const PRED_HOLD_MS = 1100;
 
 function drawArrowHead(
   ctx: CanvasRenderingContext2D,
@@ -133,6 +152,99 @@ function drawArrowHead(
   ctx.restore();
 }
 
+function drawTorpedoIcon(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  dir: number,
+  isMine: boolean,
+  zoom: number,
+  pulsePhase: number,
+  label?: string,
+  ghost = false,
+) {
+  const angle = dirToRadians(dir);
+  const scale = Math.max(0.85, Math.min(1.5, zoom));
+  const accent = isMine ? "#4AF2D0" : "#FF5A52";
+  const haloRgb = isMine ? "74, 242, 208" : "255, 90, 82";
+  const warhead = isMine ? "#00E5B8" : "#FF3B30";
+  const body = ghost ? "rgba(255, 246, 220, 0.85)" : "#E9F1F7";
+
+  ctx.save();
+  if (ghost) ctx.globalAlpha = 0.85;
+
+  // Outer pulsing beacon halo so torpedoes stand out over sea and fog.
+  const haloR = (11 + Math.sin(pulsePhase) * 2.5) * scale;
+  const grad = ctx.createRadialGradient(sx, sy, 2 * scale, sx, sy, haloR);
+  grad.addColorStop(0, `rgba(${haloRgb}, ${ghost ? 0.55 : 0.45})`);
+  grad.addColorStop(1, `rgba(${haloRgb}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(sx, sy, haloR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.translate(sx, sy);
+  ctx.rotate(angle);
+
+  // Dark outline for crisp contrast against bright mist.
+  ctx.lineWidth = 2.2 * scale;
+  ctx.strokeStyle = PALETTE.ink;
+  ctx.lineJoin = "round";
+
+  const L = 9.5 * scale;
+  const W = 2.9 * scale;
+
+  // Torpedo hull body (pointing +X)
+  ctx.beginPath();
+  ctx.moveTo(L, 0);
+  ctx.quadraticCurveTo(L * 0.72, -W, L * 0.3, -W);
+  ctx.lineTo(-L * 0.72, -W * 0.85);
+  ctx.lineTo(-L * 0.96, -W * 1.45); // upper tail fin
+  ctx.lineTo(-L * 0.96, W * 1.45); // lower tail fin
+  ctx.lineTo(-L * 0.72, W * 0.85);
+  ctx.lineTo(L * 0.3, W);
+  ctx.quadraticCurveTo(L * 0.72, W, L, 0);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.fillStyle = body;
+  ctx.fill();
+
+  // Brightly colored warhead nose cone
+  ctx.beginPath();
+  ctx.moveTo(L, 0);
+  ctx.quadraticCurveTo(L * 0.72, -W, L * 0.3, -W);
+  ctx.lineTo(L * 0.3, W);
+  ctx.quadraticCurveTo(L * 0.72, W, L, 0);
+  ctx.closePath();
+  ctx.fillStyle = warhead;
+  ctx.fill();
+
+  // Stern propeller foam dot
+  ctx.fillStyle = "#FFFFFF";
+  ctx.beginPath();
+  ctx.arc(-L * 1.15, 0, 1.8 * scale, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+
+  if (label) {
+    ctx.save();
+    ctx.font = "bold 9.5px monospace";
+    const tw = ctx.measureText(label).width + 6;
+    const lx = sx - tw / 2;
+    const ly = sy - 19 * scale;
+    ctx.fillStyle = isMine ? "rgba(15, 52, 48, 0.92)" : "rgba(74, 18, 18, 0.92)";
+    ctx.fillRect(lx, ly, tw, 12);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(lx, ly, tw, 12);
+    ctx.fillStyle = "#FFFFFF";
+    ctx.textAlign = "center";
+    ctx.fillText(label, sx, ly + 9);
+    ctx.restore();
+  }
+}
+
 export const HexCanvas: React.FC<HexCanvasProps> = ({
   mapWidth,
   mapHeight,
@@ -142,6 +254,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   enemyShips,
   contactCues,
   torpedoes,
+  visibleTorpedoes,
   flights,
   smokeCells,
   selectedShipId,
@@ -155,11 +268,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   committedTorpedoPreviews = [],
   torpedoAimOrigin = null,
   emergencyPreviews = [],
+  highlightedTarget = null,
+  focusHex = null,
+  torpedoPrediction = null,
+  torpedoPredictionBanner = null,
+  hoveredEnemyEstimate,
+  renderEnemyHoverTooltip,
   anchoredShipPopover = null,
   zoomResetLabel = "Fit",
   renderCursorTooltip,
   onSelectShip,
   onSelectEnemy,
+  onSelectTorpedo,
   onSelectMoveOption,
   onConfirmTorpedoDir,
   onCancelAimMode,
@@ -172,7 +292,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const [zoom, setZoom] = useState(1.0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const [animTimeMs, setAnimTimeMs] = useState(0);
   const autoFitKeyRef = useRef<string>("");
+  const lastFocusNonceRef = useRef<number>(-1);
 
   const dragRef = useRef<{
     dragging: boolean;
@@ -189,6 +311,53 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     py: 0,
     moved: false,
   });
+
+  // Normalize torpedoes for rendering & hit testing
+  const renderTorpedoes = useMemo((): CanvasTorpedo[] => {
+    if (visibleTorpedoes) return visibleTorpedoes;
+    return torpedoes.map((t) => {
+      if (Array.isArray(t)) {
+        return {
+          id: t[0],
+          ownerSide: 1 - mySide,
+          isMine: false,
+          pos: t[1],
+          dir: normalizeFacing(t[2]),
+          mode: "Narrow" as const,
+          speedHexPerTurn: 4,
+          count: 3,
+          rangeRemaining: null,
+          trail: [t[1]],
+        };
+      }
+      return {
+        id: t.id,
+        ownerSide: t.owner_side,
+        isMine: t.owner_side === mySide,
+        pos: t.pos,
+        dir: normalizeFacing(t.dir),
+        mode: t.mode,
+        speedHexPerTurn: t.speed_hex_per_turn,
+        count: t.count,
+        rangeRemaining: t.range_remaining,
+        trail: t.trail && t.trail.length > 0 ? t.trail : [t.pos],
+      };
+    });
+  }, [visibleTorpedoes, torpedoes, mySide]);
+
+  // Run animation loop when highlight beacon, torpedo prediction, or enemy torpedoes need pulsing.
+  const needsAnimation = Boolean(highlightedTarget || torpedoPrediction || renderTorpedoes.length > 0);
+  useEffect(() => {
+    if (!needsAnimation) return;
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      setAnimTimeMs(now - start);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [needsAnimation]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -247,6 +416,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     setPan({ x: 0, y: 0 });
   }, [hasMeasured, mapWidth, mapHeight, size.width, size.height, mapBounds.width, mapBounds.height]);
 
+  // Smoothly focus/center camera on requested hex when interrupt trigger is clicked.
+  useEffect(() => {
+    if (!focusHex || focusHex.nonce === lastFocusNonceRef.current) return;
+    lastFocusNonceRef.current = focusHex.nonce;
+    const w = hexToWorld(focusHex.hex, HEX_RADIUS);
+    setPan({
+      x: Math.round(-(w.x - mapBounds.cx) * zoom),
+      y: Math.round(-(w.y - mapBounds.cy) * zoom),
+    });
+  }, [focusHex, mapBounds.cx, mapBounds.cy, zoom]);
+
   const toScreen = (wx: number, wy: number): [number, number] => {
     const sx = (wx - mapBounds.cx) * zoom + size.width / 2 + pan.x;
     const sy = (wy - mapBounds.cy) * zoom + size.height / 2 + pan.y;
@@ -265,16 +445,33 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     [friendlyShips, selectedShipId],
   );
 
+  // Detect hovered spotted enemy ship for distance & hit-rate readout
+  const hoveredEnemy = useMemo((): { enemy: ShipState | SpottedEnemyView; est: GunneryHitEstimate } | null => {
+    if (!selectedShip || !cursorPos || !hoveredEnemyEstimate) return null;
+    if (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") return null;
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const h = worldToHex(wx, wy, HEX_RADIUS);
+    const enemy = enemyShips.find((e) => {
+      if (isFullShip(e) && (!e.alive || e.disengaged)) return false;
+      return e.pos.q === h.q && e.pos.r === h.r;
+    });
+    if (!enemy) return null;
+    const est = hoveredEnemyEstimate(enemy);
+    if (!est) return null;
+    return { enemy, est };
+  }, [selectedShip, cursorPos, hoveredEnemyEstimate, interactionMode, enemyShips, zoom, pan, size, mapBounds]);
+
   // Live hover calculations for movement / torpedo preview modes.
   const hoveredMove = useMemo((): ReachableMoveOption | null => {
     if (interactionMode !== "move" || !cursorPos || !selectedShip || reachableMoves.length === 0) {
       return null;
     }
+    if (hoveredEnemy) return null;
     const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
     const hoveredHex = worldToHex(wx, wy, HEX_RADIUS);
     const shipW = hexToWorld(selectedShip.pos, HEX_RADIUS);
     return pickClosestReachableMove(reachableMoves, { x: wx, y: wy }, hoveredHex, shipW, HEX_RADIUS);
-  }, [interactionMode, cursorPos, selectedShip, reachableMoves, zoom, pan, size, mapBounds]);
+  }, [interactionMode, cursorPos, selectedShip, reachableMoves, hoveredEnemy, zoom, pan, size, mapBounds]);
 
   const hoveredTorpedo = useMemo((): TorpedoPreview | null => {
     if (
@@ -295,7 +492,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       torpedoAimOrigin.facing,
       aimDir,
       torpedoAimOrigin.mode,
-      torpedoAimOrigin.torpedoDef,
+      torpedoAimOrigin.torpedoDef as unknown as import("@som/protocol").TorpedoDef,
       torpedoAimOrigin.tubes,
       mapWidth,
       mapHeight,
@@ -312,6 +509,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     canvas.width = size.width;
     canvas.height = size.height;
     ctx.imageSmoothingEnabled = false;
+
+    const pulsePhase = animTimeMs * 0.0055;
 
     // Background sea tint based on weather
     ctx.fillStyle = weather === "Night" ? "#0C1824" : weather === "DenseFog" ? "#263F52" : PALETTE.seaDeep;
@@ -347,7 +546,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         corners.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
         ctx.closePath();
 
-        // Subtle checkerboard sea variance
         ctx.fillStyle = (col + row) % 2 === 0 ? "rgba(27,52,75,0.45)" : "rgba(20,39,56,0.45)";
         ctx.fill();
 
@@ -363,7 +561,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Selected ship firing range hint
         if (
           selectedShip &&
           interactionMode !== "torpedo" &&
@@ -375,7 +572,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.fill();
         }
 
-        // Reachable movement area ahead of selected ship
         if (interactionMode === "move" && reachableDestSet.has(key)) {
           const isHot = key === hoveredDestKey;
           ctx.fillStyle = isHot ? "rgba(201, 161, 74, 0.42)" : "rgba(63, 180, 145, 0.26)";
@@ -385,7 +581,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Smoke / natural mist Bayer dithered overlay
         const smoke = smokeMap.get(key);
         if (smoke) {
           const pat = atlas.getMistPattern(smoke);
@@ -433,21 +628,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.stroke();
         ctx.restore();
       }
-      // Show predicted launch origin ring if different from ship current pos
-      const predictedHex = torpedoAimOrigin.pos;
-      const pw = hexToWorld(predictedHex, HEX_RADIUS);
-      const [px, py] = toScreen(pw.x, pw.y);
       ctx.save();
       ctx.strokeStyle = "#5CE8CE";
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
-      ctx.arc(px, py, effR * 0.78, 0, Math.PI * 2);
+      ctx.arc(ox, oy, effR * 0.78, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
 
-    // Helper: draw a torpedo fan preview
     const drawTorpedoPreview = (preview: TorpedoPreview, color: string, isLive: boolean) => {
       const ow = hexToWorld(preview.origin, HEX_RADIUS);
       const [ox, oy] = toScreen(ow.x, ow.y);
@@ -474,7 +664,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         return;
       }
 
-      // Highlight Wide flank hexes
       if (preview.flankHexes.length > 0) {
         for (const fh of preview.flankHexes) {
           if (!inMapBounds(fh, mapWidth, mapHeight)) continue;
@@ -491,7 +680,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
       }
 
-      // Highlight center ray hexes
       if (preview.centerRay.length === 0) return;
       for (const ch of preview.centerRay) {
         const cw = hexToWorld(ch, HEX_RADIUS);
@@ -523,7 +711,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
     };
 
-    // Helper: draw a movement path arrow
     const drawMovePath = (
       path: Hex[],
       endFacing: number,
@@ -533,7 +720,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       showDots: boolean,
     ) => {
       if (path.length < 2) {
-        // Stationary / rotate-in-place indicator
         const pw = hexToWorld(path[0], HEX_RADIUS);
         const [px, py] = toScreen(pw.x, pw.y);
         ctx.save();
@@ -578,7 +764,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
     };
 
-    // Committed friendly movement paths (Planning)
     for (const cm of committedMovePaths) {
       drawMovePath(
         cm.path,
@@ -590,26 +775,19 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       );
     }
 
-    // Committed friendly torpedo previews
     for (const ct of committedTorpedoPreviews) {
       drawTorpedoPreview(ct.preview, "#4AD4BA", false);
     }
 
-    // Faint preview paths for hovered option in Move mode
     if (interactionMode === "move" && hoveredMove) {
       drawMovePath(hoveredMove.path, hoveredMove.endFacing, "#FFE28A", 3.6, false, true);
     }
 
-    // Live hovered torpedo fan preview
     if (hoveredTorpedo) {
-      drawTorpedoPreview(
-        hoveredTorpedo,
-        hoveredTorpedo.valid ? "#5CE8CE" : "#E05555",
-        true,
-      );
+      drawTorpedoPreview(hoveredTorpedo, hoveredTorpedo.valid ? "#5CE8CE" : "#E05555", true);
     }
 
-    // Emergency map previews (queued + hovered)
+    // Emergency map previews
     for (const ep of emergencyPreviews) {
       if (ep.kind === "path" && ep.path) {
         if (ep.ghostPath && ep.ghostPath.length >= 2) {
@@ -678,7 +856,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
-    // Contact cues (fuzzy enemy sonar/horizon rings)
+    // Contact cues
     for (const cue of contactCues) {
       const w = hexToWorld(cue.cue_center, HEX_RADIUS);
       const [cx, cy] = toScreen(w.x, w.y);
@@ -738,17 +916,271 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
     }
 
-    // Active torpedoes
-    for (const t of torpedoes) {
-      const pos = Array.isArray(t) ? t[1] : t.pos;
-      const isMine = Array.isArray(t) ? false : t.owner_side === mySide;
-      const w = hexToWorld(pos, HEX_RADIUS);
-      const [sx, sy] = toScreen(w.x, w.y);
-      ctx.fillStyle = isMine ? PALETTE.greenLight : PALETTE.crimsonLight;
-      ctx.fillRect(sx - 3, sy - 3, 6, 6);
-      ctx.strokeStyle = PALETTE.cream;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(sx - 3, sy - 3, 6, 6);
+    // Enemy hover sightline beam
+    if (selectedShip && hoveredEnemy) {
+      const sw = hexToWorld(selectedShip.pos, HEX_RADIUS);
+      const tw = hexToWorld(hoveredEnemy.enemy.pos, HEX_RADIUS);
+      const [sx, sy] = toScreen(sw.x, sw.y);
+      const [tx, ty] = toScreen(tw.x, tw.y);
+      const beamColor = hoveredEnemy.est.inRange ? "#FFE28A" : "#E05555";
+      ctx.save();
+      ctx.strokeStyle = beamColor;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(tx, ty, effR * 0.95, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Looping Torpedo Intercept Prediction Animation
+    if (torpedoPrediction && torpedoPrediction.frames.length >= 1) {
+      const frames = torpedoPrediction.frames;
+      const stepCount = Math.max(0, frames.length - 1);
+      const travelMs = stepCount * PRED_STEP_MS;
+      const totalCycleMs = travelMs + PRED_HOLD_MS;
+      const cyclePos = totalCycleMs > 0 ? animTimeMs % totalCycleMs : 0;
+
+      // Full projected torpedo track rail
+      if (frames.length >= 2) {
+        const startW = hexToWorld(frames[0].torpPos, HEX_RADIUS);
+        const endW = hexToWorld(frames[frames.length - 1].torpPos, HEX_RADIUS);
+        const [stx, sty] = toScreen(startW.x, startW.y);
+        const [etx, ety] = toScreen(endW.x, endW.y);
+        ctx.save();
+        ctx.strokeStyle = torpedoPrediction.isMine ? "rgba(74, 242, 208, 0.72)" : "rgba(255, 90, 82, 0.78)";
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([8, 5]);
+        ctx.beginPath();
+        ctx.moveTo(stx, sty);
+        ctx.lineTo(etx, ety);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawArrowHead(
+          ctx,
+          etx,
+          ety,
+          dirToRadians(torpedoPrediction.dir),
+          9,
+          torpedoPrediction.isMine ? "#4AF2D0" : "#FF5A52",
+          PALETTE.ink,
+        );
+        ctx.restore();
+      }
+
+      // Projected ship path rails (for ships that move during the prediction)
+      if (frames.length >= 2) {
+        const firstShips = frames[0].shipPositions;
+        for (const baseShip of firstShips) {
+          const pts: Array<[number, number]> = [];
+          let moved = false;
+          for (const f of frames) {
+            const sp = f.shipPositions.find((x) => x.id === baseShip.id);
+            if (!sp) continue;
+            if (sp.pos.q !== baseShip.pos.q || sp.pos.r !== baseShip.pos.r) moved = true;
+            const sw = hexToWorld(sp.pos, HEX_RADIUS);
+            pts.push(toScreen(sw.x, sw.y));
+          }
+          if (!moved || pts.length < 2) continue;
+          ctx.save();
+          ctx.strokeStyle =
+            baseShip.id === torpedoPrediction.impact?.targetShipId
+              ? "rgba(255, 190, 85, 0.85)"
+              : "rgba(183, 203, 216, 0.45)";
+          ctx.lineWidth = baseShip.id === torpedoPrediction.impact?.targetShipId ? 2 : 1.4;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // Interpolate current animated frame
+      let fIdx = 0;
+      let tLerp = 0;
+      const inHold = cyclePos >= travelMs;
+      if (inHold) {
+        fIdx = stepCount;
+        tLerp = 0;
+      } else if (stepCount > 0) {
+        const exact = cyclePos / PRED_STEP_MS;
+        fIdx = Math.min(stepCount - 1, Math.floor(exact));
+        tLerp = exact - fIdx;
+      }
+      const fA = frames[fIdx];
+      const fB = frames[Math.min(frames.length - 1, fIdx + 1)];
+
+      // Draw ghost ships interpolated between fA and fB
+      const spriteSize = Math.max(22, Math.round(30 * zoom));
+      for (const sA of fA.shipPositions) {
+        const sB = fB.shipPositions.find((x) => x.id === sA.id) ?? sA;
+        if (
+          sA.pos.q === frames[0].shipPositions.find((x) => x.id === sA.id)?.pos.q &&
+          sA.pos.r === frames[0].shipPositions.find((x) => x.id === sA.id)?.pos.r &&
+          sB.pos.q === sA.pos.q &&
+          sB.pos.r === sA.pos.r
+        ) {
+          continue; // skip stationary ships that overlap live tokens
+        }
+        const wA = hexToWorld(sA.pos, HEX_RADIUS);
+        const wB = hexToWorld(sB.pos, HEX_RADIUS);
+        const [gx, gy] = toScreen(wA.x + (wB.x - wA.x) * tLerp, wA.y + (wB.y - wA.y) * tLerp);
+        const sprite = atlas.getShipSprite(sA.shipClass, sB.facing, sA.faction);
+        ctx.save();
+        ctx.globalAlpha = 0.62;
+        ctx.drawImage(sprite, Math.round(gx - spriteSize / 2), Math.round(gy - spriteSize / 2), spriteSize, spriteSize);
+        ctx.strokeStyle = sA.id === torpedoPrediction.impact?.targetShipId ? "#FFAE42" : "#B8E6FF";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(gx - spriteSize / 2 - 2, gy - spriteSize / 2 - 2, spriteSize + 4, spriteSize + 4);
+        ctx.restore();
+      }
+
+      // Highlight footprint hexes around ghost torpedo
+      for (const fh of fA.footprint) {
+        const fw = hexToWorld(fh, HEX_RADIUS);
+        const [fx, fy] = toScreen(fw.x, fw.y);
+        const corners = hexCorners(fx, fy, effR - 2);
+        ctx.save();
+        ctx.beginPath();
+        corners.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+        ctx.closePath();
+        ctx.fillStyle = torpedoPrediction.isMine ? "rgba(74, 242, 208, 0.2)" : "rgba(255, 90, 82, 0.24)";
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Ghost torpedo interpolated
+      const twA = hexToWorld(fA.torpPos, HEX_RADIUS);
+      const twB = hexToWorld(fB.torpPos, HEX_RADIUS);
+      const [gtx, gty] = toScreen(twA.x + (twB.x - twA.x) * tLerp, twA.y + (twB.y - twA.y) * tLerp);
+      drawTorpedoIcon(
+        ctx,
+        gtx,
+        gty,
+        torpedoPrediction.dir,
+        torpedoPrediction.isMine,
+        zoom * 1.15,
+        pulsePhase * 1.6,
+        undefined,
+        true,
+      );
+
+      // Impact explosion shockwave ring during hold phase
+      if (inHold && torpedoPrediction.impact) {
+        const iw = hexToWorld(torpedoPrediction.impact.hex, HEX_RADIUS);
+        const [ix, iy] = toScreen(iw.x, iw.y);
+        const holdFrac = Math.min(1, (cyclePos - travelMs) / PRED_HOLD_MS);
+        const ringR = effR * (0.45 + holdFrac * 1.35);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 112, 67, ${1 - holdFrac * 0.7})`;
+        ctx.lineWidth = 4 * (1 - holdFrac * 0.5);
+        ctx.beginPath();
+        ctx.arc(ix, iy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.fillStyle = `rgba(255, 196, 77, ${0.45 * (1 - holdFrac)})`;
+        ctx.beginPath();
+        ctx.arc(ix, iy, effR * 0.7, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Crisp impact X-crosshair
+        ctx.strokeStyle = "#FFFFFF";
+        ctx.lineWidth = 2.6;
+        const cSz = 9 * Math.max(0.85, zoom);
+        ctx.beginPath();
+        ctx.moveTo(ix - cSz, iy - cSz);
+        ctx.lineTo(ix + cSz, iy + cSz);
+        ctx.moveTo(ix + cSz, iy - cSz);
+        ctx.lineTo(ix - cSz, iy + cSz);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // High-Visibility Torpedoes & Multi-Layer Foaming Wakes
+    for (const t of renderTorpedoes) {
+      const headW = hexToWorld(t.pos, HEX_RADIUS);
+      const [hx, hy] = toScreen(headW.x, headW.y);
+      const wakePts: Array<[number, number]> = [];
+      for (const tp of t.trail) {
+        const tw = hexToWorld(tp, HEX_RADIUS);
+        wakePts.push(toScreen(tw.x, tw.y));
+      }
+      // Guarantee a visible rear foaming wake even on the launch pulse
+      if (wakePts.length < 2) {
+        const backRad = dirToRadians((t.dir + 3) % 6);
+        const tailLen = effR * 1.45;
+        wakePts.unshift([Math.round(hx + Math.cos(backRad) * tailLen), Math.round(hy + Math.sin(backRad) * tailLen)]);
+      } else {
+        wakePts.push([hx, hy]);
+      }
+
+      const wakeGlow = t.isMine ? "rgba(74, 242, 208, 0.45)" : "rgba(255, 95, 82, 0.52)";
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      // Wide outer glow wake
+      ctx.strokeStyle = wakeGlow;
+      ctx.lineWidth = Math.max(5, 7.5 * zoom);
+      ctx.beginPath();
+      wakePts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.stroke();
+
+      // Inner bright white foaming dashed centerline
+      ctx.strokeStyle = "rgba(244, 252, 255, 0.94)";
+      ctx.lineWidth = Math.max(1.8, 2.3 * zoom);
+      ctx.setLineDash([5, 4]);
+      ctx.lineDashOffset = -(animTimeMs * 0.02);
+      ctx.beginPath();
+      wakePts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Flanking wakes for Wide spread torpedoes
+      if (t.mode === "Wide" && t.count >= 2) {
+        const dirs = t.count >= 4 ? [normalizeFacing(t.dir - 2), normalizeFacing(t.dir + 2)] : [normalizeFacing(t.dir - 2)];
+        const backRad = dirToRadians((t.dir + 3) % 6);
+        for (const fd of dirs) {
+          const fh = stepHex(t.pos, fd);
+          const fw = hexToWorld(fh, HEX_RADIUS);
+          const [fx, fy] = toScreen(fw.x, fw.y);
+          const tailLen = effR * 1.1;
+          ctx.strokeStyle = wakeGlow;
+          ctx.lineWidth = Math.max(2.5, 3.5 * zoom);
+          ctx.beginPath();
+          ctx.moveTo(fx + Math.cos(backRad) * tailLen, fy + Math.sin(backRad) * tailLen);
+          ctx.lineTo(fx, fy);
+          ctx.stroke();
+          ctx.strokeStyle = "rgba(244, 252, 255, 0.72)";
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(fx + Math.cos(backRad) * tailLen, fy + Math.sin(backRad) * tailLen);
+          ctx.lineTo(fx, fy);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      ctx.restore();
+
+      const isPredTarget = torpedoPrediction?.torpedoId === t.id;
+      drawTorpedoIcon(
+        ctx,
+        hx,
+        hy,
+        t.dir,
+        t.isMine,
+        zoom * (isPredTarget ? 1.2 : 1.0),
+        pulsePhase,
+        `#${t.id}`,
+      );
     }
 
     // Air flights
@@ -831,7 +1263,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       void id;
     };
 
-    // Draw enemy ships
     for (const e of enemyShips) {
       if (isFullShip(e)) {
         if (!e.alive || e.disengaged) continue;
@@ -865,7 +1296,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
-    // Draw friendly ships
     for (const s of friendlyShips) {
       if (!s.alive || s.disengaged) continue;
       drawShipToken(
@@ -883,7 +1313,55 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       );
     }
 
-    // Weather vignette badge
+    // Pulsing Highlight Beacon for clicked Interrupt Trigger alerts
+    if (highlightedTarget) {
+      const bw = hexToWorld(highlightedTarget.hex, HEX_RADIUS);
+      const [bx, by] = toScreen(bw.x, bw.y);
+      const r1 = effR * (0.95 + ((animTimeMs * 0.0011) % 1) * 1.15);
+      const a1 = 1 - ((animTimeMs * 0.0011) % 1);
+      const r2 = effR * (0.95 + (((animTimeMs * 0.0011) + 0.5) % 1) * 1.15);
+      const a2 = 1 - (((animTimeMs * 0.0011) + 0.5) % 1);
+
+      ctx.save();
+      const g = ctx.createRadialGradient(bx, by, 4, bx, by, effR * 1.6);
+      g.addColorStop(0, "rgba(255, 82, 82, 0.36)");
+      g.addColorStop(1, "rgba(255, 82, 82, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(bx, by, effR * 1.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(255, 82, 82, ${a1.toFixed(2)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(bx, by, r1, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 226, 138, ${a2.toFixed(2)})`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(bx, by, r2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 4 pulsing corner brackets around target
+      const box = Math.round(effR * 0.95 + Math.sin(pulsePhase * 1.5) * 3);
+      const corner = Math.max(7, Math.round(box * 0.42));
+      ctx.strokeStyle = "#FFE28A";
+      ctx.lineWidth = 2.6;
+      const drawBracket = (sx: number, sy: number, dx: number, dy: number) => {
+        ctx.beginPath();
+        ctx.moveTo(sx + dx * corner, sy);
+        ctx.lineTo(sx, sy);
+        ctx.lineTo(sx, sy + dy * corner);
+        ctx.stroke();
+      };
+      drawBracket(bx - box, by - box, 1, 1);
+      drawBracket(bx + box, by - box, -1, 1);
+      drawBracket(bx - box, by + box, 1, -1);
+      drawBracket(bx + box, by + box, -1, -1);
+      ctx.restore();
+    }
+
     if (weather === "DenseFog" || weather === "LightMist") {
       ctx.fillStyle = weather === "DenseFog" ? "rgba(242,246,248,0.14)" : "rgba(242,246,248,0.06)";
       ctx.fillRect(0, 0, size.width, size.height);
@@ -892,6 +1370,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     size,
     zoom,
     pan,
+    animTimeMs,
     mapWidth,
     mapHeight,
     mySide,
@@ -899,7 +1378,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     friendlyShips,
     enemyShips,
     contactCues,
-    torpedoes,
+    renderTorpedoes,
     flights,
     smokeCells,
     selectedShip,
@@ -917,7 +1396,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     torpedoAimOrigin,
     hoveredMove,
     hoveredTorpedo,
+    hoveredEnemy,
     emergencyPreviews,
+    highlightedTarget,
+    torpedoPrediction,
   ]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -956,6 +1438,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     const ly = e.clientY - rect.top;
     const { wx, wy } = fromScreen(lx, ly);
     const hex = worldToHex(wx, wy, HEX_RADIUS);
+    const effR = HEX_RADIUS * zoom;
 
     // Torpedo aiming click locks valid broadside bearing.
     if (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") {
@@ -967,7 +1450,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           torpedoAimOrigin.facing,
           dir,
           torpedoAimOrigin.mode,
-          torpedoAimOrigin.torpedoDef,
+          torpedoAimOrigin.torpedoDef as unknown as import("@som/protocol").TorpedoDef,
           torpedoAimOrigin.tubes,
           mapWidth,
           mapHeight,
@@ -987,6 +1470,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       if (isFullShip(en) && (!en.alive || en.disengaged)) return false;
       return en.pos.q === hex.q && en.pos.r === hex.r;
     });
+
+    // Hit-test clickable torpedoes (exact screen proximity or matching hex when not on a ship)
+    if (onSelectTorpedo && renderTorpedoes.length > 0 && !hitFriendly && !hitEnemy) {
+      const hitRadius = Math.max(18, effR * 0.95);
+      let bestTorp: CanvasTorpedo | null = null;
+      let bestDist = Infinity;
+      for (const t of renderTorpedoes) {
+        const tw = hexToWorld(t.pos, HEX_RADIUS);
+        const [tx, ty] = toScreen(tw.x, tw.y);
+        const dist = Math.hypot(lx - tx, ly - ty);
+        if ((dist <= hitRadius || (t.pos.q === hex.q && t.pos.r === hex.r)) && dist < bestDist) {
+          bestTorp = t;
+          bestDist = dist;
+        }
+      }
+      if (bestTorp) {
+        onSelectTorpedo(bestTorp.id);
+        return;
+      }
+    }
 
     if (interactionMode === "interrupt_shift_fire") {
       if (hitEnemy && onSelectEnemy) {
@@ -1010,7 +1513,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       return;
     }
 
-    // Move / View mode: clicking another friendly switches selection.
     if (hitFriendly && hitFriendly.id !== selectedShipId && onSelectShip) {
       onSelectShip(hitFriendly.id);
       return;
@@ -1020,7 +1522,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       return;
     }
 
-    // Commit hovered movement option when clicking inside reachable area.
     if (interactionMode === "move" && selectedShip && onSelectMoveOption && hoveredMove) {
       onSelectMoveOption(hoveredMove);
       return;
@@ -1066,7 +1567,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
         onContextMenu={(e) => {
-          if (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo" || interactionMode === "interrupt_shift_fire") {
+          if (
+            interactionMode === "torpedo" ||
+            interactionMode === "interrupt_torpedo" ||
+            interactionMode === "interrupt_shift_fire"
+          ) {
             e.preventDefault();
             onCancelAimMode?.();
           }
@@ -1079,8 +1584,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         style={{ display: "block", width: "100%", height: "100%", cursor: "crosshair" }}
       />
 
+      {/* Top-center banner for active looping torpedo intercept prediction */}
+      {torpedoPrediction && torpedoPredictionBanner && (
+        <div className="torp-pred-banner">{torpedoPredictionBanner}</div>
+      )}
+
+      {/* Enemy hover distance & hit-rate tooltip (takes priority over move tooltip) */}
+      {hoveredEnemy && cursorPos && renderEnemyHoverTooltip && (
+        <div
+          className="cursor-tactical-tooltip enemy-hit-tooltip"
+          style={{
+            left: Math.min(size.width - 230, Math.max(8, cursorPos.x + 16)),
+            top: Math.max(8, cursorPos.y - 68),
+          }}
+        >
+          {renderEnemyHoverTooltip(hoveredEnemy.enemy, hoveredEnemy.est)}
+        </div>
+      )}
+
       {/* Floating mouse-edge tooltip for movement / torpedo previews */}
-      {tooltipCtx && cursorPos && renderCursorTooltip && (
+      {!hoveredEnemy && tooltipCtx && cursorPos && renderCursorTooltip && (
         <div
           className="cursor-tactical-tooltip"
           style={{
@@ -1108,7 +1631,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         </div>
       )}
 
-      {/* Zoom controls moved to bottom-right so bottom-left stays free for Interrupt dock */}
+      {/* Zoom controls in bottom-right */}
       <div
         style={{
           position: "absolute",

@@ -469,12 +469,36 @@ impl BattleEngine {
         // Sort contact cues spatially so emission order does not leak enemy ship IDs.
         contact_cues.sort_by_key(|c| (c.cue_center.q, c.cue_center.r));
 
+        let friendly_torpedoes: Vec<TorpedoSpread> = self
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.active && t.owner_side == side)
+            .cloned()
+            .collect();
+
         let spotted_enemy_torpedoes = self
             .state
             .torpedoes
             .iter()
             .filter(|t| t.active && t.owner_side == enemy_side && t.spotted_by[side])
             .map(|t| (t.id, t.pos, t.dir))
+            .collect();
+
+        let spotted_torpedo_details: Vec<SpottedTorpedoView> = self
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.active && t.owner_side == enemy_side && t.spotted_by[side])
+            .map(|t| SpottedTorpedoView {
+                id: t.id,
+                pos: t.pos,
+                dir: t.dir,
+                mode: t.mode,
+                speed_hex_per_turn: t.speed_hex_per_turn,
+                count: t.count,
+                trail: t.trail.clone(),
+            })
             .collect();
 
         let friendly_flights: Vec<AirFlight> = self
@@ -542,9 +566,11 @@ impl BattleEngine {
             forecast_trend,
             friendly_ships: friendlies,
             friendly_flights,
+            friendly_torpedoes,
             spotted_enemies,
             contact_cues,
             spotted_enemy_torpedoes,
+            spotted_torpedo_details,
             smoke_cells,
             interrupt_pending_for_me,
             my_interrupt_triggers: if interrupt_pending_for_me {
@@ -1611,6 +1637,7 @@ impl BattleEngine {
             crit_chance: tdef.crit_chance,
             spotted_by,
             active: true,
+            trail: vec![pos],
         });
         self.state.stats.torpedoes_launched += 1;
         self.log_event(
@@ -1659,6 +1686,7 @@ impl BattleEngine {
             crit_chance: tdef.crit_chance,
             spotted_by,
             active: true,
+            trail: vec![pos],
         });
         self.state.stats.torpedoes_launched += 1;
         self.log_event(
@@ -1693,6 +1721,11 @@ impl BattleEngine {
             if !t.pos.in_bounds(self.state.map_width, self.state.map_height) {
                 t.active = false;
                 continue;
+            }
+            t.trail.push(t.pos);
+            if t.trail.len() > 6 {
+                let overflow = t.trail.len() - 6;
+                t.trail.drain(0..overflow);
             }
             let fp = t.footprint();
             if let Some(target) = self.state.ships.iter().find(|s| {

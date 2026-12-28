@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { CatalogData, ShipState, SpottedEnemyView, TorpedoDef } from "@som/protocol";
+import type { CatalogData, GunDef, ShipState, SpottedEnemyView, TorpedoDef } from "@som/protocol";
 import {
   HEX_DIRS,
+  hexLineTo,
   hexToOffset,
   hexToWorld,
+  isCrossingT,
   offsetToHex,
   relativeArc,
   stepHex,
@@ -14,7 +16,10 @@ import {
   computeEmergencyPreview,
   computeReachableMoves,
   computeTorpedoPreview,
+  estimateGunneryHit,
+  simulateTorpedoInterceptAnimation,
   stepTelegraph,
+  type CanvasTorpedo,
 } from "./tacticalPreview";
 
 function makeShip(overrides: Partial<ShipState> = {}): ShipState {
@@ -283,5 +288,107 @@ describe("tacticalPreview rules parity", () => {
     );
     expect(torpP?.kind).toBe("torpedo");
     expect(torpP?.torpedo?.valid).toBe(true);
+  });
+
+  it("computes LOS hex lines and Crossing-T geometry", () => {
+    const a = offsetToHex(10, 10);
+    const b = offsetToHex(10, 6); // due North
+    const line = hexLineTo(a, b);
+    expect(line).toHaveLength(4);
+    expect(line[3]).toEqual(b);
+
+    // Attacker facing SE (2) fires Port (1 -> NE) or Starboard? Let's use NE/E crossing:
+    // Attacker at (10,10) facing 2 (SE), target due North (10,6) facing 3 (S) -> target bow on, attacker port broadside (0=N is rel 4 from 2)!
+    expect(isCrossingT(a, 2, b, 3)).toBe(true);
+    expect(isCrossingT(a, 0, b, 3)).toBe(false);
+  });
+
+  it("estimates gunnery hit chance including range, Crossing-T, weather, and smoke", () => {
+    const gun: GunDef = {
+      id: "gun_381_rn",
+      name: "RN 15\"",
+      caliber_mm: 381,
+      shell_mass_kg: 879,
+      muzzle_vel_mps: 785,
+      drag_coeff: 0.04,
+      krupp_factor: 2200,
+      max_range_hex: 16,
+      base_acc_near: 0.45,
+      base_acc_mid: 0.3,
+      base_acc_far: 0.14,
+      ap_damage: 100,
+      he_damage: 50,
+      he_fire_chance: 0.15,
+      reload_turns: 1,
+      shots_per_barrel: 1,
+      is_heavy: true,
+    };
+    const att = makeShip({ pos: offsetToHex(10, 10), facing: 2 });
+    const nearTgt: SpottedEnemyView = {
+      id: 50,
+      ship_class: "BB",
+      pos: offsetToHex(10, 6), // range 4, Crossing-T
+      facing: 3,
+      approx_speed_hex: 2,
+      visible_fire: false,
+    };
+    const clearEst = estimateGunneryHit(att, gun, nearTgt, "Clear", [], []);
+    expect(clearEst.inRange).toBe(true);
+    expect(clearEst.crossingT).toBe(true);
+    expect(clearEst.rangeHex).toBe(4);
+
+    const smokeEst = estimateGunneryHit(att, gun, nearTgt, "Clear", [[offsetToHex(10, 8), "Dense"]], []);
+    expect(smokeEst.smokePenalty).toBeCloseTo(0.35, 5);
+    expect(smokeEst.hitChance).toBeLessThan(clearEst.hitChance);
+
+    const farTgt: SpottedEnemyView = {
+      ...nearTgt,
+      pos: offsetToHex(28, 10),
+    };
+    const outEst = estimateGunneryHit(att, gun, farTgt, "Clear", [], []);
+    expect(outEst.inRange).toBe(false);
+    expect(outEst.hitChance).toBe(0);
+  });
+
+  it("predicts torpedo intercept impact and Wide flank hit assuming unchanged orders", () => {
+    const torp: CanvasTorpedo = {
+      id: 77,
+      ownerSide: 0,
+      isMine: true,
+      pos: offsetToHex(10, 10),
+      dir: 0, // North
+      mode: "Narrow",
+      speedHexPerTurn: 5, // moves on [1, 2, 3, 5, 6]
+      count: 4,
+      rangeRemaining: 10,
+      trail: [offsetToHex(10, 10)],
+    };
+    const stationaryTarget: SpottedEnemyView = {
+      id: 88,
+      ship_class: "BB",
+      pos: offsetToHex(10, 7), // 3 hexes North
+      facing: 2,
+      approx_speed_hex: 0,
+      visible_fire: false,
+    };
+    const predHit = simulateTorpedoInterceptAnimation(torp, 0, [], [stationaryTarget], 28, 20, 12, 0);
+    expect(predHit.impact).toBeTruthy();
+    expect(predHit.impact?.targetShipId).toBe(88);
+    expect(predHit.impact?.pulsesAhead).toBe(3);
+
+    // Wide flank hit (1 hex off center ray)
+    const flankTorp: CanvasTorpedo = { ...torp, mode: "Wide" };
+    const flankTarget: SpottedEnemyView = {
+      ...stationaryTarget,
+      id: 89,
+      pos: stepHex(offsetToHex(10, 8), 4), // port flank (120° left of N => SW)
+    };
+    const predFlank = simulateTorpedoInterceptAnimation(flankTorp, 0, [], [flankTarget], 28, 20, 12, 0);
+    expect(predFlank.impact?.targetShipId).toBe(89);
+
+    // Target clears out of path -> no impact
+    const farTarget: SpottedEnemyView = { ...stationaryTarget, id: 90, pos: offsetToHex(20, 2) };
+    const predMiss = simulateTorpedoInterceptAnimation(torp, 0, [], [farTarget], 28, 20, 8, 0);
+    expect(predMiss.impact).toBeNull();
   });
 });
