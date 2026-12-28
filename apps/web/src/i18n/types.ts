@@ -255,6 +255,7 @@ export interface TranslationDict {
   turretTraversingTag: string;
   hullPreviewTitle: string;
   hullPreviewIdleHint: string;
+  flightDeckDamagedLabel: string;
   armorZoneLabels: Record<string, string>;
   salvoModes: Record<string, string>;
   secondaryStances: Record<string, string>;

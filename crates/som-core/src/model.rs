@@ -444,6 +444,9 @@ pub struct ShipOrder {
     pub turn: TurnCmd,
     #[serde(default)]
     pub primary_target: Option<u32>,
+    /// Explicitly clear `primary_target` (since `Option::None` is indistinguishable from omitted in JSON).
+    #[serde(default)]
+    pub clear_primary_target: bool,
     /// Explicitly hold fire / clear `primary_target` during Planning (Ch. 05 L14).
     #[serde(default)]
     pub cease_fire: bool,
@@ -458,6 +461,9 @@ pub struct ShipOrder {
     pub secondary_stance: Option<SecondaryStance>,
     #[serde(default)]
     pub secondary_priority_target: Option<u32>,
+    /// Explicitly clear `secondary_priority_target` (reverts `PriorityTarget` stance to `Auto` if stance omitted).
+    #[serde(default)]
+    pub clear_secondary_priority_target: bool,
     #[serde(default)]
     pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // legacy single-salvo fallback
     #[serde(default)]
@@ -486,12 +492,14 @@ impl ShipOrder {
             telegraph: None,
             turn: TurnCmd::None,
             primary_target: None,
+            clear_primary_target: false,
             cease_fire: false,
             secondary_target: None,
             shell_pref: None,
             salvo_mode: None,
             secondary_stance: None,
             secondary_priority_target: None,
+            clear_secondary_priority_target: false,
             launch_torpedo: None,
             launch_torpedoes: Vec::new(),
             emit_smoke: None,

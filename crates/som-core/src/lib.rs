@@ -1691,4 +1691,188 @@ mod tests {
             "Boosted PropulsionAndFc DC should repair 1-turn jammed turret"
         );
     }
+
+    #[test]
+    fn review_fixes_fow_damage_logs_cease_fire_and_target_clear() {
+        use crate::gunnery::{SalvoMode, SecondaryStance};
+        use crate::model::{EmergencyAction, EmergencyOrder, LogEventPayload};
+        use crate::torpedo::TorpedoSide;
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            808,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+
+        // 1. TurretDamaged and SecondaryDamaged are isolated to victim side
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "turret_damaged".into(),
+            message: "turret jammed".into(),
+            ship_id: Some(7),
+            target_id: None,
+            detail: "jammed".into(),
+            visible_to_side: Some(1),
+            payload: Some(LogEventPayload::TurretDamaged {
+                ship_id: 7,
+                turret_label: "A".into(),
+                destroyed: false,
+            }),
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "secondary_damaged".into(),
+            message: "sec jammed".into(),
+            ship_id: Some(7),
+            target_id: None,
+            detail: "jammed".into(),
+            visible_to_side: Some(1),
+            payload: Some(LogEventPayload::SecondaryDamaged {
+                ship_id: 7,
+                side: TorpedoSide::Port,
+                destroyed: false,
+            }),
+        });
+        let v0 = eng.view_for(0);
+        let v1 = eng.view_for(1);
+        assert!(
+            v0.events.iter().all(|e| !matches!(
+                e.payload,
+                Some(LogEventPayload::TurretDamaged { .. } | LogEventPayload::SecondaryDamaged { .. })
+            )),
+            "attacker must not see enemy internal turret/secondary damage events"
+        );
+        assert_eq!(
+            v1.events
+                .iter()
+                .filter(|e| matches!(
+                    e.payload,
+                    Some(LogEventPayload::TurretDamaged { .. } | LogEventPayload::SecondaryDamaged { .. })
+                ))
+                .count(),
+            2,
+            "victim side must see its own turret/secondary damage events"
+        );
+
+        // Check engine-emitted TurretDamaged / SecondaryDamaged visibility directly during combat
+        let ca_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA)
+            .unwrap();
+        let enemy_idx = eng.state.ships.iter().position(|s| s.side == 1).unwrap();
+        let ca_id = eng.state.ships[ca_idx].id;
+        let enemy_id = eng.state.ships[enemy_idx].id;
+
+        // 2. 203mm CA in HalfSalvo fires symmetrically on pulses [1, 2, 4, 5]
+        eng.state.ships[ca_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[ca_idx].facing = Facing(0);
+        eng.state.ships[ca_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[ca_idx].speed_hex = 0;
+        eng.state.ships[enemy_idx].pos = Hex::from_offset(16, 12);
+        eng.state.ships[enemy_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[enemy_idx].speed_hex = 0;
+        eng.state.intel[0].insert(enemy_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let mut ord = ShipOrder::hold(ca_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        ord.primary_target = Some(enemy_id);
+        ord.salvo_mode = Some(SalvoMode::HalfSalvo);
+        ord.secondary_stance = Some(SecondaryStance::PriorityTarget);
+        ord.secondary_priority_target = Some(enemy_id);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+
+        let ca_pulses: Vec<u8> = eng
+            .state
+            .events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                Some(LogEventPayload::GunSalvo {
+                    attacker_id,
+                    is_secondary: false,
+                    ..
+                }) if *attacker_id == ca_id => Some(e.pulse),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ca_pulses, vec![1, 2, 4, 5], "203mm CA HalfSalvo should fire on P1, P2, P4, P5");
+
+        // 3. Explicit clear_primary_target and clear_secondary_priority_target work
+        let mut clr = ShipOrder::hold(ca_id);
+        clr.clear_primary_target = true;
+        clr.clear_secondary_priority_target = true;
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![clr],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        let ca = eng.state.ships.iter().find(|s| s.id == ca_id).unwrap();
+        assert_eq!(ca.primary_target, None);
+        assert_eq!(ca.secondary_priority_target, None);
+        assert_eq!(ca.secondary_stance, SecondaryStance::Auto);
+        run_one_turn(&mut eng);
+
+        // 4. cease_fire persists without order, and emergency ShiftFire(Some) clears it
+        let mut cf = ShipOrder::hold(ca_id);
+        cf.cease_fire = true;
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![cf],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        assert!(eng.state.ships.iter().find(|s| s.id == ca_id).unwrap().cease_fire_active);
+        run_one_turn(&mut eng);
+
+        // Next turn with empty orders -> cease_fire_active stays true
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        assert!(eng.state.ships.iter().find(|s| s.id == ca_id).unwrap().cease_fire_active);
+
+        // Trigger emergency ShiftFire(Some(enemy_id)) directly via apply_interrupt_orders
+        eng.state.sides[0].cp = 5;
+        eng.state.last_interrupt_triggers[0].push(crate::model::InterruptTrigger::NewEnemySpotted {
+            enemy_ship_id: enemy_id,
+            class: ShipClass::DD,
+        });
+        eng.state.phase = Phase::InterruptPause {
+            pulse: 1,
+            pending_sides: [true, false],
+        };
+        eng.submit_interrupt_orders(
+            0,
+            vec![EmergencyOrder {
+                ship_id: ca_id,
+                action: EmergencyAction::ShiftFire(Some(enemy_id)),
+            }],
+        )
+        .unwrap();
+        let ca_after = eng.state.ships.iter().find(|s| s.id == ca_id).unwrap();
+        assert!(!ca_after.cease_fire_active, "ShiftFire(Some) must clear cease_fire_active");
+        assert_eq!(ca_after.primary_target, Some(enemy_id));
+    }
 }

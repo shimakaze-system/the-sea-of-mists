@@ -272,8 +272,9 @@ pub fn main_firing_group_for_pulse(
         } else if caliber_mm >= 180.0 {
             match pulse {
                 1 => Some(Some(0)),
-                3 => Some(Some(1)),
-                5 => Some(Some(0)),
+                2 => Some(Some(1)),
+                4 => Some(Some(0)),
+                5 => Some(Some(1)),
                 _ => None,
             }
         } else if pulse % 2 == 1 {
@@ -382,6 +383,22 @@ mod tests {
         assert_eq!(
             main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 1),
             Some(Some(0))
+        );
+        assert_eq!(
+            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 2),
+            Some(Some(1))
+        );
+        assert_eq!(
+            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 3),
+            None
+        );
+        assert_eq!(
+            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 4),
+            Some(Some(0))
+        );
+        assert_eq!(
+            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 5),
+            Some(Some(1))
         );
         assert_eq!(
             main_firing_group_for_pulse(127.0, SalvoMode::HalfSalvo, 3, 4),
