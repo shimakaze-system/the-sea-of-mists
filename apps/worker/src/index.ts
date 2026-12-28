@@ -14,6 +14,11 @@ export { LobbyDO, MatchmakerDO, BattleRoomDO };
 
 const app = new Hono<{ Bindings: Env }>();
 
+app.onError((err, c) => {
+  console.error(err);
+  return c.json({ error: "internal_error" }, 500);
+});
+
 app.use("/api/*", async (c, next) => {
   const allowedList = [
     c.env.ORIGIN,
@@ -39,7 +44,8 @@ app.get("/api/health", async (c) => {
   try {
     await c.env.DB.prepare("SELECT 1").first();
     dbOk = true;
-  } catch {
+  } catch (err) {
+    console.error(err);
     dbOk = false;
   }
   return c.json({
