@@ -7,6 +7,7 @@ import type {
 import type { Env } from "../env";
 import { validateFleet } from "../wasm";
 import { randomCode, randomId } from "../util";
+import { QUEUE_TIMEOUT_MS, isTicketExpired } from "../timeouts";
 
 interface QueueTicket {
   user_id: string;
@@ -18,6 +19,7 @@ interface QueueTicket {
   scenarios: string[];
   fleet: ShipBlueprintConfig[];
   enqueued_at: number;
+  expires_at: number;
 }
 
 const MATCH_TICK_MS = 2000;
@@ -46,6 +48,24 @@ export class MatchmakerDO extends DurableObject<Env> {
 
   private async tryMatch(): Promise<void> {
     const now = Date.now();
+
+    // Evict expired queue tickets first.
+    for (const [uid, ticket] of Array.from(this.queue.entries())) {
+      if (isTicketExpired(ticket.enqueued_at, now, QUEUE_TIMEOUT_MS) || now >= ticket.expires_at) {
+        this.queue.delete(uid);
+        const ws = this.sockets.get(uid);
+        if (ws) {
+          this.send(ws, { type: "timed_out", waited_ms: now - ticket.enqueued_at });
+          try {
+            ws.close(1000, "queue_timeout");
+          } catch {
+            // ignore closed socket
+          }
+          this.sockets.delete(uid);
+        }
+      }
+    }
+
     const list = Array.from(this.queue.values()).sort((a, b) => a.enqueued_at - b.enqueued_at);
     const matched = new Set<string>();
 
@@ -220,6 +240,7 @@ export class MatchmakerDO extends DurableObject<Env> {
           ? msg.scenarios
           : ["meeting"];
 
+      const now = Date.now();
       const ticket: QueueTicket = {
         user_id: user.userId,
         display_name: user.displayName,
@@ -229,7 +250,8 @@ export class MatchmakerDO extends DurableObject<Env> {
         tp_budget: msg.tp_budget,
         scenarios,
         fleet: msg.fleet,
-        enqueued_at: Date.now(),
+        enqueued_at: now,
+        expires_at: now + QUEUE_TIMEOUT_MS,
       };
       this.queue.set(user.userId, ticket);
       this.send(ws, {
@@ -237,6 +259,7 @@ export class MatchmakerDO extends DurableObject<Env> {
         mode: msg.mode,
         position: this.queue.size,
         enqueued_at: ticket.enqueued_at,
+        expires_at: ticket.expires_at,
       });
       await this.tryMatch();
     }

@@ -22,7 +22,7 @@ import type {
 import { HexCanvas } from "../canvas/HexCanvas";
 import { translateError, type TranslationDict } from "../i18n";
 import { roomWsUrl } from "../lib/api";
-import { downloadJsonFile, loadLocalBlueprints } from "../lib/storage";
+import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { WasmBattleEngine } from "../wasm/engine";
 import type { LocalPveLaunchConfig } from "./LobbyPage";
 
@@ -71,6 +71,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [roomClosedReason, setRoomClosedReason] = useState<"waiting_timeout" | "empty_timeout" | null>(null);
 
   // Online room staging state
   const [roomTitle, setRoomTitle] = useState("");
@@ -293,6 +294,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           setShipOrders({});
           setPulseNum(0);
           setPhaseKind("planning");
+        } else if (msg.type === "room_closed") {
+          setRoomClosedReason(msg.reason);
+          setDeadlineMs(null);
+          setPhaseKind("finished");
         } else if (msg.type === "match_finished") {
           setView(msg.view);
           setPhaseKind("finished");
@@ -455,15 +460,42 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     downloadJsonFile(`som_pve_replay_${Date.now()}.json`, archive);
   };
 
+  // Closed/expired room notice for online PvP
+  if (mode === "online" && roomClosedReason) {
+    return (
+      <div className="page-container">
+        <div className="card" style={{ maxWidth: 520, margin: "40px auto", textAlign: "center" }}>
+          <h2 className="card-title" style={{ marginBottom: 10 }}>{dict.roomWaitingTitle}</h2>
+          <div className="alert alert-warn" style={{ marginBottom: 14 }}>
+            {roomClosedReason === "empty_timeout"
+              ? dict.roomClosedEmptyTimeout
+              : dict.roomClosedWaitingTimeout}
+          </div>
+          <button className="btn btn-primary" onClick={onExit}>
+            {dict.returnLobbyBtn}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // Waiting staging room UI for online PvP
   if (mode === "online" && phaseKind === "waiting") {
     const me = members.find((m) => m.user_id === user?.id);
+    const waitingUrgent = deadlineMs !== null && deadlineMs - nowMs <= 30_000;
     return (
       <div className="page-container">
         {error && <div className="alert alert-error">{error}</div>}
         <div className="card" style={{ maxWidth: 680, margin: "0 auto" }}>
           <div className="card-header">
-            <h2 className="card-title">{dict.roomWaitingTitle}: {roomTitle}</h2>
+            <div className="row">
+              <h2 className="card-title">{dict.roomWaitingTitle}: {roomTitle}</h2>
+              {deadlineMs !== null && (
+                <span className={`badge mono ${waitingUrgent ? "badge-crimson" : "badge-navy"}`}>
+                  {dict.roomExpiresInLabel}: {formatCountdown(deadlineMs, nowMs)}
+                </span>
+              )}
+            </div>
             <button className="btn btn-sm" onClick={onExit}>{dict.back}</button>
           </div>
 

@@ -1,0 +1,28 @@
+export const QUEUE_TIMEOUT_MS = 180_000;
+export const WAITING_ROOM_TIMEOUT_MS = 300_000;
+export const WAITING_JOIN_MIN_REMAINING_MS = 120_000;
+export const EMPTY_WAITING_ROOM_GRACE_MS = 60_000;
+
+export function isExpired(deadlineMs: number | null | undefined, nowMs: number): boolean {
+  return typeof deadlineMs === "number" && nowMs >= deadlineMs;
+}
+
+export function isTicketExpired(
+  enqueuedAtMs: number,
+  nowMs: number,
+  timeoutMs = QUEUE_TIMEOUT_MS,
+): boolean {
+  return nowMs >= enqueuedAtMs + timeoutMs;
+}
+
+export function computeWaitingDeadlineExtension(
+  currentDeadlineMs: number | null | undefined,
+  nowMs: number,
+  minRemainingMs = WAITING_JOIN_MIN_REMAINING_MS,
+): number {
+  const minDeadline = nowMs + minRemainingMs;
+  if (typeof currentDeadlineMs !== "number" || currentDeadlineMs < minDeadline) {
+    return minDeadline;
+  }
+  return currentDeadlineMs;
+}

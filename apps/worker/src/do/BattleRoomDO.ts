@@ -15,6 +15,13 @@ import type { Env } from "../env";
 import { saveReplay } from "../storage/replayStore";
 import { calculateEloDelta, randomCode, randomId, randomSeedString, sha256Hex } from "../util";
 import { ensureWasm, validateFleet, WasmBattleEngine } from "../wasm";
+import {
+  EMPTY_WAITING_ROOM_GRACE_MS,
+  WAITING_JOIN_MIN_REMAINING_MS,
+  WAITING_ROOM_TIMEOUT_MS,
+  computeWaitingDeadlineExtension,
+  isExpired,
+} from "../timeouts";
 
 const PLANNING_TIMEOUT_MS = 90_000;
 const INTERRUPT_TIMEOUT_MS = 20_000;
@@ -49,6 +56,7 @@ interface RoomMeta {
   created_at: number;
   phase_kind: "waiting" | "planning" | "interrupt" | "finished";
   phase_deadline_ms: number | null;
+  empty_deadline_ms?: number | null;
   pending_turn_sides: [boolean, boolean];
   pending_interrupt_sides: [boolean, boolean];
   current_pulse: number;
@@ -209,6 +217,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       players_count: this.meta.members.length,
       status: this.meta.status,
       created_at: this.meta.created_at,
+      expires_at: this.meta.status === "waiting" ? this.meta.phase_deadline_ms : null,
     };
     await lobby.fetch("https://do/upsert", {
       method: "POST",
@@ -217,17 +226,46 @@ export class BattleRoomDO extends DurableObject<Env> {
     });
   }
 
+  private async expireWaitingRoom(reason: "waiting_timeout" | "empty_timeout"): Promise<void> {
+    if (!this.meta || this.meta.status !== "waiting") return;
+    this.meta.status = "finished";
+    this.meta.phase_kind = "finished";
+    this.meta.phase_deadline_ms = null;
+    this.meta.empty_deadline_ms = null;
+    this.meta.last_reason = reason;
+    this.saveMeta();
+    await this.notifyLobby();
+
+    for (const ws of this.ctx.getWebSockets()) {
+      this.sendToSocket(ws, { type: "room_closed", reason });
+      try {
+        ws.close(1000, reason);
+      } catch {
+        // socket already closed
+      }
+    }
+  }
+
   private async scheduleNextAlarm(): Promise<void> {
-    if (!this.meta || this.meta.status !== "active") {
+    if (!this.meta || this.meta.status === "finished") {
       return;
     }
     const deadlines: number[] = [];
-    if (this.meta.phase_deadline_ms) {
-      deadlines.push(this.meta.phase_deadline_ms);
-    }
-    for (const m of this.meta.members) {
-      if (m.disconnect_deadline_ms) {
-        deadlines.push(m.disconnect_deadline_ms);
+    if (this.meta.status === "waiting") {
+      if (this.meta.phase_deadline_ms) {
+        deadlines.push(this.meta.phase_deadline_ms);
+      }
+      if (this.meta.empty_deadline_ms) {
+        deadlines.push(this.meta.empty_deadline_ms);
+      }
+    } else if (this.meta.status === "active") {
+      if (this.meta.phase_deadline_ms) {
+        deadlines.push(this.meta.phase_deadline_ms);
+      }
+      for (const m of this.meta.members) {
+        if (m.disconnect_deadline_ms) {
+          deadlines.push(m.disconnect_deadline_ms);
+        }
       }
     }
     if (deadlines.length > 0) {
@@ -595,8 +633,23 @@ export class BattleRoomDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    if (!this.meta || this.meta.status !== "active") return;
+    if (!this.meta || this.meta.status === "finished") return;
     const now = Date.now();
+
+    if (this.meta.status === "waiting") {
+      if (isExpired(this.meta.empty_deadline_ms, now)) {
+        await this.expireWaitingRoom("empty_timeout");
+        return;
+      }
+      if (isExpired(this.meta.phase_deadline_ms, now)) {
+        await this.expireWaitingRoom("waiting_timeout");
+        return;
+      }
+      await this.scheduleNextAlarm();
+      return;
+    }
+
+    if (this.meta.status !== "active") return;
 
     // Check disconnect forfeits first.
     for (const m of this.meta.members) {
@@ -686,6 +739,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         }
       }
 
+      const now = Date.now();
       this.meta = {
         room_id: body.room_id,
         title: (body.title ?? "Sea of Mists Room").slice(0, 40),
@@ -699,9 +753,10 @@ export class BattleRoomDO extends DurableObject<Env> {
         status: "waiting",
         seed: randomSeedString(),
         match_id: null,
-        created_at: Date.now(),
+        created_at: now,
         phase_kind: "waiting",
-        phase_deadline_ms: null,
+        phase_deadline_ms: now + WAITING_ROOM_TIMEOUT_MS,
+        empty_deadline_ms: now + EMPTY_WAITING_ROOM_GRACE_MS,
         pending_turn_sides: [false, false],
         pending_interrupt_sides: [false, false],
         current_pulse: 0,
@@ -712,6 +767,9 @@ export class BattleRoomDO extends DurableObject<Env> {
       };
       this.saveMeta();
       await this.startMatchIfReady();
+      if (this.meta.status === "waiting") {
+        await this.scheduleNextAlarm();
+      }
       await this.notifyLobby();
       return Response.json({
         ok: true,
@@ -732,6 +790,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         invite_code: this.meta.invite_code,
         status: this.meta.status,
         players_count: this.meta.members.length,
+        expires_at: this.meta.status === "waiting" ? this.meta.phase_deadline_ms : null,
       });
     }
 
@@ -739,6 +798,15 @@ export class BattleRoomDO extends DurableObject<Env> {
       if (!this.meta) {
         return new Response("Room not found", { status: 404 });
       }
+      const now = Date.now();
+      if (this.meta.status === "waiting" && isExpired(this.meta.phase_deadline_ms, now)) {
+        await this.expireWaitingRoom("waiting_timeout");
+        return new Response("Room expired", { status: 410 });
+      }
+      if (this.meta.status === "finished" && !this.engine) {
+        return new Response("Room expired", { status: 410 });
+      }
+
       const userId = request.headers.get("X-User-Id") ?? "";
       const displayName = decodeURIComponent(request.headers.get("X-User-Name") ?? "Commander");
       const isGuest = request.headers.get("X-User-Guest") === "1";
@@ -750,6 +818,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       }
 
       let member = this.meta.members.find((m) => m.user_id === userId);
+      let secondPlayerJoined = false;
       if (!member && this.meta.status === "waiting" && this.meta.members.length < 2) {
         if (this.meta.is_ranked && isGuest) {
           return new Response("Passkey required for ranked room", { status: 403 });
@@ -774,6 +843,7 @@ export class BattleRoomDO extends DurableObject<Env> {
           disconnect_deadline_ms: null,
         };
         this.meta.members.push(member);
+        secondPlayerJoined = this.meta.members.length === 2;
       }
 
       if (member) {
@@ -781,7 +851,19 @@ export class BattleRoomDO extends DurableObject<Env> {
         member.disconnect_deadline_ms = null;
       }
 
+      if (this.meta.status === "waiting") {
+        this.meta.empty_deadline_ms = null;
+        if (secondPlayerJoined) {
+          this.meta.phase_deadline_ms = computeWaitingDeadlineExtension(
+            this.meta.phase_deadline_ms,
+            now,
+            WAITING_JOIN_MIN_REMAINING_MS,
+          );
+        }
+      }
+
       this.saveMeta();
+      await this.scheduleNextAlarm();
       await this.notifyLobby();
 
       const pair = new WebSocketPair();
@@ -928,12 +1010,18 @@ export class BattleRoomDO extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     if (!this.meta) return;
+    const remainingSockets = this.ctx.getWebSockets().filter((s) => s !== ws);
+    if (this.meta.status === "waiting" && remainingSockets.length === 0) {
+      this.meta.empty_deadline_ms = Date.now() + EMPTY_WAITING_ROOM_GRACE_MS;
+      this.saveMeta();
+      await this.scheduleNextAlarm();
+      return;
+    }
     const att = ws.deserializeAttachment() as { userId?: string } | null;
     if (!att?.userId) return;
     const member = this.meta.members.find((m) => m.user_id === att.userId);
     if (member && this.meta.status === "active") {
-      const stillConnected = this.ctx.getWebSockets().some((s) => {
-        if (s === ws) return false;
+      const stillConnected = remainingSockets.some((s) => {
         const a = s.deserializeAttachment() as { userId?: string } | null;
         return a?.userId === att.userId;
       });

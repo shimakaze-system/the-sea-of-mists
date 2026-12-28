@@ -2,8 +2,10 @@ import React, { useEffect, useState } from "react";
 import type { CatalogData, UserProfile } from "@som/protocol";
 import { AccountModal } from "./components/AccountModal";
 import { HeaderBar, type RouteView } from "./components/HeaderBar";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { detectLang, DICTS, persistLang, type LangCode } from "./i18n";
 import { api } from "./lib/api";
+import { startVersionWatcher } from "./lib/versionCheck";
 import { BattlePage } from "./pages/BattlePage";
 import { DockyardPage } from "./pages/DockyardPage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
@@ -38,6 +40,8 @@ export const App: React.FC = () => {
   const [bootError, setBootError] = useState<string | null>(null);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [showAccount, setShowAccount] = useState(false);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   const [path, setPath] = useState(() => window.location.pathname);
   const [localCfg, setLocalCfg] = useState<LocalPveLaunchConfig | null>(null);
@@ -47,6 +51,14 @@ export const App: React.FC = () => {
     const onPop = () => setPath(window.location.pathname);
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (!import.meta.env.PROD) return;
+    return startVersionWatcher(__APP_VERSION__, (nextVersion) => {
+      setUpdateVersion(nextVersion);
+      setUpdateDismissed(false);
+    });
   }, []);
 
   useEffect(() => {
@@ -106,6 +118,16 @@ export const App: React.FC = () => {
         user={user}
         onOpenAccount={() => setShowAccount(true)}
       />
+
+      {updateVersion && !updateDismissed && (
+        <UpdateBanner
+          dict={dict}
+          newVersion={updateVersion}
+          inBattle={parsed.view === "battle"}
+          onRefresh={() => window.location.reload()}
+          onDismiss={() => setUpdateDismissed(true)}
+        />
+      )}
 
       {parsed.view === "lobby" && (
         <LobbyPage

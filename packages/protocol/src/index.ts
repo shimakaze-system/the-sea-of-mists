@@ -487,6 +487,7 @@ export interface RoomSummary {
   players_count: number;
   status: "waiting" | "active" | "finished";
   created_at: number;
+  expires_at?: number | null;
 }
 
 export interface MatchSummary {
@@ -602,6 +603,7 @@ export type RoomToClientMsg =
       elo_delta: number;
       view: PlayerView;
     }
+  | { type: "room_closed"; reason: "waiting_timeout" | "empty_timeout" }
   | { type: "error"; message: string }
   | { type: "pong" };
 
@@ -621,7 +623,14 @@ export type MatchmakerClientMsg =
   | { type: "ping" };
 
 export type MatchmakerServerMsg =
-  | { type: "queued"; mode: "casual" | "ranked"; position: number; enqueued_at: number }
+  | {
+      type: "queued";
+      mode: "casual" | "ranked";
+      position: number;
+      enqueued_at: number;
+      expires_at: number;
+    }
+  | { type: "timed_out"; waited_ms: number }
   | { type: "cancelled" }
   | { type: "match_found"; room_id: string; scenario_id: string; tp_budget: number; is_ranked: boolean }
   | { type: "error"; message: string }
