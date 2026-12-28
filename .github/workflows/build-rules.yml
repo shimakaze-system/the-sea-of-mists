@@ -1,0 +1,40 @@
+name: Build Rulebook PDF
+
+on:
+  push:
+    paths:
+      - "docs/rules/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/build-rules.yml"
+  pull_request:
+    paths:
+      - "docs/rules/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/build-rules.yml"
+  workflow_dispatch:
+
+jobs:
+  build-rules:
+    name: Build Rulebook via Nix Flake
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Enable Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@main
+
+      - name: Build rulebook PDF
+        run: nix build .#rules --out-link result-rules
+
+      - name: Upload rulebook PDF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: the-sea-of-mists-rules-pdf
+          path: result-rules/the-sea-of-mists-rules.pdf
+          if-no-files-found: error

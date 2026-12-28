@@ -1,0 +1,7 @@
+# Nix build outputs
+result
+result-*
+.direnv/
+
+# Compiled rulebook PDFs
+docs/rules/*.pdf
