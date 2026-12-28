@@ -249,7 +249,8 @@ export const en: TranslationDict = {
   secondaryInRangeTag: "In Sec. Range",
   turretTraversingTag: "Traversing",
   hullPreviewTitle: "Hull Equipment Status",
-  hullPreviewIdleHint: "Hover module · Click torpedo/secondary for quick toggle",
+  hullPreviewIdleHint: "Hover part · Click torp/sec to toggle",
+  flightDeckDamagedLabel: "Flight Deck Damaged",
   armorZoneLabels: {
     belt: "Belt Pen",
     deck: "Deck Pen",

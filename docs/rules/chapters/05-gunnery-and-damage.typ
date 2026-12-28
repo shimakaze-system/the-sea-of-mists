@@ -28,7 +28,7 @@
   columns: (28%, 24%, 48%),
   table.header([主炮口径], [换舷回转延迟\ (`Port ↔ Starboard`)], [齐射节奏与半齐射校射（`FullSalvo` / `HalfSalvo`）]),
   [`≥ 283 mm`（主力舰炮）], [`2` 个子脉冲], [`FullSalvo`：`P3`；`HalfSalvo`：按奇偶炮塔分组于 `P2 / P5` 轮射。],
-  [`140–203 mm`（巡洋舰炮）], [`1` 个子脉冲], [`203 mm`：`FullSalvo` `P2, P5`；`HalfSalvo` `P1, P3, P5`。\ `≤ 152 mm`：`FullSalvo` `P2, P4, P6`；`HalfSalvo` `P1..P6`。],
+  [`140–203 mm`（巡洋舰炮）], [`1` 个子脉冲], [`203 mm`：`FullSalvo` `P2, P5`；`HalfSalvo` `P1, P2, P4, P5`。\ `≤ 152 mm`：`FullSalvo` `P2, P4, P6`；`HalfSalvo` `P1..P6`。],
   [`≤ 127 mm`（驱逐舰炮）], [`0` 个子脉冲（瞬时换舷）], [`FullSalvo`：`P2, P4, P6`；`HalfSalvo`：`P1..P6` 轮射。],
 )
 

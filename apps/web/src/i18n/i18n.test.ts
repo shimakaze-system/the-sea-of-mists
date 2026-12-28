@@ -124,6 +124,7 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
         expect(dict.turretMounts[tm], `${lang}.turretMounts.${tm}`).toBeTruthy();
       for (const az of ["belt", "deck", "immune", "overpen", "he"])
         expect(dict.armorZoneLabels[az], `${lang}.armorZoneLabels.${az}`).toBeTruthy();
+      expect(dict.flightDeckDamagedLabel, `${lang}.flightDeckDamagedLabel`).toBeTruthy();
     }
   });
 });
