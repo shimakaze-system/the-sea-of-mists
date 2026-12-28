@@ -151,7 +151,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
       active = false;
       ws?.close();
     };
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     return () => {
@@ -247,6 +247,21 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
       onEnterRoom(res.room_id, roomPassword || undefined);
     } catch (err) {
       setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+    }
+  };
+
+  const [disbandingId, setDisbandingId] = useState<string | null>(null);
+
+  const handleDisbandRoom = async (targetRoomId: string) => {
+    setError(null);
+    setDisbandingId(targetRoomId);
+    try {
+      await api.disbandRoom(targetRoomId);
+      setRooms((prev) => prev.filter((x) => x.room_id !== targetRoomId));
+    } catch (err) {
+      setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+    } finally {
+      setDisbandingId(null);
     }
   };
 
@@ -507,26 +522,38 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                       <span className={`badge ${r.is_ranked ? "badge-crimson" : "badge-fog"}`}>
                         {r.is_ranked ? dict.rankedBadge : dict.casualBadge}
                       </span>{" "}
-                      {r.has_password && <span className="badge badge-navy">{dict.lockedBadge}</span>}
+                      {r.has_password && <span className="badge badge-navy">{dict.lockedBadge}</span>}{" "}
+                      {r.is_public === false && <span className="badge badge-fog">{dict.privateBadge}</span>}
                     </td>
                     <td>
-                      <button
-                        className="btn btn-sm btn-navy"
-                        onClick={() => {
-                          if (!user) {
-                            onOpenAccount();
-                            return;
-                          }
-                          if (r.has_password) {
-                            const pwd = window.prompt(dict.roomPasswordLabel) ?? "";
-                            onEnterRoom(r.room_id, pwd);
-                          } else {
-                            onEnterRoom(r.room_id);
-                          }
-                        }}
-                      >
-                        {dict.joinBtn} ({r.players_count}/2)
-                      </button>
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          className="btn btn-sm btn-navy"
+                          onClick={() => {
+                            if (!user) {
+                              onOpenAccount();
+                              return;
+                            }
+                            if (r.has_password) {
+                              const pwd = window.prompt(dict.roomPasswordLabel) ?? "";
+                              onEnterRoom(r.room_id, pwd);
+                            } else {
+                              onEnterRoom(r.room_id);
+                            }
+                          }}
+                        >
+                          {dict.joinBtn} ({r.players_count}/2)
+                        </button>
+                        {user && r.host_user_id === user.id && r.status === "waiting" && (
+                          <button
+                            className="btn btn-sm btn-danger"
+                            disabled={disbandingId === r.room_id}
+                            onClick={() => void handleDisbandRoom(r.room_id)}
+                          >
+                            {dict.disbandRoomBtn}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -567,6 +594,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 {dict.close}
               </button>
             </div>
+            {error && (
+              <div className="alert alert-error" style={{ marginBottom: 10 }}>
+                {dict.errorPrefix}{error}
+              </div>
+            )}
             <div className="field">
               <label className="label">{dict.roomTitleLabel}</label>
               <input

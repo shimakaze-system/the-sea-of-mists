@@ -60,6 +60,14 @@ const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "fighter_drove_off_flight", fighter_id: 30, target_flight_id: 21 },
   { type: "magazine_detonation", ship_id: 12, ship_name: "IJN Sendai", attacker_id: 1, from_fire: false },
   { type: "magazine_detonation", ship_id: 1, ship_name: "HMS Warspite", attacker_id: null, from_fire: true },
+  { type: "ship_sunk", ship_id: 1, ship_class: "BB", cause: "gunfire" },
+  { type: "ship_sunk", ship_id: 12, ship_class: "CL", cause: "torpedo" },
+  { type: "ship_sunk", ship_id: 99, ship_class: null, cause: "torpedo" },
+  { type: "ship_sunk", ship_id: 99, ship_class: "DD", cause: "collision" },
+  { type: "ship_sunk", ship_id: 1, ship_class: "BB", cause: "flooding" },
+  { type: "ship_sunk", ship_id: 1, ship_class: "BB", cause: "fire" },
+  { type: "ship_sunk", ship_id: 12, ship_class: "CL", cause: "shockwave" },
+  { type: "ship_sunk", ship_id: 99, ship_class: null, cause: "" },
 ];
 
 function wrap(payload: LogEventPayload): PulseEvent {
@@ -148,6 +156,21 @@ describe("formatPulseEvent structured combat logs", () => {
       ENEMIES,
     );
     expect(emerg).toBe("藍方執行緊急指令：HMS Warspite 緊急左舵（消耗 1 CP）");
+    const sunkSpotted = formatPulseEvent(
+      zh,
+      wrap({ type: "ship_sunk", ship_id: 99, ship_class: "DD", cause: "torpedo" }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(sunkSpotted).toBe("驅逐艦 #99 遭魚雷擊沉！");
+
+    const sunkMasked = formatPulseEvent(
+      zh,
+      wrap({ type: "ship_sunk", ship_id: 99, ship_class: null, cause: "torpedo" }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(sunkMasked).toBe("艦艇 #99 遭魚雷擊沉！");
   });
 
   it("falls back to ev.message for legacy events without payload", () => {
@@ -168,6 +191,7 @@ describe("formatPulseEvent structured combat logs", () => {
     expect(getPulseEventTone(wrap({ type: "collision", ship_a_id: 1, ship_b_id: 2 }))).toBe("danger");
     expect(getPulseEventTone(wrap({ type: "turret_damaged", ship_id: 1, turret_label: "A", destroyed: false }))).toBe("danger");
     expect(getPulseEventTone(wrap({ type: "secondary_damaged", ship_id: 1, side: "Port", destroyed: true }))).toBe("danger");
+    expect(getPulseEventTone(wrap({ type: "ship_sunk", ship_id: 1, ship_class: "DD", cause: "gunfire" }))).toBe("danger");
     expect(getPulseEventTone(wrap({ type: "torpedo_launch", ship_id: 1, spread_id: 5, count: 3 }))).toBe("torpedo");
     expect(getPulseEventTone(wrap({ type: "torpedo_dud", spread_id: 5, target_ship_id: 2, friendly_fire: false }))).toBe("torpedo");
     expect(

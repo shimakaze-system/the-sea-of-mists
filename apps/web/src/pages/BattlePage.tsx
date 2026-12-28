@@ -63,7 +63,7 @@ import {
 import { ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
-import { roomWsUrl } from "../lib/api";
+import { api, roomWsUrl } from "../lib/api";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { useDraggable } from "../lib/useDraggable";
 import { WasmBattleEngine } from "../wasm/engine";
@@ -117,7 +117,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [roomClosedReason, setRoomClosedReason] = useState<"waiting_timeout" | "empty_timeout" | null>(null);
+  const [roomClosedReason, setRoomClosedReason] = useState<
+    "waiting_timeout" | "empty_timeout" | "disbanded" | null
+  >(null);
+  const [roomHostId, setRoomHostId] = useState("");
 
   // Interactive map planning state
   const [planningAimMode, setPlanningAimMode] = useState<"move" | "torpedo" | "secondary_target">("move");
@@ -498,6 +501,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             return `preset:${pick.id}`;
           });
           setInviteCode(msg.invite_code);
+          setRoomHostId(msg.host_user_id ?? "");
           setMembers(msg.members);
           setOppConnected(msg.opponent_connected);
           setDeadlineMs(msg.deadline_ms);
@@ -1316,9 +1320,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         <div className="card" style={{ maxWidth: 520, margin: "40px auto", textAlign: "center" }}>
           <h2 className="card-title" style={{ marginBottom: 10 }}>{dict.roomWaitingTitle}</h2>
           <div className="alert alert-warn" style={{ marginBottom: 14 }}>
-            {roomClosedReason === "empty_timeout"
-              ? dict.roomClosedEmptyTimeout
-              : dict.roomClosedWaitingTimeout}
+            {roomClosedReason === "disbanded"
+              ? dict.roomClosedDisbanded
+              : roomClosedReason === "empty_timeout"
+                ? dict.roomClosedEmptyTimeout
+                : dict.roomClosedWaitingTimeout}
           </div>
           <button className="btn btn-primary" onClick={onExit}>
             {dict.returnLobbyBtn}
@@ -1331,6 +1337,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   // Waiting staging room UI for online PvP
   if (mode === "online" && phaseKind === "waiting") {
     const me = members.find((m) => m.user_id === user?.id);
+    const isHost = Boolean(
+      user && (roomHostId ? roomHostId === user.id : members[0]?.user_id === user.id),
+    );
     const waitingUrgent = deadlineMs !== null && deadlineMs - nowMs <= 30_000;
     return (
       <div className="page-container">
@@ -1345,7 +1354,24 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </span>
               )}
             </div>
-            <button className="btn btn-sm" onClick={onExit}>{dict.back}</button>
+            <div className="row" style={{ gap: 6 }}>
+              {isHost && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={async () => {
+                    try {
+                      if (roomId) await api.disbandRoom(roomId);
+                    } catch {
+                      sendRoom({ type: "disband_room" });
+                    }
+                    onExit();
+                  }}
+                >
+                  {dict.disbandRoomBtn}
+                </button>
+              )}
+              <button className="btn btn-sm" onClick={onExit}>{dict.back}</button>
+            </div>
           </div>
 
           <div className="between" style={{ marginBottom: 12 }}>

@@ -99,6 +99,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  disbandRoom: (roomId: string) =>
+    req<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}`, {
+      method: "DELETE",
+    }),
 
   // Blueprints
   listBlueprints: (scope: "public" | "mine" = "public") =>

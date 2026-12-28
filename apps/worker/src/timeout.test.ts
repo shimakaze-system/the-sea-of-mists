@@ -34,7 +34,7 @@ describe("queue and waiting room timeouts", () => {
     expect(computeWaitingDeadlineExtension(now + 240_000, now)).toBe(now + 240_000);
     // Null deadline falls back to min remaining window
     expect(computeWaitingDeadlineExtension(null, now)).toBe(now + WAITING_JOIN_MIN_REMAINING_MS);
-    expect(WAITING_ROOM_TIMEOUT_MS).toBeGreaterThan(WAITING_JOIN_MIN_REMAINING_MS);
-    expect(EMPTY_WAITING_ROOM_GRACE_MS).toBe(60_000);
+    expect(WAITING_ROOM_TIMEOUT_MS).toBe(900_000);
+    expect(EMPTY_WAITING_ROOM_GRACE_MS).toBe(900_000);
   });
 });

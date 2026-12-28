@@ -599,6 +599,40 @@ impl BattleEngine {
                         return sanitized;
                     }
                 }
+                if let Some(LogEventPayload::ShipSunk {
+                    ship_id,
+                    ship_class,
+                    cause,
+                }) = &e.payload
+                {
+                    let is_enemy = self
+                        .state
+                        .ships
+                        .iter()
+                        .find(|s| s.id == *ship_id)
+                        .map(|s| s.side == enemy_side)
+                        .unwrap_or(false);
+                    let ever_spotted = !is_enemy
+                        || self.state.intel[side]
+                            .get(ship_id)
+                            .copied()
+                            .unwrap_or(DetectionTier::Undetected)
+                            == DetectionTier::Tier2Spotted
+                        || self.state.sides[side]
+                            .spotted_ships_ever
+                            .get(ship_id)
+                            .copied()
+                            .unwrap_or(false);
+                    if !ever_spotted && ship_class.is_some() {
+                        let mut sanitized = e.clone();
+                        sanitized.payload = Some(LogEventPayload::ShipSunk {
+                            ship_id: *ship_id,
+                            ship_class: None,
+                            cause: cause.clone(),
+                        });
+                        return sanitized;
+                    }
+                }
                 e.clone()
             })
             .collect();
@@ -1722,6 +1756,7 @@ impl BattleEngine {
         let min_t = ton_a.min(ton_b);
         let base_dmg = (min_t * rel_speed / 1000.0) * 18.0;
 
+        let mut sunk_ships: Vec<(u32, usize, ShipClass, String)> = Vec::new();
         for (sid, own_t, other_t) in [(id_a, ton_a, ton_b), (id_b, ton_b, ton_a)] {
             let ratio_mult = (other_t / own_t).powf(0.65).clamp(0.4, 4.0);
             let dmg = base_dmg * ratio_mult;
@@ -1742,6 +1777,12 @@ impl BattleEngine {
                     s.alive = false;
                     self.state.stats.ships_sunk[s.side] += 1;
                     sunk_merchant = s.is_merchant;
+                    sunk_ships.push((
+                        s.id,
+                        s.side,
+                        s.design.hull.ship_class,
+                        s.design.name.clone(),
+                    ));
                 }
             }
             if sunk_merchant {
@@ -1770,6 +1811,9 @@ impl BattleEngine {
                 ship_b_id: id_b,
             }),
         );
+        for (sid, s_side, s_cls, s_name) in sunk_ships {
+            self.emit_ship_sunk(pulse, sid, s_side, s_cls, &s_name, "collision");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2135,6 +2179,7 @@ impl BattleEngine {
                     self.state.stats.torpedo_hits += 1;
                     let mut sunk_side: Option<usize> = None;
                     let mut sunk_merchant = false;
+                    let mut sunk_ship: Option<(u32, usize, ShipClass, String)> = None;
                     if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == target_id && s.alive) {
                         let mit = 1.0 - s.design.torpedo_defense;
                         s.structure = (s.structure - sdmg * mit).max(0.0);
@@ -2187,6 +2232,12 @@ impl BattleEngine {
                             s.alive = false;
                             sunk_side = Some(s.side);
                             sunk_merchant = s.is_merchant;
+                            sunk_ship = Some((
+                                s.id,
+                                s.side,
+                                s.design.hull.ship_class,
+                                s.design.name.clone(),
+                            ));
                         }
                     }
                     if let Some(side) = sunk_side {
@@ -2215,6 +2266,9 @@ impl BattleEngine {
                             friendly_fire,
                         }),
                     );
+                    if let Some((tid, s_side, s_cls, s_name)) = sunk_ship {
+                        self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, "torpedo");
+                    }
                 }
             }
         }
@@ -3311,6 +3365,7 @@ impl BattleEngine {
         let mut boiler_smoke_hexes: Vec<Hex> = Vec::new();
         let mut turret_dmg_events: Vec<(usize, u32, String, bool)> = Vec::new();
         let mut secondary_dmg_events: Vec<(usize, u32, TorpedoSide, bool)> = Vec::new();
+        let mut gun_sunk_events: Vec<(u32, usize, ShipClass, String)> = Vec::new();
         for (att_id, tid, _att_side, att_pos, res) in damage_queue {
             self.state.stats.hits += 1;
             let mut sunk_side: Option<usize> = None;
@@ -3542,6 +3597,12 @@ impl BattleEngine {
                     tgt.alive = false;
                     sunk_side = Some(tgt.side);
                     sunk_merchant = tgt.is_merchant;
+                    gun_sunk_events.push((
+                        tid,
+                        tgt.side,
+                        tgt.design.hull.ship_class,
+                        tgt.design.name.clone(),
+                    ));
                 }
             }
             if let Some(side) = sunk_side {
@@ -3615,12 +3676,15 @@ impl BattleEngine {
                 }),
             );
         }
+        for (tid, s_side, s_cls, s_name) in gun_sunk_events {
+            self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, "gunfire");
+        }
     }
 
     /// Ch. 05 L74: Magazine detonation projects a 1-hex shockwave damaging adjacent vessels.
     fn apply_magazine_shockwave(&mut self, pulse: u8, source_id: u32, center: Hex, source_max_struct: f64) {
         let wave_dmg = (source_max_struct * 0.08).clamp(25.0, 95.0);
-        let mut sunk_sides: Vec<(usize, bool)> = Vec::new();
+        let mut sunk_ships: Vec<(u32, usize, bool, ShipClass, String)> = Vec::new();
         for s in &mut self.state.ships {
             if !s.alive || s.disengaged || s.id == source_id {
                 continue;
@@ -3633,18 +3697,24 @@ impl BattleEngine {
                 s.sync_speed();
                 if s.structure <= 0.0 {
                     s.alive = false;
-                    sunk_sides.push((s.side, s.is_merchant));
+                    sunk_ships.push((
+                        s.id,
+                        s.side,
+                        s.is_merchant,
+                        s.design.hull.ship_class,
+                        s.design.name.clone(),
+                    ));
                 }
             }
         }
-        for (side, is_m) in sunk_sides {
+        for (sid, side, is_m, cls, name) in sunk_ships {
             self.state.stats.ships_sunk[side] += 1;
             if is_m {
                 self.state.convoy_sunk_count += 1;
                 self.state.sides[1].vp += 150;
             }
+            self.emit_ship_sunk(pulse, sid, side, cls, &name, "shockwave");
         }
-        let _ = pulse;
     }
 
     fn halve_attackers_straddle(&mut self, turned_target_id: u32) {
@@ -3674,6 +3744,7 @@ impl BattleEngine {
 
         // 1. Automatic Damage Control, Fire/Flooding ticks, Flank overheat, 4-stack shutdown & deck torpedo reload
         let mut sunk_events: Vec<(usize, bool)> = Vec::new();
+        let mut eot_sunk_logs: Vec<(u32, usize, ShipClass, String, &'static str)> = Vec::new();
         let mut eot_detonations: Vec<(u32, Hex, f64, String)> = Vec::new();
         for s in &mut self.state.ships {
             if !s.alive || s.disengaged {
@@ -3716,7 +3787,21 @@ impl BattleEngine {
             // Check fire/flooding death immediately before detonation/DC/reload
             if s.structure <= 0.0 || s.buoyancy <= 0.0 {
                 s.alive = false;
+                let cause = if s.buoyancy <= 0.0
+                    && (s.structure > 0.0 || s.flooding_severity >= s.fire_stacks)
+                {
+                    "flooding"
+                } else {
+                    "fire"
+                };
                 sunk_events.push((s.side, s.is_merchant));
+                eot_sunk_logs.push((
+                    s.id,
+                    s.side,
+                    s.design.hull.ship_class,
+                    s.design.name.clone(),
+                    cause,
+                ));
                 continue;
             }
 
@@ -3917,6 +4002,9 @@ impl BattleEngine {
                 self.state.sides[1].vp += 150;
             }
         }
+        for (sid, side, cls, name, cause) in eot_sunk_logs {
+            self.emit_ship_sunk(6, sid, side, cls, &name, cause);
+        }
         for (sid, pos, max_struct, name) in eot_detonations {
             self.state.stats.magazine_detonations += 1;
             self.apply_magazine_shockwave(6, sid, pos, max_struct);
@@ -4108,6 +4196,43 @@ impl BattleEngine {
             visible_to_side,
             payload,
         });
+    }
+
+    fn emit_ship_sunk(
+        &mut self,
+        pulse: u8,
+        ship_id: u32,
+        ship_side: usize,
+        ship_class: ShipClass,
+        ship_name: &str,
+        cause: &str,
+    ) {
+        let opp = 1 - ship_side;
+        let spotted_by_opp = self.state.intel[opp]
+            .get(&ship_id)
+            .copied()
+            .unwrap_or(DetectionTier::Undetected)
+            == DetectionTier::Tier2Spotted;
+        let visible_to_side =
+            if matches!(cause, "gunfire" | "torpedo" | "shockwave") || spotted_by_opp {
+                None
+            } else {
+                Some(ship_side)
+            };
+        self.log_event(
+            pulse,
+            "ship_sunk",
+            format!("{ship_name} (#{ship_id}) sunk ({cause})!"),
+            Some(ship_id),
+            Some(ship_id),
+            cause,
+            visible_to_side,
+            Some(LogEventPayload::ShipSunk {
+                ship_id,
+                ship_class: Some(ship_class),
+                cause: cause.to_string(),
+            }),
+        );
     }
 }
 

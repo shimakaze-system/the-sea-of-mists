@@ -50,6 +50,7 @@ interface RoomMeta {
   invite_code: string;
   password_hash: string | null;
   host_name: string;
+  host_user_id?: string;
   status: "waiting" | "active" | "finished";
   seed: string;
   match_id: string | null;
@@ -195,7 +196,7 @@ export class BattleRoomDO extends DurableObject<Env> {
   }
 
   private async notifyLobby(): Promise<void> {
-    if (!this.meta || !this.meta.is_public) return;
+    if (!this.meta || (!this.meta.is_public && !this.meta.host_user_id)) return;
     const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName("global"));
     if (this.meta.status === "finished") {
       await lobby.fetch("https://do/remove", {
@@ -214,6 +215,8 @@ export class BattleRoomDO extends DurableObject<Env> {
       has_password: Boolean(this.meta.password_hash),
       invite_code: this.meta.invite_code,
       host_name: this.meta.host_name,
+      host_user_id: this.meta.host_user_id ?? "",
+      is_public: this.meta.is_public,
       players_count: this.meta.members.length,
       status: this.meta.status,
       created_at: this.meta.created_at,
@@ -226,7 +229,9 @@ export class BattleRoomDO extends DurableObject<Env> {
     });
   }
 
-  private async expireWaitingRoom(reason: "waiting_timeout" | "empty_timeout"): Promise<void> {
+  private async expireWaitingRoom(
+    reason: "waiting_timeout" | "empty_timeout" | "disbanded",
+  ): Promise<void> {
     if (!this.meta || this.meta.status !== "waiting") return;
     this.meta.status = "finished";
     this.meta.phase_kind = "finished";
@@ -234,6 +239,7 @@ export class BattleRoomDO extends DurableObject<Env> {
     this.meta.empty_deadline_ms = null;
     this.meta.last_reason = reason;
     this.saveMeta();
+    await this.ctx.storage.deleteAlarm().catch(() => {});
     await this.notifyLobby();
 
     for (const ws of this.ctx.getWebSockets()) {
@@ -318,6 +324,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       tp_budget: meta.tp_budget,
       is_ranked: meta.is_ranked,
       invite_code: meta.invite_code,
+      host_user_id: meta.host_user_id ?? "",
       status: meta.status,
       my_side: mySide,
       members,
@@ -710,6 +717,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         invite_code?: string;
         password?: string;
         host_name?: string;
+        host_user_id?: string;
         is_public?: boolean;
         preassigned?: Array<{
           user_id: string;
@@ -752,6 +760,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         invite_code: (body.invite_code ?? randomCode(6)).toUpperCase(),
         password_hash: passwordHash,
         host_name: body.host_name ?? "Admiral",
+        host_user_id: body.host_user_id ?? "",
         status: "waiting",
         seed: randomSeedString(),
         match_id: null,
@@ -782,6 +791,9 @@ export class BattleRoomDO extends DurableObject<Env> {
 
     if (url.pathname === "/info" && request.method === "GET") {
       if (!this.meta) return Response.json({ error: "room_not_found" }, { status: 404 });
+      if (this.meta.status === "waiting" && isExpired(this.meta.phase_deadline_ms, Date.now())) {
+        await this.expireWaitingRoom("waiting_timeout");
+      }
       return Response.json({
         room_id: this.meta.room_id,
         title: this.meta.title,
@@ -790,10 +802,29 @@ export class BattleRoomDO extends DurableObject<Env> {
         is_ranked: this.meta.is_ranked,
         has_password: Boolean(this.meta.password_hash),
         invite_code: this.meta.invite_code,
+        host_user_id: this.meta.host_user_id ?? "",
         status: this.meta.status,
         players_count: this.meta.members.length,
         expires_at: this.meta.status === "waiting" ? this.meta.phase_deadline_ms : null,
       });
+    }
+
+    if (url.pathname === "/disband" && request.method === "POST") {
+      if (!this.meta) return Response.json({ error: "room_not_found" }, { status: 404 });
+      const { user_id } = (await request.json().catch(() => ({}))) as { user_id?: string };
+      const hostId = this.meta.host_user_id || this.meta.members[0]?.user_id || "";
+      if (!user_id || !hostId || user_id !== hostId) {
+        return Response.json({ error: "forbidden" }, { status: 403 });
+      }
+      if (this.meta.status === "finished") {
+        await this.notifyLobby();
+        return Response.json({ ok: true });
+      }
+      if (this.meta.status !== "waiting") {
+        return Response.json({ error: "match_already_started" }, { status: 409 });
+      }
+      await this.expireWaitingRoom("disbanded");
+      return Response.json({ ok: true });
     }
 
     if (request.headers.get("Upgrade") === "websocket") {
@@ -894,6 +925,20 @@ export class BattleRoomDO extends DurableObject<Env> {
 
     if (msg.type === "ping") {
       this.sendToSocket(ws, { type: "pong" });
+      return;
+    }
+
+    if (msg.type === "disband_room") {
+      const hostId = this.meta.host_user_id || this.meta.members[0]?.user_id || "";
+      if (!hostId || att.userId !== hostId) {
+        this.sendToSocket(ws, { type: "error", message: "forbidden" });
+        return;
+      }
+      if (this.meta.status !== "waiting") {
+        this.sendToSocket(ws, { type: "error", message: "match_already_started" });
+        return;
+      }
+      await this.expireWaitingRoom("disbanded");
       return;
     }
 
