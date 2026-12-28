@@ -177,6 +177,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
           hits: p.hits,
           isSecondary: Boolean(p.is_secondary),
           caliberMm: p.caliber_mm ?? 203,
+          shellType: p.shell_type ?? null,
+          citadels: p.citadels ?? 0,
+          bounces: p.bounces ?? 0,
+          overpens: p.overpens ?? 0,
           attackerIsMine: perspective !== "red",
           spawnTimeMs: now,
         });

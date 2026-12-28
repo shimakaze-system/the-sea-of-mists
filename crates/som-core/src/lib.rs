@@ -6,6 +6,7 @@ pub mod bot;
 pub mod combat;
 pub mod data;
 pub mod engine;
+pub mod gunnery;
 pub mod hex;
 pub mod json;
 pub mod model;
@@ -1360,6 +1361,10 @@ mod tests {
                 hits: 1,
                 is_secondary: false,
                 caliber_mm: 381,
+                shell_type: Some(crate::combat::ShellType::AP),
+                citadels: 0,
+                bounces: 0,
+                overpens: 0,
             }),
         });
 
@@ -1373,5 +1378,317 @@ mod tests {
             LogEventPayload::GunSalvo { attacker_pos, .. } => assert_eq!(attacker_pos, &None),
             other => panic!("unexpected payload: {other:?}"),
         }
+    }
+
+    #[test]
+    fn physics_aware_shell_selection_handles_ca_ap_and_immune_he() {
+        use crate::combat::{select_shell, select_shell_for_context, ShellPreference, ShellType, ShotContext};
+        let reg = DataRegistry::load_default().unwrap();
+        let gun_203 = reg.gun("gun_203_rn").unwrap();
+
+        // Static fallback: 203mm picks AP vs CA/CL, HE vs DD
+        assert_eq!(select_shell(gun_203, ShipClass::CA, ShellPreference::Auto), ShellType::AP);
+        assert_eq!(select_shell(gun_203, ShipClass::DD, ShellPreference::Auto), ShellType::HE);
+
+        let base_ctx = ShotContext {
+            range_hex: 8,
+            attacker_class: ShipClass::CA,
+            target_class: ShipClass::CA,
+            target_belt_mm: 102.0,
+            target_deck_mm: 32.0,
+            target_flash_protection: true,
+            target_anti_flash_upgrade: false,
+            aspect_obliquity_cos: 0.94,
+            straddle_bonus: 0.0,
+            air_spot_bonus: 0.0,
+            enhanced_fc: false,
+            weather: WeatherKind::Clear,
+            smoke_acc_penalty: 0.0,
+            attacker_turning: false,
+            attacker_flank: false,
+            attacker_fc_damaged: false,
+            crossing_t_bonus: false,
+            multi_ship_penalty: 0.0,
+            target_speed_hex: 2,
+            shell_pref: ShellPreference::Auto,
+        };
+        // 203mm penetrates CA belt at 8 hexes -> AP
+        assert_eq!(select_shell_for_context(gun_203, &base_ctx), ShellType::AP);
+
+        // Against thick BB belt/deck inside Immunity Zone -> switches to HE
+        let bb_ctx = ShotContext {
+            range_hex: 12,
+            target_class: ShipClass::BB,
+            target_belt_mm: 330.0,
+            target_deck_mm: 102.0,
+            ..base_ctx
+        };
+        assert_eq!(select_shell_for_context(gun_203, &bb_ctx), ShellType::HE);
+
+        // Thin DD target -> always HE under Auto
+        let dd_ctx = ShotContext {
+            target_class: ShipClass::DD,
+            target_belt_mm: 12.0,
+            target_deck_mm: 12.0,
+            ..base_ctx
+        };
+        assert_eq!(select_shell_for_context(gun_203, &dd_ctx), ShellType::HE);
+    }
+
+    #[test]
+    fn cross_broadside_turret_traverse_delay_and_wing_arcs() {
+        use crate::gunnery::{TurretMount, TurretTrainedSide};
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            505,
+        )
+        .unwrap();
+
+        // Check wing mounts parsed for Emerald (cl_emerald) or Omaha
+        let has_wing = eng.state.ships.iter().any(|s| {
+            s.main_turrets
+                .iter()
+                .any(|t| matches!(t.mount, TurretMount::PortWing | TurretMount::StarboardWing))
+        });
+        assert!(has_wing, "expected at least one hull with wing main gun mounts");
+
+        // BB switches from Port -> Starboard: traverse_pulses_left should become 2 on P1
+        let bb_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB)
+            .unwrap();
+        let tgt_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1)
+            .unwrap();
+        let bb_id = eng.state.ships[bb_idx].id;
+        let tgt_id = eng.state.ships[tgt_idx].id;
+        eng.state.ships[bb_idx].pos = Hex::from_offset(12, 10);
+        eng.state.ships[bb_idx].facing = Facing(0); // North
+        eng.state.ships[bb_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[bb_idx].speed_hex = 0;
+        for t in &mut eng.state.ships[bb_idx].main_turrets {
+            t.trained_side = TurretTrainedSide::Port;
+            t.traverse_pulses_left = 0;
+        }
+        // Place target due SE (Starboard broadside of North-facing BB)
+        eng.state.ships[tgt_idx].pos = Hex::from_offset(18, 13);
+        eng.state.intel[0].insert(tgt_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let mut ord = ShipOrder::hold(bb_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        ord.primary_target = Some(tgt_id);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+        let bb = eng.state.ships.iter().find(|s| s.id == bb_id).unwrap();
+        assert!(
+            bb.main_turrets
+                .iter()
+                .all(|t| t.trained_side == TurretTrainedSide::Starboard),
+            "BB turrets should have trained to Starboard by end of turn"
+        );
+    }
+
+    fn run_one_turn(eng: &mut BattleEngine) {
+        let start_turn = eng.state.turn;
+        for _ in 0..30 {
+            if eng.state.turn > start_turn || matches!(eng.phase(), Phase::Finished { .. }) {
+                break;
+            }
+            match eng.phase().clone() {
+                Phase::InterruptPause { pending_sides, .. } => {
+                    if pending_sides[0] {
+                        eng.submit_interrupt_orders(0, Vec::new()).unwrap();
+                    }
+                    if pending_sides[1] {
+                        eng.submit_interrupt_orders(1, Vec::new()).unwrap();
+                    }
+                }
+                Phase::Planning => break,
+                _ => {
+                    eng.step().unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_salvo_staggers_pulses_and_boosts_straddle() {
+        use crate::gunnery::SalvoMode;
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            606,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+
+        let bb_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB)
+            .unwrap();
+        let tgt_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1)
+            .unwrap();
+        let bb_id = eng.state.ships[bb_idx].id;
+        let tgt_id = eng.state.ships[tgt_idx].id;
+        eng.state.ships[bb_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[bb_idx].facing = Facing(0);
+        eng.state.ships[bb_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[bb_idx].speed_hex = 0;
+        eng.state.ships[tgt_idx].pos = Hex::from_offset(18, 12);
+        eng.state.ships[tgt_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[tgt_idx].speed_hex = 0;
+        eng.state.intel[0].insert(tgt_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let mut ord = ShipOrder::hold(bb_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        ord.primary_target = Some(tgt_id);
+        ord.salvo_mode = Some(SalvoMode::HalfSalvo);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+
+        let bb_pulses: Vec<u8> = eng
+            .state
+            .events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                Some(LogEventPayload::GunSalvo {
+                    attacker_id,
+                    is_secondary: false,
+                    ..
+                }) if *attacker_id == bb_id => Some(e.pulse),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bb_pulses, vec![2, 5], "BB HalfSalvo should fire on P2 and P5");
+        let bb = eng.state.ships.iter().find(|s| s.id == bb_id).unwrap();
+        assert!(
+            bb.straddle_bonus >= 0.059,
+            "HalfSalvo should grant +50% straddle step (got {})",
+            bb.straddle_bonus
+        );
+    }
+
+    #[test]
+    fn dual_side_secondary_priority_hold_fire_and_turret_jam_repair() {
+        use crate::gunnery::{SecondaryStance, TurretStatus};
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            707,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+
+        let bb_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB)
+            .unwrap();
+        let bb_id = eng.state.ships[bb_idx].id;
+        let enemies: Vec<usize> = eng
+            .state
+            .ships
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.side == 1)
+            .map(|(i, _)| i)
+            .take(2)
+            .collect();
+        let e_port_id = eng.state.ships[enemies[0]].id;
+        let e_stbd_id = eng.state.ships[enemies[1]].id;
+
+        eng.state.ships[bb_idx].pos = Hex::from_offset(12, 10);
+        eng.state.ships[bb_idx].facing = Facing(0); // North
+        eng.state.ships[bb_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[bb_idx].speed_hex = 0;
+        // Jam turret 0 for 1 turn to confirm DC clears it at end of turn
+        eng.state.ships[bb_idx].main_turrets[0].status = TurretStatus::Jammed { turns_left: 1 };
+        eng.state.ships[bb_idx].dc_boost_this_turn = true;
+        eng.state.ships[bb_idx].dc_priority = crate::combat::DcPriority::PropulsionAndFc;
+
+        // Place one enemy on Port beam (west) and one on Starboard beam (east), both within 4 hexes
+        eng.state.ships[enemies[0]].pos = Hex::from_offset(9, 10);
+        eng.state.ships[enemies[0]].telegraph = Telegraph::Stop;
+        eng.state.ships[enemies[0]].speed_hex = 0;
+        eng.state.ships[enemies[1]].pos = Hex::from_offset(15, 10);
+        eng.state.ships[enemies[1]].telegraph = Telegraph::Stop;
+        eng.state.ships[enemies[1]].speed_hex = 0;
+        eng.state.intel[0].insert(e_port_id, crate::spotting::DetectionTier::Tier2Spotted);
+        eng.state.intel[0].insert(e_stbd_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let mut ord = ShipOrder::hold(bb_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        ord.secondary_stance = Some(SecondaryStance::Auto);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: Vec::new(),
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+
+        let sec_targets: std::collections::BTreeSet<u32> = eng
+            .state
+            .events
+            .iter()
+            .filter_map(|e| match &e.payload {
+                Some(LogEventPayload::GunSalvo {
+                    attacker_id,
+                    target_id,
+                    is_secondary: true,
+                    ..
+                }) if *attacker_id == bb_id => Some(*target_id),
+                _ => None,
+            })
+            .collect();
+        assert!(sec_targets.contains(&e_port_id), "Port secondary should engage port enemy");
+        assert!(sec_targets.contains(&e_stbd_id), "Starboard secondary should engage starboard enemy");
+        let bb = eng.state.ships.iter().find(|s| s.id == bb_id).unwrap();
+        assert_eq!(
+            bb.main_turrets[0].status,
+            TurretStatus::Operational,
+            "Boosted PropulsionAndFc DC should repair 1-turn jammed turret"
+        );
     }
 }

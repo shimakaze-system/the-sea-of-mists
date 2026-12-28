@@ -5,7 +5,10 @@ import type {
   EmergencyAction,
   GunDef,
   Hex,
+  MainTurretState,
   PlayerView,
+  SecondaryBatteryState,
+  ShellType,
   ShipClass,
   ShipOrder,
   ShipState,
@@ -19,6 +22,7 @@ import type {
   TorpedoSpread,
   TorpedoSpreadMode,
   TurnCmd,
+  TurretMount,
   WeatherKind,
 } from "@som/protocol";
 import {
@@ -925,6 +929,8 @@ export function computeEmergencyPreview(
 // Gunnery Hit-Rate Estimator (matches som-core ballistics.rs / weather.rs / combat.rs)
 // ---------------------------------------------------------------------------
 
+export type GunneryArmorZone = "belt" | "deck" | "immune" | "overpen" | "he";
+
 export interface GunneryHitEstimate {
   rangeHex: number;
   maxRangeHex: number;
@@ -935,6 +941,140 @@ export interface GunneryHitEstimate {
   smokePenalty: number;
   straddleBonus: number;
   airSpotted: boolean;
+  expectedShell: ShellType;
+  armorZone: GunneryArmorZone;
+  readyTurrets: number;
+  totalOperationalTurrets: number;
+  traversingTurrets: number;
+  inSecondaryRange: boolean;
+  secondaryRangeHex: number;
+  secondarySide: "Port" | "Starboard" | null;
+  secondaryBarrelsReady: number;
+}
+
+const DEFAULT_CLASS_ARMOR: Record<ShipClass, { belt: number; deck: number }> = {
+  BB: { belt: 330, deck: 100 },
+  BC: { belt: 230, deck: 65 },
+  CA: { belt: 105, deck: 35 },
+  CL: { belt: 76, deck: 25 },
+  DD: { belt: 12, deck: 10 },
+  CV: { belt: 20, deck: 18 },
+  Merchant: { belt: 10, deck: 10 },
+};
+
+export function computeBallistics(
+  gun: GunDef,
+  rangeHex: number,
+): { strikingVelMps: number; angleOfFallDeg: number; beltPenMm: number; deckPenMm: number } {
+  const maxR = Math.max(1, gun.max_range_hex);
+  const ratio = Math.max(0, Math.min(1.25, rangeHex / maxR));
+  const strikingVelMps = gun.muzzle_vel_mps * Math.exp(-gun.drag_coeff * rangeHex);
+  const angleOfFallDeg = Math.max(2, Math.min(45, 2 + 34 * Math.pow(ratio, 1.85)));
+  const theta = (angleOfFallDeg * Math.PI) / 180;
+  const totalPenMm =
+    (0.215 *
+      (gun.krupp_factor / 2200) *
+      Math.pow(gun.shell_mass_kg, 0.714) *
+      Math.pow(strikingVelMps, 1.428)) /
+    Math.pow(gun.caliber_mm, 1.071);
+  return {
+    strikingVelMps,
+    angleOfFallDeg,
+    beltPenMm: totalPenMm * Math.pow(Math.cos(theta), 1.4),
+    deckPenMm: totalPenMm * Math.pow(Math.sin(theta), 1.35) * 1.15,
+  };
+}
+
+export function evaluateArmorZone(
+  gun: GunDef,
+  rangeHex: number,
+  beltMm: number,
+  deckMm: number,
+  aspectCos: number,
+): "belt" | "deck" | "immune" {
+  const b = computeBallistics(gun, rangeHex);
+  const effBelt = beltMm / Math.max(0.45, Math.min(1, aspectCos));
+  const beltHits = b.angleOfFallDeg <= 26 && b.beltPenMm >= effBelt;
+  const deckHits = b.angleOfFallDeg >= 12 && b.deckPenMm >= deckMm;
+  if (b.angleOfFallDeg >= 20 && deckHits) return "deck";
+  if (beltHits) return "belt";
+  if (deckHits) return "deck";
+  return "immune";
+}
+
+export function secondaryEffectiveRange(caliberMm: number, gunMaxRange: number): number {
+  const cap = caliberMm >= 140 ? 6 : caliberMm >= 120 ? 5 : 4;
+  return Math.min(cap, gunMaxRange);
+}
+
+export function canTurretFireArc(mount: TurretMount, arc: FiringArcKind): boolean {
+  switch (mount) {
+    case "Fore":
+      return arc === "Bow" || arc === "Port" || arc === "Starboard";
+    case "Aft":
+      return arc === "Aft" || arc === "Port" || arc === "Starboard";
+    case "Midship":
+      return arc === "Port" || arc === "Starboard";
+    case "PortWing":
+      return arc === "Port";
+    case "StarboardWing":
+      return arc === "Starboard";
+  }
+}
+
+export function getShipMainTurrets(ship: ShipState): MainTurretState[] {
+  if (ship.main_turrets && ship.main_turrets.length > 0) {
+    return ship.main_turrets;
+  }
+  const spec = ship.design.hull.main_turrets;
+  if (spec && spec.length > 0) {
+    return spec.map((m, idx) => ({
+      id: idx,
+      label: m.label,
+      mount: m.mount,
+      barrels: m.barrels,
+      trained_side: "Center",
+      traverse_pulses_left: 0,
+      status: "Operational",
+    }));
+  }
+  const out: MainTurretState[] = [];
+  const bpt = ship.design.hull.barrels_per_turret;
+  if (bpt <= 0) return out;
+  for (let i = 0; i < ship.design.hull.fore_turrets; i++) {
+    out.push({
+      id: out.length,
+      label: `F${i + 1}`,
+      mount: "Fore",
+      barrels: bpt,
+      trained_side: "Center",
+      traverse_pulses_left: 0,
+      status: i < ship.fore_turrets_ok ? "Operational" : "Destroyed",
+    });
+  }
+  for (let i = 0; i < ship.design.hull.aft_turrets; i++) {
+    out.push({
+      id: out.length,
+      label: `A${i + 1}`,
+      mount: "Aft",
+      barrels: bpt,
+      trained_side: "Center",
+      traverse_pulses_left: 0,
+      status: i < ship.aft_turrets_ok ? "Operational" : "Destroyed",
+    });
+  }
+  return out;
+}
+
+export function getShipSecondaryState(ship: ShipState): SecondaryBatteryState {
+  if (ship.secondary_battery) return ship.secondary_battery;
+  const total = Math.max(0, Math.min(255, ship.design.hull.secondary_barrels));
+  const port = Math.floor((total + 1) / 2);
+  const stbd = Math.floor(total / 2);
+  return {
+    port: { total_barrels: port, operational: port, jammed: 0, destroyed: 0, jam_repair_turns: 0 },
+    starboard: { total_barrels: stbd, operational: stbd, jammed: 0, destroyed: 0, jam_repair_turns: 0 },
+  };
 }
 
 function isFullShipState(s: ShipState | SpottedEnemyView): s is ShipState {
@@ -1006,17 +1146,66 @@ export function estimateGunneryHit(
   weather: WeatherKind,
   smokeCells: ReadonlyArray<[Hex, CoverDensity]>,
   friendlyFlights: ReadonlyArray<AirFlight>,
+  secondaryGun?: GunDef | null,
 ): GunneryHitEstimate {
   const rangeHex = hexDistance(attacker.pos, target.pos);
   const maxRangeHex = gun.max_range_hex;
-  const arc = relativeArc(attacker.facing, hexBearingTo(attacker.pos, target.pos));
-  const activeTurrets =
-    arc === "Bow"
-      ? attacker.fore_turrets_ok
-      : arc === "Aft"
-        ? attacker.aft_turrets_ok
-        : attacker.fore_turrets_ok + attacker.aft_turrets_ok;
-  const activeBarrels = activeTurrets * attacker.design.hull.barrels_per_turret;
+  const bearing = hexBearingTo(attacker.pos, target.pos);
+  const arc = relativeArc(attacker.facing, bearing);
+
+  const turrets = getShipMainTurrets(attacker);
+  const bearingTurrets = turrets.filter((t) => canTurretFireArc(t.mount, arc));
+  const opTurrets = bearingTurrets.filter((t) => (t.status ?? "Operational") === "Operational");
+  const readyTurretsList = opTurrets.filter((t) => (t.traverse_pulses_left ?? 0) === 0);
+  const traversingTurrets = opTurrets.length - readyTurretsList.length;
+  const activeBarrels =
+    turrets.length > 0
+      ? opTurrets.reduce((sum, t) => sum + t.barrels, 0)
+      : (arc === "Bow"
+          ? attacker.fore_turrets_ok
+          : arc === "Aft"
+            ? attacker.aft_turrets_ok
+            : attacker.fore_turrets_ok + attacker.aft_turrets_ok) *
+        attacker.design.hull.barrels_per_turret;
+
+  const targetClass = isFullShipState(target) ? target.design.hull.ship_class : target.ship_class;
+  const armor = isFullShipState(target)
+    ? { belt: target.design.belt_armor_mm, deck: target.design.deck_armor_mm }
+    : DEFAULT_CLASS_ARMOR[targetClass];
+  const relIncoming = (hexBearingTo(target.pos, attacker.pos) + 6 - normalizeFacing(target.facing)) % 6;
+  const aspectCos = relIncoming === 0 || relIncoming === 3 ? 0.65 : 0.94;
+  const physZone = evaluateArmorZone(gun, Math.max(1, rangeHex), armor.belt, armor.deck, aspectCos);
+  const isThin = targetClass === "DD" || targetClass === "Merchant" || armor.belt <= 25;
+
+  let expectedShell: ShellType = "HE";
+  if (attacker.shell_pref === "PreferAP") {
+    expectedShell = "AP";
+  } else if (attacker.shell_pref === "PreferHE") {
+    expectedShell = "HE";
+  } else {
+    expectedShell = isThin ? "HE" : physZone === "immune" ? "HE" : "AP";
+  }
+  const armorZone: GunneryArmorZone =
+    expectedShell === "HE"
+      ? "he"
+      : isThin && gun.caliber_mm >= 150
+        ? "overpen"
+        : physZone;
+
+  const secRangeHex =
+    secondaryGun && attacker.design.hull.secondary_barrels > 0
+      ? secondaryEffectiveRange(secondaryGun.caliber_mm, secondaryGun.max_range_hex)
+      : 0;
+  const secSide = broadsideSideForDir12(attacker.facing, bearing * 2, false);
+  const secState = getShipSecondaryState(attacker);
+  const secondaryBarrelsReady =
+    secSide === "Port"
+      ? secState.port.operational
+      : secSide === "Starboard"
+        ? secState.starboard.operational
+        : 0;
+  const inSecondaryRange =
+    secRangeHex > 0 && rangeHex > 0 && rangeHex <= secRangeHex && secSide !== null;
 
   const straddleBonus =
     attacker.straddle_target === target.id || attacker.straddle_target == null
@@ -1039,6 +1228,15 @@ export function estimateGunneryHit(
       smokePenalty,
       straddleBonus,
       airSpotted,
+      expectedShell,
+      armorZone,
+      readyTurrets: readyTurretsList.length,
+      totalOperationalTurrets: opTurrets.length,
+      traversingTurrets,
+      inSecondaryRange,
+      secondaryRangeHex: secRangeHex,
+      secondarySide: secSide,
+      secondaryBarrelsReady,
     };
   }
 
@@ -1085,6 +1283,15 @@ export function estimateGunneryHit(
     smokePenalty,
     straddleBonus,
     airSpotted,
+    expectedShell,
+    armorZone,
+    readyTurrets: readyTurretsList.length,
+    totalOperationalTurrets: opTurrets.length,
+    traversingTurrets,
+    inSecondaryRange,
+    secondaryRangeHex: secRangeHex,
+    secondarySide: secSide,
+    secondaryBarrelsReady,
   };
 }
 
