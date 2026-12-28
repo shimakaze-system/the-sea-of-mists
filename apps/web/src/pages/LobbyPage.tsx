@@ -9,7 +9,7 @@ import type {
 } from "@som/protocol";
 import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
-import { loadLocalBlueprints } from "../lib/storage";
+import { formatCountdown, loadLocalBlueprints } from "../lib/storage";
 
 export interface LocalPveLaunchConfig {
   scenarioId: string;
@@ -60,7 +60,15 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
   // Matchmaking
   const [queuing, setQueuing] = useState<"casual" | "ranked" | null>(null);
+  const [queueExpiresAt, setQueueExpiresAt] = useState<number | null>(null);
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const mmWsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const localBps = loadLocalBlueprints();
 
@@ -120,6 +128,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
   const handleStartQueue = (mode: "casual" | "ranked") => {
     setError(null);
+    setQueueNotice(null);
     if (!user) {
       onOpenAccount();
       return;
@@ -147,20 +156,32 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     };
     ws.onmessage = (evt) => {
       const msg = JSON.parse(String(evt.data)) as MatchmakerServerMsg;
-      if (msg.type === "match_found") {
+      if (msg.type === "queued") {
+        setQueueExpiresAt(msg.expires_at);
+        setNowMs(Date.now());
+      } else if (msg.type === "timed_out") {
         setQueuing(null);
+        setQueueExpiresAt(null);
+        setQueueNotice(dict.queueTimeoutNotice);
+        ws.close();
+      } else if (msg.type === "match_found") {
+        setQueuing(null);
+        setQueueExpiresAt(null);
         ws.close();
         onEnterRoom(msg.room_id);
       } else if (msg.type === "error") {
         setQueuing(null);
+        setQueueExpiresAt(null);
         setError(translateError(dict, msg.message));
         ws.close();
       } else if (msg.type === "cancelled") {
         setQueuing(null);
+        setQueueExpiresAt(null);
       }
     };
     ws.onerror = () => {
       setQueuing(null);
+      setQueueExpiresAt(null);
       setError("Matchmaker connection error");
     };
   };
@@ -171,6 +192,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     }
     mmWsRef.current?.close();
     setQueuing(null);
+    setQueueExpiresAt(null);
   };
 
   const handleCreateRoom = async () => {
@@ -332,10 +354,24 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </div>
           </div>
 
+          {queueNotice && (
+            <div className="alert alert-warn" style={{ marginTop: 10, marginBottom: 8 }}>
+              {queueNotice}
+            </div>
+          )}
+
           {queuing ? (
             <div className="alert alert-warn between">
               <span>
                 {dict.queuingStatus} ({queuing === "ranked" ? dict.rankedBadge : dict.casualBadge})
+                {queueExpiresAt !== null && (
+                  <>
+                    {" "}
+                    <span className="badge badge-navy mono">
+                      {formatCountdown(queueExpiresAt, nowMs)}
+                    </span>
+                  </>
+                )}
               </span>
               <button className="btn btn-sm btn-danger" onClick={handleCancelQueue}>
                 {dict.cancelQueueBtn}
@@ -412,6 +448,17 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                       <span className={`badge ${r.status === "waiting" ? "badge-green" : "badge-brass"}`}>
                         {r.status === "waiting" ? dict.waitingBadge : dict.activeBadge}
                       </span>{" "}
+                      {r.status === "waiting" && r.expires_at != null && (
+                        <>
+                          <span
+                            className={`badge mono ${
+                              r.expires_at - nowMs <= 30_000 ? "badge-crimson" : "badge-navy"
+                            }`}
+                          >
+                            {formatCountdown(r.expires_at, nowMs)}
+                          </span>{" "}
+                        </>
+                      )}
                       <span className={`badge ${r.is_ranked ? "badge-crimson" : "badge-fog"}`}>
                         {r.is_ranked ? dict.rankedBadge : dict.casualBadge}
                       </span>{" "}

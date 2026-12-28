@@ -22,19 +22,31 @@ export class LobbyDO extends DurableObject<Env> {
           players_count INTEGER NOT NULL DEFAULT 0,
           status TEXT NOT NULL DEFAULT 'waiting',
           created_at INTEGER NOT NULL,
-          updated_at INTEGER NOT NULL
+          updated_at INTEGER NOT NULL,
+          expires_at INTEGER
         );
       `);
+      try {
+        this.sql.exec("ALTER TABLE rooms ADD COLUMN expires_at INTEGER");
+      } catch {
+        // column already exists on live DO
+      }
     });
   }
 
   private listPublicRooms(): RoomSummary[] {
-    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-    this.sql.exec("DELETE FROM rooms WHERE (status = 'finished' AND updated_at < ?) OR updated_at < ?", Date.now() - 15 * 60 * 1000, cutoff);
+    const now = Date.now();
+    const cutoff = now - 2 * 60 * 60 * 1000;
+    this.sql.exec(
+      "DELETE FROM rooms WHERE (status = 'finished' AND updated_at < ?) OR (status = 'waiting' AND expires_at IS NOT NULL AND expires_at < ?) OR updated_at < ?",
+      now - 15 * 60 * 1000,
+      now,
+      cutoff,
+    );
     const rows = this.sql
       .exec(
         `SELECT room_id, title, scenario_id, tp_budget, is_ranked, has_password,
-                invite_code, host_name, players_count, status, created_at
+                invite_code, host_name, players_count, status, created_at, expires_at
          FROM rooms
          WHERE status != 'finished'
          ORDER BY created_at DESC
@@ -53,6 +65,7 @@ export class LobbyDO extends DurableObject<Env> {
       players_count: Number(r.players_count),
       status: String(r.status) as RoomSummary["status"],
       created_at: Number(r.created_at),
+      expires_at: r.expires_at != null ? Number(r.expires_at) : null,
     }));
   }
 
@@ -102,13 +115,14 @@ export class LobbyDO extends DurableObject<Env> {
       this.sql.exec(
         `INSERT INTO rooms (
           room_id, title, scenario_id, tp_budget, is_ranked, has_password,
-          invite_code, host_name, players_count, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          invite_code, host_name, players_count, status, created_at, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(room_id) DO UPDATE SET
           title = excluded.title,
           players_count = excluded.players_count,
           status = excluded.status,
-          updated_at = excluded.updated_at`,
+          updated_at = excluded.updated_at,
+          expires_at = excluded.expires_at`,
         room.room_id,
         room.title,
         room.scenario_id,
@@ -121,6 +135,7 @@ export class LobbyDO extends DurableObject<Env> {
         room.status,
         room.created_at,
         now,
+        room.expires_at ?? null,
       );
       this.broadcast();
       return Response.json({ ok: true });

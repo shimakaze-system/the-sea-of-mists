@@ -64,3 +64,10 @@ export function downloadJsonFile(filename: string, data: unknown): void {
   a.click();
   URL.revokeObjectURL(url);
 }
+
+export function formatCountdown(deadlineMs: number, nowMs: number): string {
+  const totalSec = Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}

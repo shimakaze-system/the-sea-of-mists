@@ -55,6 +55,14 @@ export interface TranslationDict {
   rankedRequiresPasskey: string;
   cancelQueueBtn: string;
   queuingStatus: string;
+  queueTimeoutNotice: string;
+  roomExpiresInLabel: string;
+  roomClosedWaitingTimeout: string;
+  roomClosedEmptyTimeout: string;
+  updateAvailableMsg: string;
+  updateInBattleHint: string;
+  refreshNowBtn: string;
+  laterBtn: string;
   publicRoomsTitle: string;
   onlineCountLabel: string;
   createRoomBtn: string;
