@@ -1265,7 +1265,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       <button
         className="btn btn-sm"
         style={{ padding: "1px 6px", fontSize: 11 }}
-        onClick={() => setSelectedTorpedoId(null)}
+        onClick={() => {
+          setSelectedTorpedoId(null);
+          setHighlightedTarget((prev) => (prev?.kind === "torpedo" ? null : prev));
+        }}
       >
         ×
       </button>
