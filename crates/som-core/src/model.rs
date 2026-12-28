@@ -5,15 +5,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
-use crate::combat::{CritKind, DcPriority, ShellPreference};
+use crate::combat::{CritKind, DcPriority, ShellPreference, ShellType};
 use crate::data::{ScenarioMode, ShipClass, WeatherKind};
+use crate::gunnery::{
+    MainTurretState, SalvoMode, SecondaryBatteryState, SecondaryStance, TurretStatus,
+    TurretTrainedSide,
+};
 use crate::hex::{DepthLayer, Dir12, Facing, Hex};
 use crate::json::{json_array, json_escape, json_f64, ToJson};
 use crate::refit::ValidatedShipDesign;
 use crate::spotting::DetectionTier;
 use crate::torpedo::{
-    TorpedoLaunchOrder, TorpedoMountState, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpread,
-    TorpedoSpreadMode,
+    TorpedoLaunchOrder, TorpedoMountState, TorpedoSalvoMode, TorpedoSide, TorpedoSpeedSetting,
+    TorpedoSpread, TorpedoSpreadMode,
 };
 use crate::weather::{CoverDensity, MistField};
 
@@ -150,6 +154,20 @@ pub struct ShipState {
     pub fired_flash_pulses: u8,
     #[serde(default)]
     pub last_fired_target: Option<u32>,
+    #[serde(default)]
+    pub main_turrets: Vec<MainTurretState>,
+    #[serde(default)]
+    pub salvo_mode: SalvoMode,
+    #[serde(default)]
+    pub secondary_battery: SecondaryBatteryState,
+    #[serde(default)]
+    pub secondary_stance: SecondaryStance,
+    #[serde(default)]
+    pub secondary_priority_target: Option<u32>,
+    #[serde(default)]
+    pub last_secondary_targets: Vec<u32>,
+    #[serde(default)]
+    pub cease_fire_active: bool,
     pub follow_leader_id: Option<u32>,
 
     // Consumables & aviation
@@ -181,8 +199,36 @@ impl ShipState {
     pub fn new(id: u32, side: usize, design: ValidatedShipDesign, pos: Hex, facing: Facing) -> Self {
         let max_structure = design.hull.structure;
         let max_buoyancy = design.hull.buoyancy;
-        let fore_turrets_ok = design.hull.fore_turrets;
-        let aft_turrets_ok = design.hull.aft_turrets;
+        let main_turrets: Vec<MainTurretState> = design
+            .hull
+            .main_turrets
+            .iter()
+            .enumerate()
+            .map(|(idx, spec)| MainTurretState {
+                id: idx as u8,
+                label: spec.label.clone(),
+                mount: spec.mount,
+                barrels: spec.barrels,
+                trained_side: TurretTrainedSide::Center,
+                traverse_pulses_left: 0,
+                status: TurretStatus::Operational,
+            })
+            .collect();
+        let (fore_turrets_ok, aft_turrets_ok) = if main_turrets.is_empty() {
+            (design.hull.fore_turrets, design.hull.aft_turrets)
+        } else {
+            let fore = main_turrets
+                .iter()
+                .filter(|t| t.mount.counts_as_fore())
+                .count() as u32;
+            let aft = main_turrets
+                .iter()
+                .filter(|t| t.mount.counts_as_aft())
+                .count() as u32;
+            (fore, aft)
+        };
+        let secondary_battery =
+            SecondaryBatteryState::from_total_barrels(design.hull.secondary_barrels);
         let torpedo_mounts: Vec<TorpedoMountState> = design
             .hull
             .torpedo_mounts
@@ -267,6 +313,13 @@ impl ShipState {
             fired_recently: false,
             fired_flash_pulses: 0,
             last_fired_target: None,
+            main_turrets,
+            salvo_mode: SalvoMode::FullSalvo,
+            secondary_battery,
+            secondary_stance: SecondaryStance::Auto,
+            secondary_priority_target: None,
+            last_secondary_targets: Vec::new(),
+            cease_fire_active: false,
             follow_leader_id: None,
             torpedo_salvos_left,
             torpedo_reload_progress: 0,
@@ -288,6 +341,23 @@ impl ShipState {
             emergency_used_pulse: None,
             emergency_telegraph_used_turn: false,
         }
+    }
+
+    /// Synchronizes legacy fore/aft operational turret counters from `main_turrets`.
+    pub fn sync_turret_counts(&mut self) {
+        if self.main_turrets.is_empty() {
+            return;
+        }
+        self.fore_turrets_ok = self
+            .main_turrets
+            .iter()
+            .filter(|t| t.status == TurretStatus::Operational && t.mount.counts_as_fore())
+            .count() as u32;
+        self.aft_turrets_ok = self
+            .main_turrets
+            .iter()
+            .filter(|t| t.status == TurretStatus::Operational && t.mount.counts_as_aft())
+            .count() as u32;
     }
 
     pub fn effective_max_speed(&self) -> u8 {
@@ -383,6 +453,12 @@ pub struct ShipOrder {
     #[serde(default)]
     pub shell_pref: Option<ShellPreference>,
     #[serde(default)]
+    pub salvo_mode: Option<SalvoMode>,
+    #[serde(default)]
+    pub secondary_stance: Option<SecondaryStance>,
+    #[serde(default)]
+    pub secondary_priority_target: Option<u32>,
+    #[serde(default)]
     pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // legacy single-salvo fallback
     #[serde(default)]
     pub launch_torpedoes: Vec<TorpedoLaunchOrder>,
@@ -413,6 +489,9 @@ impl ShipOrder {
             cease_fire: false,
             secondary_target: None,
             shell_pref: None,
+            salvo_mode: None,
+            secondary_stance: None,
+            secondary_priority_target: None,
             launch_torpedo: None,
             launch_torpedoes: Vec::new(),
             emit_smoke: None,
@@ -609,6 +688,24 @@ pub enum LogEventPayload {
         is_secondary: bool,
         #[serde(default)]
         caliber_mm: u32,
+        #[serde(default)]
+        shell_type: Option<ShellType>,
+        #[serde(default)]
+        citadels: u8,
+        #[serde(default)]
+        bounces: u8,
+        #[serde(default)]
+        overpens: u8,
+    },
+    TurretDamaged {
+        ship_id: u32,
+        turret_label: String,
+        destroyed: bool,
+    },
+    SecondaryDamaged {
+        ship_id: u32,
+        side: TorpedoSide,
+        destroyed: bool,
     },
     AirShotDownByAa {
         flight_id: u32,

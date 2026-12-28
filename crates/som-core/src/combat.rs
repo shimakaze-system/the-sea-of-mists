@@ -105,7 +105,7 @@ pub struct ShellHitResult {
     pub crit: Option<CritKind>,
 }
 
-/// Auto shell selection matching docs/rules Chapter 5.3.
+/// Static shell selection helper (used when ballistic context is unavailable).
 pub fn select_shell(gun: &GunDef, target_class: ShipClass, pref: ShellPreference) -> ShellType {
     match pref {
         ShellPreference::PreferAP => ShellType::AP,
@@ -118,14 +118,41 @@ pub fn select_shell(gun: &GunDef, target_class: ShipClass, pref: ShellPreference
                         ShellType::HE
                     }
                 }
-            } else {
-                // Light guns (<= 152mm) fire HE against armored capitals/CAs and thin targets,
-                // using AP only when 152mm engages CLs.
-                if gun.caliber_mm >= 150.0 && target_class == ShipClass::CL {
-                    ShellType::AP
-                } else {
-                    ShellType::HE
+            } else if gun.caliber_mm >= 200.0 {
+                match target_class {
+                    ShipClass::CA | ShipClass::CL => ShellType::AP,
+                    _ => ShellType::HE,
                 }
+            } else if gun.caliber_mm >= 150.0 && target_class == ShipClass::CL {
+                ShellType::AP
+            } else {
+                ShellType::HE
+            }
+        }
+    }
+}
+
+/// Physics-aware automatic shell selection using current range, obliquity, and armor zone.
+pub fn select_shell_for_context(gun: &GunDef, ctx: &ShotContext) -> ShellType {
+    match ctx.shell_pref {
+        ShellPreference::PreferAP => ShellType::AP,
+        ShellPreference::PreferHE => ShellType::HE,
+        ShellPreference::Auto => {
+            if matches!(ctx.target_class, ShipClass::DD | ShipClass::Merchant)
+                || ctx.target_belt_mm <= 25.0
+            {
+                return ShellType::HE;
+            }
+            let obliq = ctx.aspect_obliquity_cos.clamp(0.45, 1.0);
+            match evaluate_armor_zone(
+                gun,
+                ctx.range_hex,
+                ctx.target_belt_mm,
+                ctx.target_deck_mm,
+                obliq,
+            ) {
+                ArmorZoneResult::BeltPenetrated | ArmorZoneResult::DeckPenetrated => ShellType::AP,
+                ArmorZoneResult::Immune => ShellType::HE,
             }
         }
     }
@@ -207,7 +234,7 @@ pub fn roll_citadel_crit(
 
 /// Resolves a single shell fired from `gun`.
 pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext) -> ShellHitResult {
-    let shell_type = select_shell(gun, ctx.target_class, ctx.shell_pref);
+    let shell_type = select_shell_for_context(gun, ctx);
     let p_hit = compute_hit_probability(gun, ctx);
     if !rng.chance(p_hit) {
         return ShellHitResult {

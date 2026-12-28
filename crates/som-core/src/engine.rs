@@ -8,16 +8,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{
     is_severe_fire_shutdown, resolve_shell, secondary_fire_detonation_chance, CritKind,
-    DcPriority, ShellPreference, ShotContext,
+    DcPriority, ShellPreference, ShellType, ShotContext,
 };
 use crate::data::{DataRegistry, ScenarioMode, ShipClass, WeatherKind};
+use crate::gunnery::{
+    main_firing_group_for_pulse, secondary_effective_range, secondary_fires_on_pulse,
+    traverse_delay_pulses, SalvoMode, SecondaryStance, TurretStatus, TurretTrainedSide,
+};
 use crate::hex::{DepthLayer, Dir12, Facing, FiringArc, Hex};
 use crate::model::*;
 use crate::refit::{validate_fleet, RefitError, ShipBlueprintConfig, ValidatedShipDesign};
 use crate::rng::DeterministicRng;
 use crate::spotting::{detect_from_aircraft, detect_from_ship, DetectionTier, SpotTargetInfo};
 use crate::torpedo::{
-    broadside_side_for_dir12, movement_pulses, spread_launch_plan, TorpedoSalvoMode,
+    broadside_side_for_dir12, movement_pulses, spread_launch_plan, TorpedoSalvoMode, TorpedoSide,
     TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode,
 };
 use crate::weather::{
@@ -557,6 +561,10 @@ impl BattleEngine {
                     hits,
                     is_secondary,
                     caliber_mm,
+                    shell_type,
+                    citadels,
+                    bounces,
+                    overpens,
                 }) = &e.payload
                 {
                     let attacker_is_enemy = self
@@ -583,6 +591,10 @@ impl BattleEngine {
                             hits: *hits,
                             is_secondary: *is_secondary,
                             caliber_mm: *caliber_mm,
+                            shell_type: *shell_type,
+                            citadels: *citadels,
+                            bounces: *bounces,
+                            overpens: *overpens,
                         });
                         return sanitized;
                     }
@@ -885,6 +897,11 @@ impl BattleEngine {
                     if let Some(pref) = so.shell_pref {
                         ship.shell_pref = pref;
                     }
+                    if let Some(sm) = so.salvo_mode {
+                        ship.salvo_mode = sm;
+                    }
+                    ship.cease_fire_active = so.cease_fire;
+                    ship.last_secondary_targets.clear();
                     if so.cease_fire {
                         ship.primary_target = None;
                         ship.straddle_bonus = 0.0;
@@ -900,6 +917,18 @@ impl BattleEngine {
                     }
                     if let Some(sec) = so.secondary_target {
                         ship.secondary_target = Some(sec);
+                    }
+                    if let Some(stance) = so.secondary_stance {
+                        ship.secondary_stance = stance;
+                        if stance != SecondaryStance::PriorityTarget {
+                            ship.secondary_priority_target = None;
+                        }
+                    }
+                    if let Some(ptgt) = so.secondary_priority_target {
+                        ship.secondary_priority_target = Some(ptgt);
+                        if so.secondary_stance != Some(SecondaryStance::HoldFire) {
+                            ship.secondary_stance = SecondaryStance::PriorityTarget;
+                        }
                     }
                     if let Some(smoke_on) = so.emit_smoke {
                         if smoke_on && !ship.smoke_active && ship.smoke_charges_left > 0 {
@@ -1318,10 +1347,9 @@ impl BattleEngine {
         self.state.last_interrupt_triggers[0].clear();
         self.state.last_interrupt_triggers[1].clear();
 
-        // Main & secondary batteries fire on pulse 3 (heavy) and pulses 3 & 6 (rapid-fire/secondary)
-        if pulse == 3 || pulse == 6 {
-            self.resolve_gunnery(pulse);
-        }
+        // Tick cross-broadside turret traverse and resolve multi-pulse main & secondary batteries every pulse (P1..P6)
+        self.tick_turret_traverse();
+        self.resolve_gunnery(pulse);
 
         // Always settle full VP if one side is completely wiped out or disengaged! (Ch. 07 L76)
         if self.check_early_victory().is_some() {
@@ -2720,6 +2748,69 @@ impl BattleEngine {
         }
     }
 
+    fn tick_turret_traverse(&mut self) {
+        let ship_snap: Vec<ShipState> = self.state.ships.clone();
+        for ship in &mut self.state.ships {
+            for t in &mut ship.main_turrets {
+                if t.status == TurretStatus::Operational && t.traverse_pulses_left > 0 {
+                    t.traverse_pulses_left -= 1;
+                }
+            }
+            if !ship.alive
+                || ship.disengaged
+                || ship.is_merchant
+                || ship.cease_fire_active
+                || is_severe_fire_shutdown(ship.fire_stacks)
+                || ship.main_turrets.is_empty()
+            {
+                continue;
+            }
+            let Ok(gun) = self.reg.gun(&ship.design.main_gun_id) else {
+                continue;
+            };
+            let chosen_tid = [ship.primary_target, ship.secondary_target]
+                .into_iter()
+                .flatten()
+                .find(|&tid| {
+                    let Some(tgt) = ship_snap
+                        .iter()
+                        .find(|s| s.id == tid && s.side != ship.side && s.alive && !s.disengaged)
+                    else {
+                        return false;
+                    };
+                    let tier = self.state.intel[ship.side]
+                        .get(&tid)
+                        .copied()
+                        .unwrap_or(DetectionTier::Undetected);
+                    if tier != DetectionTier::Tier2Spotted {
+                        return false;
+                    }
+                    let d = ship.pos.distance(tgt.pos);
+                    d > 0 && d <= gun.max_range_hex
+                });
+            let Some(tid) = chosen_tid else {
+                continue;
+            };
+            let Some(tgt) = ship_snap.iter().find(|s| s.id == tid) else {
+                continue;
+            };
+            let arc = FiringArc::from_relative(ship.facing, ship.pos.bearing_to(tgt.pos));
+            let desired = TurretTrainedSide::from_arc(arc);
+            for t in &mut ship.main_turrets {
+                if t.status == TurretStatus::Operational
+                    && t.mount.can_fire_arc(arc)
+                    && t.trained_side != desired
+                {
+                    let delay = traverse_delay_pulses(gun.caliber_mm, t.trained_side, desired);
+                    t.trained_side = desired;
+                    if delay > 0 {
+                        t.traverse_pulses_left = t.traverse_pulses_left.max(delay);
+                    }
+                }
+            }
+        }
+    }
+
     fn resolve_gunnery(&mut self, pulse: u8) {
         let wm = weather_modifiers(self.state.weather);
         let shooters: Vec<ShipState> = self.state.ships.clone();
@@ -2733,6 +2824,7 @@ impl BattleEngine {
             if !att.alive
                 || att.disengaged
                 || att.is_merchant
+                || att.cease_fire_active
                 || is_severe_fire_shutdown(att.fire_stacks)
                 || att.gun_reload_cooldown > 0
             {
@@ -2741,9 +2833,14 @@ impl BattleEngine {
             let Ok(gun) = self.reg.gun(&att.design.main_gun_id) else {
                 continue;
             };
-            if pulse == 6 && gun.shots_per_barrel < 2 {
+            let Some(group_opt) = main_firing_group_for_pulse(
+                gun.caliber_mm,
+                att.salvo_mode,
+                att.main_turrets.len(),
+                pulse,
+            ) else {
                 continue;
-            }
+            };
             // Pick primary target, falling back to secondary_target if primary unavailable
             let chosen_tid = [att.primary_target, att.secondary_target]
                 .into_iter()
@@ -2767,7 +2864,16 @@ impl BattleEngine {
                         return false;
                     }
                     let arc = FiringArc::from_relative(att.facing, att.pos.bearing_to(tgt.pos));
-                    arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok) > 0
+                    if att.main_turrets.is_empty() {
+                        arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok) > 0
+                    } else {
+                        att.main_turrets.iter().any(|t| {
+                            t.status == TurretStatus::Operational
+                                && t.traverse_pulses_left == 0
+                                && t.mount.can_fire_arc(arc)
+                                && group_opt.map_or(true, |g| t.id % 2 == g)
+                        })
+                    }
                 });
             let Some(tid) = chosen_tid else {
                 continue;
@@ -2775,8 +2881,21 @@ impl BattleEngine {
             let tgt = shooters.iter().find(|s| s.id == tid).unwrap();
             let range = att.pos.distance(tgt.pos);
             let arc = FiringArc::from_relative(att.facing, att.pos.bearing_to(tgt.pos));
-            let barrels =
-                arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok) * att.design.hull.barrels_per_turret;
+            let barrels = if att.main_turrets.is_empty() {
+                arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok)
+                    * att.design.hull.barrels_per_turret
+            } else {
+                att.main_turrets
+                    .iter()
+                    .filter(|t| {
+                        t.status == TurretStatus::Operational
+                            && t.traverse_pulses_left == 0
+                            && t.mount.can_fire_arc(arc)
+                            && group_opt.map_or(true, |g| t.id % 2 == g)
+                    })
+                    .map(|t| t.barrels)
+                    .sum()
+            };
             if barrels == 0 {
                 continue;
             }
@@ -2798,9 +2917,23 @@ impl BattleEngine {
             planned_main_shots.push((idx, tid, range, barrels, air_spotted));
         }
 
-        let mut damage_queue: Vec<(u32, u32, usize, crate::combat::ShellHitResult)> = Vec::new();
+        let mut damage_queue: Vec<(u32, u32, usize, Hex, crate::combat::ShellHitResult)> =
+            Vec::new();
         let mut shooters_fired: Vec<(u32, u32, bool, bool, u8)> = Vec::new(); // (sid, tid, air_spotted, tgt_in_light_smoke, reload_turns)
-        let mut salvo_events: Vec<(u32, u32, Hex, Hex, u8, u8, bool, u32)> = Vec::new();
+        let mut salvo_events: Vec<(
+            u32,
+            u32,
+            Hex,
+            Hex,
+            u8,
+            u8,
+            bool,
+            u32,
+            Option<ShellType>,
+            u8,
+            u8,
+            u8,
+        )> = Vec::new();
 
         // Resolve main battery salvos
         for (idx, tid, range, barrels, air_spotted) in planned_main_shots {
@@ -2828,11 +2961,12 @@ impl BattleEngine {
             );
 
             // Reset straddle cleanly if firing at fallback target != straddle_target
-            let effective_straddle = if att.straddle_target == Some(tid) || att.straddle_target.is_none() {
-                att.straddle_bonus
-            } else {
-                0.0
-            };
+            let effective_straddle =
+                if att.straddle_target == Some(tid) || att.straddle_target.is_none() {
+                    att.straddle_bonus
+                } else {
+                    0.0
+                };
 
             let ctx = ShotContext {
                 range_hex: range,
@@ -2867,12 +3001,31 @@ impl BattleEngine {
 
             shooters_fired.push((att.id, tid, air_spotted, tgt_in_light_smoke, gun.reload_turns));
             let mut volley_hits: u8 = 0;
+            let mut volley_shell: Option<ShellType> = None;
+            let mut citadels: u8 = 0;
+            let mut bounces: u8 = 0;
+            let mut overpens: u8 = 0;
             for _ in 0..barrels {
                 self.state.stats.shots_fired += 1;
                 let res = resolve_shell(&mut self.rng, gun, &ctx);
+                if volley_shell.is_none() {
+                    volley_shell = Some(res.shell_type);
+                }
                 if res.hit {
                     volley_hits = volley_hits.saturating_add(1);
-                    damage_queue.push((att.id, tid, att.side, res));
+                    match res.outcome {
+                        crate::ballistics::PenOutcome::CitadelPenetration => {
+                            citadels = citadels.saturating_add(1);
+                        }
+                        crate::ballistics::PenOutcome::BounceOrShatter => {
+                            bounces = bounces.saturating_add(1);
+                        }
+                        crate::ballistics::PenOutcome::Overpenetration => {
+                            overpens = overpens.saturating_add(1);
+                        }
+                        _ => {}
+                    }
+                    damage_queue.push((att.id, tid, att.side, att.pos, res));
                 }
             }
             if barrels > 0 {
@@ -2885,111 +3038,180 @@ impl BattleEngine {
                     volley_hits,
                     false,
                     gun.caliber_mm.round() as u32,
+                    volley_shell,
+                    citadels,
+                    bounces,
+                    overpens,
                 ));
             }
         }
 
-        // Resolve automatic secondary batteries (Ch. 05 L15): engage closest spotted enemy
-        // within secondary range, prioritizing approaching DDs/CLs.
-        let mut secondary_shooters: Vec<u32> = Vec::new();
-        for att in &shooters {
-            if !att.alive
-                || att.disengaged
-                || att.is_merchant
-                || is_severe_fire_shutdown(att.fire_stacks)
-                || att.design.hull.secondary_barrels == 0
-                || att.design.hull.secondary_gun_id.is_empty()
-            {
-                continue;
-            }
-            let Ok(sec_gun) = self.reg.gun(&att.design.hull.secondary_gun_id) else {
-                continue;
-            };
-            if pulse == 6 && sec_gun.shots_per_barrel < 2 {
-                continue;
-            }
-            let sec_target = shooters
-                .iter()
-                .filter(|e| {
-                    e.side != att.side
-                        && e.alive
-                        && !e.disengaged
-                        && self.state.intel[att.side]
-                            .get(&e.id)
-                            .copied()
-                            .unwrap_or(DetectionTier::Undetected)
-                            == DetectionTier::Tier2Spotted
-                        && {
-                            let d = att.pos.distance(e.pos);
-                            d > 0 && d <= sec_gun.max_range_hex
-                        }
-                })
-                .min_by_key(|e| {
-                    let prio = match e.design.hull.ship_class {
-                        ShipClass::DD => 0u32,
-                        ShipClass::CL => 1,
-                        _ => 2,
-                    };
-                    (prio, att.pos.distance(e.pos))
-                });
-            let Some(tgt) = sec_target else {
-                continue;
-            };
-            let range = att.pos.distance(tgt.pos);
-            let smoke_pen = self.state.mist.smoke_gunnery_penalty(att.pos, tgt.pos, false);
-            let broadside_barrels = (att.design.hull.secondary_barrels / 2).max(1);
-            let ctx = ShotContext {
-                range_hex: range,
-                attacker_class: att.design.hull.ship_class,
-                target_class: tgt.design.hull.ship_class,
-                target_belt_mm: tgt.design.belt_armor_mm,
-                target_deck_mm: tgt.design.deck_armor_mm,
-                target_flash_protection: tgt.design.flash_protection,
-                target_anti_flash_upgrade: tgt.design.has_anti_flash_upgrade,
-                aspect_obliquity_cos: FiringArc::aspect_obliquity_cos(
-                    tgt.facing,
-                    tgt.pos.bearing_to(att.pos),
-                ),
-                straddle_bonus: 0.0,
-                air_spot_bonus: 0.0,
-                enhanced_fc: false,
-                weather: self.state.weather,
-                smoke_acc_penalty: smoke_pen,
-                attacker_turning: att.turning_cooldown_pulses > 0,
-                attacker_flank: att.telegraph == Telegraph::Flank,
-                attacker_fc_damaged: att.fc_damage_turns > 0,
-                crossing_t_bonus: false,
-                multi_ship_penalty: 0.0,
-                target_speed_hex: tgt.speed_hex,
-                shell_pref: ShellPreference::Auto,
-            };
-            secondary_shooters.push(att.id);
-            let mut sec_hits: u8 = 0;
-            for _ in 0..broadside_barrels {
-                self.state.stats.shots_fired += 1;
-                let res = resolve_shell(&mut self.rng, sec_gun, &ctx);
-                if res.hit {
-                    sec_hits = sec_hits.saturating_add(1);
-                    damage_queue.push((att.id, tgt.id, att.side, res));
+        // Resolve independent Port/Starboard secondary batteries on P2, P4, P6
+        let mut secondary_shooters: Vec<(u32, Vec<u32>)> = Vec::new();
+        if secondary_fires_on_pulse(pulse) {
+            for att in &shooters {
+                if !att.alive
+                    || att.disengaged
+                    || att.is_merchant
+                    || att.cease_fire_active
+                    || att.secondary_stance == SecondaryStance::HoldFire
+                    || is_severe_fire_shutdown(att.fire_stacks)
+                    || att.design.hull.secondary_gun_id.is_empty()
+                {
+                    continue;
                 }
-            }
-            if broadside_barrels > 0 {
-                salvo_events.push((
-                    att.id,
-                    tgt.id,
-                    att.pos,
-                    tgt.pos,
-                    broadside_barrels.min(255) as u8,
-                    sec_hits,
-                    true,
-                    sec_gun.caliber_mm.round() as u32,
-                ));
+                let Ok(sec_gun) = self.reg.gun(&att.design.hull.secondary_gun_id) else {
+                    continue;
+                };
+                let sec_range = secondary_effective_range(sec_gun.caliber_mm, sec_gun.max_range_hex);
+                let mut engaged_targets: Vec<u32> = Vec::new();
+
+                for (side, side_barrels) in [
+                    (TorpedoSide::Port, att.secondary_battery.port.operational),
+                    (
+                        TorpedoSide::Starboard,
+                        att.secondary_battery.starboard.operational,
+                    ),
+                ] {
+                    if side_barrels == 0 {
+                        continue;
+                    }
+                    let candidates: Vec<&ShipState> = shooters
+                        .iter()
+                        .filter(|e| {
+                            e.side != att.side
+                                && e.alive
+                                && !e.disengaged
+                                && self.state.intel[att.side]
+                                    .get(&e.id)
+                                    .copied()
+                                    .unwrap_or(DetectionTier::Undetected)
+                                    == DetectionTier::Tier2Spotted
+                                && {
+                                    let d = att.pos.distance(e.pos);
+                                    d > 0 && d <= sec_range
+                                }
+                                && broadside_side_for_dir12(
+                                    att.facing,
+                                    Dir12::from_bearing(att.pos, e.pos),
+                                    false,
+                                ) == Some(side)
+                        })
+                        .collect();
+                    let priority_tgt = if att.secondary_stance == SecondaryStance::PriorityTarget {
+                        att.secondary_priority_target
+                            .and_then(|pid| candidates.iter().copied().find(|e| e.id == pid))
+                    } else {
+                        None
+                    };
+                    let chosen = priority_tgt.or_else(|| {
+                        candidates.into_iter().min_by_key(|e| {
+                            let prio = match e.design.hull.ship_class {
+                                ShipClass::DD => 0u32,
+                                ShipClass::CL => 1,
+                                _ => 2,
+                            };
+                            (prio, att.pos.distance(e.pos))
+                        })
+                    });
+                    let Some(tgt) = chosen else {
+                        continue;
+                    };
+                    let range = att.pos.distance(tgt.pos);
+                    let smoke_pen = self.state.mist.smoke_gunnery_penalty(att.pos, tgt.pos, false);
+                    let ctx = ShotContext {
+                        range_hex: range,
+                        attacker_class: att.design.hull.ship_class,
+                        target_class: tgt.design.hull.ship_class,
+                        target_belt_mm: tgt.design.belt_armor_mm,
+                        target_deck_mm: tgt.design.deck_armor_mm,
+                        target_flash_protection: tgt.design.flash_protection,
+                        target_anti_flash_upgrade: tgt.design.has_anti_flash_upgrade,
+                        aspect_obliquity_cos: FiringArc::aspect_obliquity_cos(
+                            tgt.facing,
+                            tgt.pos.bearing_to(att.pos),
+                        ),
+                        straddle_bonus: 0.0,
+                        air_spot_bonus: 0.0,
+                        enhanced_fc: false,
+                        weather: self.state.weather,
+                        smoke_acc_penalty: smoke_pen,
+                        attacker_turning: att.turning_cooldown_pulses > 0,
+                        attacker_flank: att.telegraph == Telegraph::Flank,
+                        attacker_fc_damaged: att.fc_damage_turns > 0,
+                        crossing_t_bonus: false,
+                        multi_ship_penalty: 0.0,
+                        target_speed_hex: tgt.speed_hex,
+                        shell_pref: ShellPreference::Auto,
+                    };
+                    if !engaged_targets.contains(&tgt.id) {
+                        engaged_targets.push(tgt.id);
+                    }
+                    let mut sec_hits: u8 = 0;
+                    let mut sec_shell: Option<ShellType> = None;
+                    let mut sec_cit: u8 = 0;
+                    let mut sec_bounce: u8 = 0;
+                    let mut sec_over: u8 = 0;
+                    for _ in 0..side_barrels {
+                        self.state.stats.shots_fired += 1;
+                        let res = resolve_shell(&mut self.rng, sec_gun, &ctx);
+                        if sec_shell.is_none() {
+                            sec_shell = Some(res.shell_type);
+                        }
+                        if res.hit {
+                            sec_hits = sec_hits.saturating_add(1);
+                            match res.outcome {
+                                crate::ballistics::PenOutcome::CitadelPenetration => {
+                                    sec_cit = sec_cit.saturating_add(1);
+                                }
+                                crate::ballistics::PenOutcome::BounceOrShatter => {
+                                    sec_bounce = sec_bounce.saturating_add(1);
+                                }
+                                crate::ballistics::PenOutcome::Overpenetration => {
+                                    sec_over = sec_over.saturating_add(1);
+                                }
+                                _ => {}
+                            }
+                            damage_queue.push((att.id, tgt.id, att.side, att.pos, res));
+                        }
+                    }
+                    salvo_events.push((
+                        att.id,
+                        tgt.id,
+                        att.pos,
+                        tgt.pos,
+                        side_barrels,
+                        sec_hits,
+                        true,
+                        sec_gun.caliber_mm.round() as u32,
+                        sec_shell,
+                        sec_cit,
+                        sec_bounce,
+                        sec_over,
+                    ));
+                }
+
+                if !engaged_targets.is_empty() {
+                    secondary_shooters.push((att.id, engaged_targets));
+                }
             }
         }
 
         // Emit structured GunSalvo events for VFX (sanitized per side in view_for)
-        for (att_id, tgt_id, att_pos, tgt_pos, shots, hits, is_secondary, caliber_mm) in
-            salvo_events
+        for (
+            att_id,
+            tgt_id,
+            att_pos,
+            tgt_pos,
+            shots,
+            hits,
+            is_secondary,
+            caliber_mm,
+            shell_type,
+            citadels,
+            bounces,
+            overpens,
+        ) in salvo_events
         {
             self.log_event(
                 pulse,
@@ -3008,6 +3230,10 @@ impl BattleEngine {
                     hits,
                     is_secondary,
                     caliber_mm,
+                    shell_type,
+                    citadels,
+                    bounces,
+                    overpens,
                 }),
             );
         }
@@ -3032,7 +3258,13 @@ impl BattleEngine {
                     let air_mult = if air_spotted { 2.0 } else { 1.0 };
                     // Ch. 02 L76: Concentrated fire speeds straddle establishment by +10%
                     let conc_mult = if s.concentrated_fire_this_turn { 1.10 } else { 1.0 };
-                    let step = base_step * air_mult * conc_mult;
+                    // HalfSalvo staggered ranging builds straddle 50% faster
+                    let salvo_mult = if s.salvo_mode == SalvoMode::HalfSalvo && s.main_turrets.len() >= 2 {
+                        1.5
+                    } else {
+                        1.0
+                    };
+                    let step = base_step * air_mult * conc_mult * salvo_mult;
                     let prev = s.straddle_bonus;
                     let mut next_bonus = (prev + step).min(0.16);
                     if tgt_in_light_smoke && !air_spotted {
@@ -3051,17 +3283,20 @@ impl BattleEngine {
                 }
             }
         }
-        for sid in secondary_shooters {
+        for (sid, targets) in secondary_shooters {
             if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == sid) {
                 s.fired_flash_pulses = s.fired_flash_pulses.max(2);
                 s.fired_recently = true;
+                s.last_secondary_targets = targets;
             }
         }
 
         // Apply all hits simultaneously
         let mut mag_det_events: Vec<(u32, u32, Hex, f64, String)> = Vec::new();
         let mut boiler_smoke_hexes: Vec<Hex> = Vec::new();
-        for (att_id, tid, _att_side, res) in damage_queue {
+        let mut turret_dmg_events: Vec<(u32, String, bool)> = Vec::new();
+        let mut secondary_dmg_events: Vec<(u32, TorpedoSide, bool)> = Vec::new();
+        for (att_id, tid, _att_side, att_pos, res) in damage_queue {
             self.state.stats.hits += 1;
             let mut sunk_side: Option<usize> = None;
             let mut sunk_merchant = false;
@@ -3103,6 +3338,7 @@ impl BattleEngine {
                     );
                 }
 
+                let mut burned_out_turret = false;
                 if let Some(crit) = res.crit {
                     if res.outcome == crate::ballistics::PenOutcome::CitadelPenetration {
                         self.state.stats.citadels += 1;
@@ -3124,16 +3360,50 @@ impl BattleEngine {
                             ));
                         }
                         CritKind::TurretBurnout => {
-                            if tgt.fore_turrets_ok > 0 && tgt.aft_turrets_ok > 0 {
-                                if self.rng.chance(0.5) {
+                            burned_out_turret = true;
+                            if tgt.main_turrets.is_empty() {
+                                if tgt.fore_turrets_ok > 0 && tgt.aft_turrets_ok > 0 {
+                                    if self.rng.chance(0.5) {
+                                        tgt.fore_turrets_ok -= 1;
+                                    } else {
+                                        tgt.aft_turrets_ok -= 1;
+                                    }
+                                } else if tgt.fore_turrets_ok > 0 {
                                     tgt.fore_turrets_ok -= 1;
-                                } else {
+                                } else if tgt.aft_turrets_ok > 0 {
                                     tgt.aft_turrets_ok -= 1;
                                 }
-                            } else if tgt.fore_turrets_ok > 0 {
-                                tgt.fore_turrets_ok -= 1;
-                            } else if tgt.aft_turrets_ok > 0 {
-                                tgt.aft_turrets_ok -= 1;
+                            } else {
+                                let op_indices: Vec<usize> = tgt
+                                    .main_turrets
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, t)| t.status == TurretStatus::Operational)
+                                    .map(|(i, _)| i)
+                                    .collect();
+                                let candidate_indices = if !op_indices.is_empty() {
+                                    op_indices
+                                } else {
+                                    tgt.main_turrets
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, t)| {
+                                            matches!(t.status, TurretStatus::Jammed { .. })
+                                        })
+                                        .map(|(i, _)| i)
+                                        .collect()
+                                };
+                                if !candidate_indices.is_empty() {
+                                    let pick = candidate_indices[self
+                                        .rng
+                                        .range_u32(0, (candidate_indices.len() - 1) as u32)
+                                        as usize];
+                                    let label = tgt.main_turrets[pick].label.clone();
+                                    tgt.main_turrets[pick].status = TurretStatus::Destroyed;
+                                    tgt.main_turrets[pick].traverse_pulses_left = 0;
+                                    tgt.sync_turret_counts();
+                                    turret_dmg_events.push((tid, label, true));
+                                }
                             }
                         }
                         CritKind::RudderJam => {
@@ -3182,6 +3452,76 @@ impl BattleEngine {
                         CritKind::StandardCitadel => {}
                     }
                 }
+
+                // Non-catastrophic temporary turret jam & struck-side secondary battery damage
+                if tgt.alive {
+                    let is_he = res.shell_type == ShellType::HE;
+                    let is_normal_pen =
+                        res.outcome == crate::ballistics::PenOutcome::NormalPenetration;
+                    if !burned_out_turret
+                        && !tgt.main_turrets.is_empty()
+                        && ((is_he && self.rng.chance(0.05))
+                            || (!is_he && is_normal_pen && self.rng.chance(0.07)))
+                    {
+                        let op_indices: Vec<usize> = tgt
+                            .main_turrets
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.status == TurretStatus::Operational)
+                            .map(|(i, _)| i)
+                            .collect();
+                        if !op_indices.is_empty() {
+                            let pick = op_indices
+                                [self.rng.range_u32(0, (op_indices.len() - 1) as u32) as usize];
+                            let jam_turns = 1 + self.rng.range_u32(0, 1) as u8;
+                            let label = tgt.main_turrets[pick].label.clone();
+                            tgt.main_turrets[pick].status = TurretStatus::Jammed {
+                                turns_left: jam_turns,
+                            };
+                            tgt.main_turrets[pick].traverse_pulses_left = 0;
+                            tgt.sync_turret_counts();
+                            turret_dmg_events.push((tid, label, false));
+                        }
+                    }
+
+                    let sec_hit_chance = if is_he {
+                        0.14
+                    } else if is_normal_pen {
+                        0.08
+                    } else {
+                        0.0
+                    };
+                    if sec_hit_chance > 0.0 && self.rng.chance(sec_hit_chance) {
+                        let struck_side = broadside_side_for_dir12(
+                            tgt.facing,
+                            Dir12::from_bearing(tgt.pos, att_pos),
+                            false,
+                        );
+                        let chosen_side = match struck_side {
+                            Some(s) => s,
+                            None if tgt.secondary_battery.port.operational > 0 => TorpedoSide::Port,
+                            None => TorpedoSide::Starboard,
+                        };
+                        let side_state = match chosen_side {
+                            TorpedoSide::Port => &mut tgt.secondary_battery.port,
+                            TorpedoSide::Starboard => &mut tgt.secondary_battery.starboard,
+                        };
+                        if side_state.operational > 0 {
+                            side_state.operational -= 1;
+                            let destroyed = !self.rng.chance(0.65);
+                            if destroyed {
+                                side_state.destroyed = side_state.destroyed.saturating_add(1);
+                            } else {
+                                side_state.jammed = side_state.jammed.saturating_add(1);
+                                let repair_t = 1 + self.rng.range_u32(0, 1) as u8;
+                                side_state.jam_repair_turns =
+                                    side_state.jam_repair_turns.max(repair_t);
+                            }
+                            secondary_dmg_events.push((tid, chosen_side, destroyed));
+                        }
+                    }
+                }
+
                 tgt.sync_speed();
                 if tgt.alive && (tgt.structure <= 0.0 || tgt.buoyancy <= 0.0) {
                     tgt.alive = false;
@@ -3196,6 +3536,46 @@ impl BattleEngine {
                 self.state.convoy_sunk_count += 1;
                 self.state.sides[1].vp += 150;
             }
+        }
+
+        for (ship_id, turret_label, destroyed) in turret_dmg_events {
+            self.log_event(
+                pulse,
+                "turret_damaged",
+                format!(
+                    "Ship #{ship_id} turret {turret_label} {}",
+                    if destroyed { "destroyed" } else { "jammed" }
+                ),
+                Some(ship_id),
+                None,
+                if destroyed { "destroyed" } else { "jammed" },
+                None,
+                Some(LogEventPayload::TurretDamaged {
+                    ship_id,
+                    turret_label,
+                    destroyed,
+                }),
+            );
+        }
+        for (ship_id, side, destroyed) in secondary_dmg_events {
+            self.log_event(
+                pulse,
+                "secondary_damaged",
+                format!(
+                    "Ship #{ship_id} {:?} secondary {}",
+                    side,
+                    if destroyed { "destroyed" } else { "jammed" }
+                ),
+                Some(ship_id),
+                None,
+                if destroyed { "destroyed" } else { "jammed" },
+                None,
+                Some(LogEventPayload::SecondaryDamaged {
+                    ship_id,
+                    side,
+                    destroyed,
+                }),
+            );
         }
 
         for h in boiler_smoke_hexes {
@@ -3390,6 +3770,33 @@ impl BattleEngine {
             repair_step(&mut self.rng, &mut s.boiler_damage_turns, 0.85);
             repair_step(&mut self.rng, &mut s.fc_damage_turns, 0.85);
             repair_step(&mut self.rng, &mut s.flight_deck_damaged_turns, 0.80);
+
+            // Repair jammed main turrets (DC PropulsionAndFc priority accelerates repair)
+            let mut turret_repaired = false;
+            for t in &mut s.main_turrets {
+                if let TurretStatus::Jammed { turns_left } = &mut t.status {
+                    repair_step(&mut self.rng, turns_left, 0.80);
+                    if *turns_left == 0 {
+                        t.status = TurretStatus::Operational;
+                        turret_repaired = true;
+                    }
+                }
+            }
+            if turret_repaired {
+                s.sync_turret_counts();
+            }
+
+            // Repair jammed secondary battery barrels per broadside
+            for side_state in [&mut s.secondary_battery.port, &mut s.secondary_battery.starboard] {
+                if side_state.jammed > 0 {
+                    repair_step(&mut self.rng, &mut side_state.jam_repair_turns, 0.85);
+                    if side_state.jam_repair_turns == 0 {
+                        side_state.operational =
+                            side_state.operational.saturating_add(side_state.jammed);
+                        side_state.jammed = 0;
+                    }
+                }
+            }
 
             // Auto-expire ship smoke generator after its active turn (fixes infinite smoke bug!)
             if s.smoke_active {

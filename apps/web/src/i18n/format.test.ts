@@ -45,7 +45,15 @@ const ALL_PAYLOADS: LogEventPayload[] = [
     hits: 2,
     is_secondary: false,
     caliber_mm: 381,
+    shell_type: "AP",
+    citadels: 1,
+    bounces: 1,
+    overpens: 0,
   },
+  { type: "turret_damaged", ship_id: 1, turret_label: "A", destroyed: false },
+  { type: "turret_damaged", ship_id: 1, turret_label: "X", destroyed: true },
+  { type: "secondary_damaged", ship_id: 1, side: "Port", destroyed: false },
+  { type: "secondary_damaged", ship_id: 12, side: "Starboard", destroyed: true },
   { type: "air_shot_down_by_aa", flight_id: 21, target_ship_id: 12 },
   { type: "air_repelled_by_aa", flight_id: 21, target_ship_id: 12 },
   { type: "fighter_shot_down_flight", fighter_id: 30, target_flight_id: 21 },
@@ -158,6 +166,8 @@ describe("formatPulseEvent structured combat logs", () => {
 
   it("assigns semantic tones to combat log events", () => {
     expect(getPulseEventTone(wrap({ type: "collision", ship_a_id: 1, ship_b_id: 2 }))).toBe("danger");
+    expect(getPulseEventTone(wrap({ type: "turret_damaged", ship_id: 1, turret_label: "A", destroyed: false }))).toBe("danger");
+    expect(getPulseEventTone(wrap({ type: "secondary_damaged", ship_id: 1, side: "Port", destroyed: true }))).toBe("danger");
     expect(getPulseEventTone(wrap({ type: "torpedo_launch", ship_id: 1, spread_id: 5, count: 3 }))).toBe("torpedo");
     expect(getPulseEventTone(wrap({ type: "torpedo_dud", spread_id: 5, target_ship_id: 2, friendly_fire: false }))).toBe("torpedo");
     expect(
