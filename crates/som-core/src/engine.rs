@@ -914,6 +914,10 @@ impl BattleEngine {
                 None,
                 "",
                 None,
+                Some(LogEventPayload::StarShell {
+                    ship_id: sid,
+                    radius,
+                }),
             );
         }
 
@@ -1031,6 +1035,12 @@ impl BattleEngine {
                         None,
                         "",
                         Some(side),
+                        Some(LogEventPayload::EmergencyOrder {
+                            side,
+                            ship_id: ord.ship_id,
+                            action: ord.action,
+                            cp_cost: cost,
+                        }),
                     );
                 }
                 if let Some((sid, dir, mode)) = torp_spawn {
@@ -1203,6 +1213,7 @@ impl BattleEngine {
                 None,
                 "",
                 Some(side),
+                Some(LogEventPayload::FormationDetached { ship_id: sid }),
             );
         }
 
@@ -1432,7 +1443,22 @@ impl BattleEngine {
             } else {
                 None
             };
-            self.log_event(pulse, kind, msg, Some(sid), None, "", vis);
+            let payload = match kind {
+                "convoy_escaped" => LogEventPayload::ConvoyEscaped {
+                    ship_id: sid,
+                    ship_name: name,
+                    vp: 120,
+                },
+                "breakthrough_escaped" => LogEventPayload::BreakthroughEscaped {
+                    ship_id: sid,
+                    ship_name: name,
+                },
+                _ => LogEventPayload::Disengaged {
+                    ship_id: sid,
+                    ship_name: name,
+                },
+            };
+            self.log_event(pulse, kind, msg, Some(sid), None, "", vis, Some(payload));
         }
     }
 
@@ -1514,6 +1540,10 @@ impl BattleEngine {
             Some(id_b),
             "",
             vis,
+            Some(LogEventPayload::Collision {
+                ship_a_id: id_a,
+                ship_b_id: id_b,
+            }),
         );
     }
 
@@ -1591,6 +1621,10 @@ impl BattleEngine {
             None,
             "",
             Some(side),
+            Some(LogEventPayload::TorpedoLaunch {
+                ship_id: source_ship_id,
+                spread_id: id,
+            }),
         );
     }
 
@@ -1635,6 +1669,10 @@ impl BattleEngine {
             None,
             "",
             None,
+            Some(LogEventPayload::AerialTorpedoDrop {
+                flight_id: source_flight_id,
+                spread_id: id,
+            }),
         );
     }
 
@@ -1778,6 +1816,11 @@ impl BattleEngine {
                 Some(tid),
                 "",
                 None,
+                Some(LogEventPayload::TorpedoHit {
+                    spread_id,
+                    target_ship_id: tid,
+                    hits: landed,
+                }),
             );
         }
     }
@@ -1922,10 +1965,12 @@ impl BattleEngine {
             .collect();
 
         struct AirLogEntry {
+            kind: &'static str,
             msg: String,
             sid: Option<u32>,
             tid: Option<u32>,
             vis: Option<usize>,
+            payload: LogEventPayload,
         }
         let mut recovered_flights: Vec<(u32, AirKind)> = Vec::new();
         let mut torp_drops: Vec<(usize, u32, Hex, Facing)> = Vec::new();
@@ -2009,19 +2054,29 @@ impl BattleEngine {
                                 if f.strength == 0 {
                                     f.active = false;
                                     air_logs.push(AirLogEntry {
+                                        kind: "air_shot_down_by_aa",
                                         msg: format!("Torpedo flight #{} shot down by AA fire", f.id),
                                         sid: Some(f.id),
                                         tid: Some(target_ship_id),
                                         vis: None,
+                                        payload: LogEventPayload::AirShotDownByAa {
+                                            flight_id: f.id,
+                                            target_ship_id,
+                                        },
                                     });
                                 } else if self.rng.chance(repel_p) {
                                     f.torpedo_loaded = false;
                                     f.mission = AirMission::ReturnToCarrier;
                                     air_logs.push(AirLogEntry {
+                                        kind: "air_repelled_by_aa",
                                         msg: format!("Torpedo flight #{} repelled by AA fire", f.id),
                                         sid: Some(f.id),
                                         tid: Some(target_ship_id),
                                         vis: None,
+                                        payload: LogEventPayload::AirRepelledByAa {
+                                            flight_id: f.id,
+                                            target_ship_id,
+                                        },
                                     });
                                 } else {
                                     let drop_dir = f.pos.bearing_to(tpos);
@@ -2061,20 +2116,30 @@ impl BattleEngine {
                         if target.strength == 0 {
                             target.active = false;
                             air_logs.push(AirLogEntry {
+                                kind: "fighter_shot_down_flight",
                                 msg: format!("Fighter flight #{fid} shot down enemy flight #{}", target.id),
                                 sid: Some(fid),
                                 tid: Some(target.id),
                                 vis: None,
+                                payload: LogEventPayload::FighterShotDownFlight {
+                                    fighter_id: fid,
+                                    target_flight_id: target.id,
+                                },
                             });
                         } else {
                             // Force enemy recon/torpedo flight to abort mission and RTB
                             target.torpedo_loaded = false;
                             target.mission = AirMission::ReturnToCarrier;
                             air_logs.push(AirLogEntry {
+                                kind: "fighter_drove_off_flight",
                                 msg: format!("Fighter flight #{fid} drove off enemy flight #{}", target.id),
                                 sid: Some(fid),
                                 tid: Some(target.id),
                                 vis: None,
+                                payload: LogEventPayload::FighterDroveOffFlight {
+                                    fighter_id: fid,
+                                    target_flight_id: target.id,
+                                },
                             });
                         }
                     }
@@ -2098,12 +2163,13 @@ impl BattleEngine {
         for entry in air_logs {
             self.log_event(
                 pulse,
-                "air_combat",
+                entry.kind,
                 entry.msg,
                 entry.sid,
                 entry.tid,
                 "",
                 entry.vis,
+                Some(entry.payload),
             );
         }
     }
@@ -2738,6 +2804,12 @@ impl BattleEngine {
                 Some(tid),
                 "hood_event",
                 None,
+                Some(LogEventPayload::MagazineDetonation {
+                    ship_id: tid,
+                    ship_name: name,
+                    attacker_id: Some(att_id),
+                    from_fire: false,
+                }),
             );
         }
     }
@@ -3007,6 +3079,12 @@ impl BattleEngine {
                 Some(sid),
                 "fire_detonation",
                 None,
+                Some(LogEventPayload::MagazineDetonation {
+                    ship_id: sid,
+                    ship_name: name,
+                    attacker_id: None,
+                    from_fire: true,
+                }),
             );
         }
 
@@ -3168,6 +3246,7 @@ impl BattleEngine {
         target_id: Option<u32>,
         detail: &str,
         visible_to_side: Option<usize>,
+        payload: Option<LogEventPayload>,
     ) {
         self.state.events.push(PulseEvent {
             turn: self.state.turn,
@@ -3178,6 +3257,7 @@ impl BattleEngine {
             target_id,
             detail: detail.to_string(),
             visible_to_side,
+            payload,
         });
     }
 }

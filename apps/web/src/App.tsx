@@ -54,6 +54,11 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    document.documentElement.lang = lang;
+    document.title = `${dict.appTitle} · ${dict.appSubtitle}`;
+  }, [lang, dict.appTitle, dict.appSubtitle]);
+
+  useEffect(() => {
     if (!import.meta.env.PROD) return;
     return startVersionWatcher(__APP_VERSION__, (nextVersion) => {
       setUpdateVersion(nextVersion);

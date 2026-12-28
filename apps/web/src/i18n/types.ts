@@ -265,6 +265,7 @@ export interface TranslationDict {
   shipClasses: Record<string, string>;
   crits: Record<string, string>;
   interruptTriggers: Record<string, string>;
+  logEvents: Record<string, string>;
   hulls: Record<string, string>;
   guns: Record<string, string>;
   torpedoes: Record<string, string>;

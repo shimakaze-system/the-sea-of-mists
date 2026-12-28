@@ -325,6 +325,29 @@ export type InterruptTrigger =
   | { CriticalModuleHit: { ship_id: number; crit: CritKind } }
   | { FireDangerWarning: { ship_id: number; fire_stacks: number } };
 
+export type LogEventPayload =
+  | { type: "star_shell"; ship_id: number; radius: number }
+  | { type: "emergency_order"; side: number; ship_id: number; action: EmergencyAction; cp_cost: number }
+  | { type: "formation_detached"; ship_id: number }
+  | { type: "convoy_escaped"; ship_id: number; ship_name: string; vp: number }
+  | { type: "breakthrough_escaped"; ship_id: number; ship_name: string }
+  | { type: "disengaged"; ship_id: number; ship_name: string }
+  | { type: "collision"; ship_a_id: number; ship_b_id: number }
+  | { type: "torpedo_launch"; ship_id: number; spread_id: number }
+  | { type: "aerial_torpedo_drop"; flight_id: number; spread_id: number }
+  | { type: "torpedo_hit"; spread_id: number; target_ship_id: number; hits: number }
+  | { type: "air_shot_down_by_aa"; flight_id: number; target_ship_id: number }
+  | { type: "air_repelled_by_aa"; flight_id: number; target_ship_id: number }
+  | { type: "fighter_shot_down_flight"; fighter_id: number; target_flight_id: number }
+  | { type: "fighter_drove_off_flight"; fighter_id: number; target_flight_id: number }
+  | {
+      type: "magazine_detonation";
+      ship_id: number;
+      ship_name: string;
+      attacker_id: number | null;
+      from_fire: boolean;
+    };
+
 export interface PulseEvent {
   turn: number;
   pulse: number;
@@ -334,6 +357,7 @@ export interface PulseEvent {
   target_id: number | null;
   detail: string;
   visible_to_side: number | null;
+  payload?: LogEventPayload | null;
 }
 
 export interface BattleStats {
