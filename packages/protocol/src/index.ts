@@ -555,12 +555,14 @@ export interface ShipOrder {
   telegraph?: Telegraph | null;
   turn?: TurnCmd;
   primary_target?: number | null;
+  clear_primary_target?: boolean;
   cease_fire?: boolean;
   secondary_target?: number | null;
   shell_pref?: ShellPreference | null;
   salvo_mode?: SalvoMode | null;
   secondary_stance?: SecondaryStance | null;
   secondary_priority_target?: number | null;
+  clear_secondary_priority_target?: boolean;
   launch_torpedo?: [number, TorpedoSpreadMode, number] | null;
   launch_torpedoes?: TorpedoLaunchOrder[];
   emit_smoke?: boolean | null;

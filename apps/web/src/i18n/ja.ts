@@ -250,6 +250,7 @@ export const ja: TranslationDict = {
   turretTraversingTag: "旋回中",
   hullPreviewTitle: "艦体装備状況",
   hullPreviewIdleHint: "ホバーで詳細 · 魚雷/副砲クリックで操作",
+  flightDeckDamagedLabel: "飛行甲板損傷",
   armorZoneLabels: {
     belt: "舷側貫徹",
     deck: "甲板貫徹",

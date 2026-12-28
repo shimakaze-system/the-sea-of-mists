@@ -594,19 +594,31 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         turn: "None",
         primary_target: selectedShip.primary_target,
         secondary_target: selectedShip.secondary_target,
+        cease_fire: Boolean(selectedShip.cease_fire_active),
         shell_pref: selectedShip.shell_pref,
+        salvo_mode: selectedShip.salvo_mode,
+        secondary_stance: selectedShip.secondary_stance,
+        secondary_priority_target: selectedShip.secondary_priority_target,
         dc_priority: selectedShip.dc_priority,
       })
     : { ship_id: -1 };
 
   const patchOrder = (shipId: number, patch: Partial<ShipOrder>) => {
-    setShipOrders((prev) => ({
-      ...prev,
-      [shipId]: {
-        ...(prev[shipId] ?? { ship_id: shipId }),
-        ...patch,
-      },
-    }));
+    setShipOrders((prev) => {
+      const existing = prev[shipId];
+      const ship = view?.friendly_ships.find((s) => s.id === shipId);
+      const base: ShipOrder = existing ?? {
+        ship_id: shipId,
+        cease_fire: Boolean(ship?.cease_fire_active),
+      };
+      return {
+        ...prev,
+        [shipId]: {
+          ...base,
+          ...patch,
+        },
+      };
+    });
   };
 
   const handleSelectShip = (id: number) => {
@@ -615,7 +627,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       setInterruptMenuShipId((prev) => (prev === id ? null : id));
       setInterruptSubMode("menu");
       setHoveredEmergencyAction(null);
-    } else if (planningAimMode === "torpedo") {
+    } else if (planningAimMode === "torpedo" || planningAimMode === "secondary_target") {
       setPlanningAimMode("move");
     }
   };
@@ -813,12 +825,16 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     if (!view) return map;
     for (const s of view.friendly_ships) {
       const ord = shipOrders[s.id];
+      const isCeaseFire =
+        ord?.cease_fire !== undefined ? Boolean(ord.cease_fire) : Boolean(s.cease_fire_active);
       map[s.id] = {
-        primary: ord?.cease_fire
+        primary: isCeaseFire
           ? null
-          : ord?.primary_target !== undefined
+          : ord?.primary_target !== undefined && ord.primary_target !== null
             ? ord.primary_target
-            : s.primary_target,
+            : ord?.clear_primary_target
+              ? null
+              : s.primary_target,
         secondary: ord?.secondary_target !== undefined ? ord.secondary_target : s.secondary_target,
       };
     }
@@ -832,14 +848,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const map: Record<number, { stance: SecondaryStance; priorityTarget: number | null }> = {};
     if (!view) return map;
     for (const s of view.friendly_ships) {
+      if (s.design.hull.secondary_barrels <= 0) {
+        map[s.id] = { stance: "HoldFire", priorityTarget: null };
+        continue;
+      }
       const ord = shipOrders[s.id];
-      const stance: SecondaryStance = ord?.cease_fire
+      const isCeaseFire =
+        ord?.cease_fire !== undefined ? Boolean(ord.cease_fire) : Boolean(s.cease_fire_active);
+      const stance: SecondaryStance = isCeaseFire
         ? "HoldFire"
         : (ord?.secondary_stance ?? s.secondary_stance ?? "Auto");
       const priorityTarget =
-        ord?.secondary_priority_target !== undefined
+        ord?.secondary_priority_target !== undefined && ord.secondary_priority_target !== null
           ? ord.secondary_priority_target
-          : (s.secondary_priority_target ?? null);
+          : ord?.clear_secondary_priority_target
+            ? null
+            : (s.secondary_priority_target ?? null);
       map[s.id] = { stance, priorityTarget };
     }
     return map;
@@ -1678,10 +1702,16 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 handleSelectShip(sid);
               }}
               onSelectSecondaryEnemy={(enemyId) => {
-                if (selectedShip && phaseKind === "planning") {
+                if (
+                  selectedShip &&
+                  phaseKind === "planning" &&
+                  !submittedWait &&
+                  selectedShip.design.hull.secondary_barrels > 0
+                ) {
                   patchOrder(selectedShip.id, {
                     secondary_stance: "PriorityTarget",
                     secondary_priority_target: enemyId,
+                    clear_secondary_priority_target: false,
                   });
                   setPlanningAimMode("move");
                 }
@@ -1694,19 +1724,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   setHoveredEmergencyAction(null);
                   return;
                 }
-                if (selectedShip && phaseKind === "planning") {
-                  patchOrder(selectedShip.id, { primary_target: enemyId, cease_fire: false });
+                if (selectedShip && phaseKind === "planning" && !submittedWait) {
+                  patchOrder(selectedShip.id, {
+                    primary_target: enemyId,
+                    clear_primary_target: false,
+                    cease_fire: false,
+                  });
                   setInspectedEnemyId(enemyId);
                   return;
                 }
                 setInspectedEnemyId((prev) => (prev === enemyId ? null : enemyId));
               }}
               onSelectMoveOption={(opt) => {
-                if (!selectedShip) return;
+                if (!selectedShip || submittedWait) return;
                 patchOrder(selectedShip.id, { telegraph: opt.telegraph, turn: opt.turn });
               }}
               onConfirmTorpedoDir={(dir12) => {
-                if (phaseKind === "planning" && selectedShip) {
+                if (phaseKind === "planning" && selectedShip && !submittedWait) {
                   const pose = getPredictedLaunchPose(
                     selectedShip,
                     shipOrders[selectedShip.id],
@@ -2176,6 +2210,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <ShipPixelHullPreview
                   ship={selectedShip}
                   dict={dict}
+                  salvoModeOverride={currentOrder.salvo_mode ?? selectedShip.salvo_mode ?? "FullSalvo"}
+                  secondaryStanceOverride={
+                    currentOrder.secondary_stance ?? selectedShip.secondary_stance ?? "Auto"
+                  }
+                  ceaseFireOverride={
+                    currentOrder.cease_fire !== undefined
+                      ? Boolean(currentOrder.cease_fire)
+                      : Boolean(selectedShip.cease_fire_active)
+                  }
                   onToggleTorpedoAim={
                     phaseKind === "planning" &&
                     !submittedWait &&
@@ -2263,12 +2306,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <label className="label">{dict.primaryTargetLabel}</label>
                   <select
                     className="select"
-                    value={currentOrder.primary_target ?? ""}
-                    onChange={(e) =>
-                      patchOrder(selectedShip.id, {
-                        primary_target: e.target.value ? Number(e.target.value) : null,
-                      })
+                    value={
+                      currentOrder.primary_target !== undefined && currentOrder.primary_target !== null
+                        ? currentOrder.primary_target
+                        : currentOrder.clear_primary_target
+                          ? ""
+                          : (selectedShip.primary_target ?? "")
                     }
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : null;
+                      patchOrder(
+                        selectedShip.id,
+                        val !== null
+                          ? { primary_target: val, clear_primary_target: false, cease_fire: false }
+                          : { primary_target: null, clear_primary_target: true },
+                      );
+                    }}
                   >
                     <option value="">{dict.noneOption}</option>
                     {(view?.spotted_enemies ?? []).map((en) => (
@@ -2314,7 +2367,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <label className="row" style={{ cursor: "pointer" }}>
                     <input
                       type="checkbox"
-                      checked={Boolean(currentOrder.cease_fire)}
+                      checked={
+                        currentOrder.cease_fire !== undefined
+                          ? Boolean(currentOrder.cease_fire)
+                          : Boolean(selectedShip.cease_fire_active)
+                      }
                       onChange={(e) => patchOrder(selectedShip.id, { cease_fire: e.target.checked })}
                     />
                     {dict.ceaseFireLabel}
@@ -2338,9 +2395,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   const activeSecStance: SecondaryStance =
                     currentOrder.secondary_stance ?? selectedShip.secondary_stance ?? "Auto";
                   const activeSecTarget =
-                    currentOrder.secondary_priority_target !== undefined
+                    currentOrder.secondary_priority_target !== undefined &&
+                    currentOrder.secondary_priority_target !== null
                       ? currentOrder.secondary_priority_target
-                      : (selectedShip.secondary_priority_target ?? null);
+                      : currentOrder.clear_secondary_priority_target
+                        ? null
+                        : (selectedShip.secondary_priority_target ?? null);
                   const canEdit = phaseKind === "planning" && !submittedWait;
 
                   return (
@@ -2466,10 +2526,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               value={activeSecTarget ?? ""}
                               onChange={(e) => {
                                 const val = e.target.value ? Number(e.target.value) : null;
-                                patchOrder(selectedShip.id, {
-                                  secondary_priority_target: val,
-                                  ...(val !== null ? { secondary_stance: "PriorityTarget" as SecondaryStance } : {}),
-                                });
+                                patchOrder(
+                                  selectedShip.id,
+                                  val !== null
+                                    ? {
+                                        secondary_priority_target: val,
+                                        clear_secondary_priority_target: false,
+                                        secondary_stance: "PriorityTarget" as SecondaryStance,
+                                      }
+                                    : {
+                                        secondary_priority_target: null,
+                                        clear_secondary_priority_target: true,
+                                        ...(activeSecStance === "PriorityTarget"
+                                          ? { secondary_stance: "Auto" as SecondaryStance }
+                                          : {}),
+                                      },
+                                );
                               }}
                             >
                               <option value="">{dict.noneOption}</option>

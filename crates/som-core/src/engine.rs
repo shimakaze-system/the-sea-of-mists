@@ -914,6 +914,11 @@ impl BattleEngine {
                             ship.concentrated_fire_this_turn = false;
                         }
                         ship.primary_target = Some(tgt);
+                    } else if so.clear_primary_target {
+                        ship.primary_target = None;
+                        ship.straddle_bonus = 0.0;
+                        ship.straddle_target = None;
+                        ship.concentrated_fire_this_turn = false;
                     }
                     if let Some(sec) = so.secondary_target {
                         ship.secondary_target = Some(sec);
@@ -928,6 +933,13 @@ impl BattleEngine {
                         ship.secondary_priority_target = Some(ptgt);
                         if so.secondary_stance != Some(SecondaryStance::HoldFire) {
                             ship.secondary_stance = SecondaryStance::PriorityTarget;
+                        }
+                    } else if so.clear_secondary_priority_target {
+                        ship.secondary_priority_target = None;
+                        if ship.secondary_stance == SecondaryStance::PriorityTarget
+                            && so.secondary_stance.is_none()
+                        {
+                            ship.secondary_stance = SecondaryStance::Auto;
                         }
                     }
                     if let Some(smoke_on) = so.emit_smoke {
@@ -1189,6 +1201,9 @@ impl BattleEngine {
                         }
                         EmergencyAction::ShiftFire(tgt) => {
                             ship.primary_target = tgt;
+                            if tgt.is_some() {
+                                ship.cease_fire_active = false;
+                            }
                             ship.straddle_bonus = 0.0;
                             ship.straddle_target = None;
                             ship.concentrated_fire_this_turn = false;
@@ -3294,8 +3309,8 @@ impl BattleEngine {
         // Apply all hits simultaneously
         let mut mag_det_events: Vec<(u32, u32, Hex, f64, String)> = Vec::new();
         let mut boiler_smoke_hexes: Vec<Hex> = Vec::new();
-        let mut turret_dmg_events: Vec<(u32, String, bool)> = Vec::new();
-        let mut secondary_dmg_events: Vec<(u32, TorpedoSide, bool)> = Vec::new();
+        let mut turret_dmg_events: Vec<(usize, u32, String, bool)> = Vec::new();
+        let mut secondary_dmg_events: Vec<(usize, u32, TorpedoSide, bool)> = Vec::new();
         for (att_id, tid, _att_side, att_pos, res) in damage_queue {
             self.state.stats.hits += 1;
             let mut sunk_side: Option<usize> = None;
@@ -3402,7 +3417,7 @@ impl BattleEngine {
                                     tgt.main_turrets[pick].status = TurretStatus::Destroyed;
                                     tgt.main_turrets[pick].traverse_pulses_left = 0;
                                     tgt.sync_turret_counts();
-                                    turret_dmg_events.push((tid, label, true));
+                                    turret_dmg_events.push((tgt.side, tid, label, true));
                                 }
                             }
                         }
@@ -3480,7 +3495,7 @@ impl BattleEngine {
                             };
                             tgt.main_turrets[pick].traverse_pulses_left = 0;
                             tgt.sync_turret_counts();
-                            turret_dmg_events.push((tid, label, false));
+                            turret_dmg_events.push((tgt.side, tid, label, false));
                         }
                     }
 
@@ -3517,7 +3532,7 @@ impl BattleEngine {
                                 side_state.jam_repair_turns =
                                     side_state.jam_repair_turns.max(repair_t);
                             }
-                            secondary_dmg_events.push((tid, chosen_side, destroyed));
+                            secondary_dmg_events.push((tgt.side, tid, chosen_side, destroyed));
                         }
                     }
                 }
@@ -3538,7 +3553,7 @@ impl BattleEngine {
             }
         }
 
-        for (ship_id, turret_label, destroyed) in turret_dmg_events {
+        for (tgt_side, ship_id, turret_label, destroyed) in turret_dmg_events {
             self.log_event(
                 pulse,
                 "turret_damaged",
@@ -3549,7 +3564,7 @@ impl BattleEngine {
                 Some(ship_id),
                 None,
                 if destroyed { "destroyed" } else { "jammed" },
-                None,
+                Some(tgt_side),
                 Some(LogEventPayload::TurretDamaged {
                     ship_id,
                     turret_label,
@@ -3557,7 +3572,7 @@ impl BattleEngine {
                 }),
             );
         }
-        for (ship_id, side, destroyed) in secondary_dmg_events {
+        for (tgt_side, ship_id, side, destroyed) in secondary_dmg_events {
             self.log_event(
                 pulse,
                 "secondary_damaged",
@@ -3569,7 +3584,7 @@ impl BattleEngine {
                 Some(ship_id),
                 None,
                 if destroyed { "destroyed" } else { "jammed" },
-                None,
+                Some(tgt_side),
                 Some(LogEventPayload::SecondaryDamaged {
                     ship_id,
                     side,

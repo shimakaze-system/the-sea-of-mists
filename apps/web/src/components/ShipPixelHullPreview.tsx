@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { MainTurretState, ShipClass, ShipState, TorpedoMountState } from "@som/protocol";
+import type {
+  MainTurretState,
+  SalvoMode,
+  SecondaryStance,
+  ShipClass,
+  ShipState,
+  TorpedoMountState,
+} from "@som/protocol";
 import type { TranslationDict } from "../i18n";
 import {
   getShipMainTurrets,
@@ -10,6 +17,9 @@ import {
 interface ShipPixelHullPreviewProps {
   ship: ShipState;
   dict: TranslationDict;
+  salvoModeOverride?: SalvoMode;
+  secondaryStanceOverride?: SecondaryStance;
+  ceaseFireOverride?: boolean;
   onToggleTorpedoAim?: () => void;
   onCycleSecondaryStance?: () => void;
 }
@@ -118,9 +128,15 @@ function layoutTurretPositions(turrets: MainTurretState[], shape: HullShape): Ar
 export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
   ship,
   dict,
+  salvoModeOverride,
+  secondaryStanceOverride,
+  ceaseFireOverride,
   onToggleTorpedoAim,
   onCycleSecondaryStance,
 }) => {
+  const effSalvo = salvoModeOverride ?? ship.salvo_mode ?? "FullSalvo";
+  const effSecStance = secondaryStanceOverride ?? ship.secondary_stance ?? "Auto";
+  const effCeaseFire = ceaseFireOverride ?? Boolean(ship.cease_fire_active);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitboxesRef = useRef<Hitbox[]>([]);
   const [hoverInfo, setHoverInfo] = useState<string | null>(null);
@@ -270,7 +286,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
         px(g, dx, y, 1, 1, i < Math.ceil(opRatio * dots) ? col : "#6B2E2E");
       }
       const sideLabel = side === "Port" ? dict.torpPortSlot : dict.torpStbdSlot;
-      const stanceLbl = dict.secondaryStances[ship.secondary_stance ?? "Auto"] ?? "Auto";
+      const stanceLbl = dict.secondaryStances[effSecStance] ?? "Auto";
       boxes.push({
         x: startX - 1,
         y: y - 2,
@@ -354,14 +370,14 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
       );
     }
     if (ship.flight_deck_damaged_turns > 0) {
-      drawFault("FD", "#FFB347", `Flight Deck (${ship.flight_deck_damaged_turns}T)`);
+      drawFault("FD", "#FFB347", `${dict.flightDeckDamagedLabel} (${ship.flight_deck_damaged_turns}T)`);
     }
 
     hitboxesRef.current = boxes;
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(off, 0, 0, GRID_W * SCALE, GRID_H * SCALE);
-  }, [ship, dict]);
+  }, [ship, dict, effSecStance]);
 
   const findHit = (e: React.MouseEvent<HTMLCanvasElement>): Hitbox | null => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -383,7 +399,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
           {dict.hullPreviewTitle} · {ship.design.hull.ship_class}
         </span>
         <span style={{ fontSize: 9.5, color: "#9FB3C2" }}>
-          {ship.cease_fire_active ? dict.ceaseFireLabel : dict.salvoModes[ship.salvo_mode ?? "FullSalvo"]}
+          {effCeaseFire ? dict.ceaseFireLabel : dict.salvoModes[effSalvo]}
         </span>
       </div>
       <canvas

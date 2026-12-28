@@ -145,8 +145,26 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
         std::process::exit(1);
     });
     let gun = reg.gun(&att.main_gun_id).unwrap();
-    let barrels = (att.fore_turrets + att.aft_turrets) * att.barrels_per_turret;
-    let pulses_per_turn = if gun.shots_per_barrel >= 2 { 2 } else { 1 };
+    let barrels: u32 = if att.main_turrets.is_empty() {
+        (att.fore_turrets + att.aft_turrets) * att.barrels_per_turret
+    } else {
+        att.main_turrets
+            .iter()
+            .filter(|t| t.mount.can_fire_arc(som_core::hex::FiringArc::Starboard))
+            .map(|t| t.barrels)
+            .sum()
+    };
+    let pulses_per_turn = (1u8..=6)
+        .filter(|&p| {
+            som_core::gunnery::main_firing_group_for_pulse(
+                gun.caliber_mm,
+                som_core::gunnery::SalvoMode::FullSalvo,
+                att.main_turrets.len(),
+                p,
+            )
+            .is_some()
+        })
+        .count() as u32;
     let flash_prot = def.default_flash_protection;
 
     let mut rng = DeterministicRng::from_seed(seed);

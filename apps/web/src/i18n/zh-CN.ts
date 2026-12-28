@@ -250,6 +250,7 @@ export const zhCN: TranslationDict = {
   turretTraversingTag: "换舷中",
   hullPreviewTitle: "舰体装备状态",
   hullPreviewIdleHint: "悬停查看部位 · 点击鱼雷架/副炮快捷操作",
+  flightDeckDamagedLabel: "飞行甲板受损",
   armorZoneLabels: {
     belt: "穿带",
     deck: "穿甲板",
