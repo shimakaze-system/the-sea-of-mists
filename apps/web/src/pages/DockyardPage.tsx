@@ -30,7 +30,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   initialShareCode,
 }) => {
   const [tpBudget, setTpBudget] = useState(1000);
-  const [bpName, setBpName] = useState("RN Home Fleet Custom");
+  const [bpName, setBpName] = useState(dict.defaultBlueprintName);
   const [ships, setShips] = useState<ShipBlueprintConfig[]>(() =>
     JSON.parse(JSON.stringify(catalog.presets[0]?.ships ?? [])),
   );
@@ -154,7 +154,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     const id = `loc_${Date.now()}`;
     const next = upsertLocalBlueprint({
       id,
-      name: bpName.trim() || "Custom Fleet",
+      name: bpName.trim() || dict.defaultCustomFleetName,
       tp_budget: tpBudget,
       ships,
       updated_at: Date.now(),
@@ -173,7 +173,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     }
     try {
       const { blueprint } = await api.createBlueprint({
-        name: bpName.trim() || "Custom Fleet",
+        name: bpName.trim() || dict.defaultCustomFleetName,
         tp_budget: tpBudget,
         config_json: ships,
         is_public: publishPublic,
@@ -204,12 +204,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     try {
       const text = await file.text();
       const data = JSON.parse(text) as { name?: string; tp_budget?: number; ships?: ShipBlueprintConfig[] };
-      if (!Array.isArray(data.ships)) throw new Error("Invalid blueprint JSON");
-      setBpName(data.name ?? "Imported Fleet");
+      if (!Array.isArray(data.ships)) throw new Error(dict.invalidBlueprintJson);
+      setBpName(data.name ?? dict.importedFleetName);
       setTpBudget(data.tp_budget ?? 1000);
       setShips(data.ships);
       setSelectedIdx(0);
-      setNotice("JSON imported");
+      setNotice(dict.jsonImportedNotice);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -489,7 +489,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               <div className="alert alert-warn mono" style={{ fontSize: 12 }}>
                 {dict.immunityZoneLabel}:{" "}
                 {ballistics.immunity_zone
-                  ? `${ballistics.immunity_zone[0]} – ${ballistics.immunity_zone[1]} hex`
+                  ? `${ballistics.immunity_zone[0]} – ${ballistics.immunity_zone[1]} ${dict.hexUnit}`
                   : dict.noImmunityZone}
               </div>
 
@@ -498,7 +498,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 {ballistics.rows.map((r) => (
                   <div
                     key={r.range_hex}
-                    title={`${r.range_hex} hex: ${r.zone}`}
+                    title={`${r.range_hex} ${dict.hexUnit}: ${r.zone === "immune" ? dict.zoneImmune : r.zone === "deck_pen" ? dict.zoneDeck : dict.zoneBelt}`}
                     style={{
                       flex: 1,
                       height: 18,

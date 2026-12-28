@@ -182,7 +182,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     ws.onerror = () => {
       setQueuing(null);
       setQueueExpiresAt(null);
-      setError("Matchmaker connection error");
+      setError(dict.matchmakerConnectionError);
     };
   };
 
@@ -286,7 +286,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 ))}
                 {localBps.map((b) => (
                   <option key={b.id} value={`local:${b.id}`}>
-                    [Local] {b.name} ({b.tp_budget} TP)
+                    [{dict.localTag}] {b.name} ({b.tp_budget} {dict.tpUnit})
                   </option>
                 ))}
               </select>
@@ -428,9 +428,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 <tr>
                   <th>{dict.roomTitleLabel}</th>
                   <th>{dict.scenarioLabel}</th>
-                  <th>TP</th>
+                  <th>{dict.tpUnit}</th>
                   <th>{dict.inviteCodeLabel}</th>
-                  <th>Status</th>
+                  <th>{dict.statusCol}</th>
                   <th>{dict.actionCol}</th>
                 </tr>
               </thead>

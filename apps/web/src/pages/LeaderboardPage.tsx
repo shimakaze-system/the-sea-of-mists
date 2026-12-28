@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { MatchSummary, UserProfile } from "@som/protocol";
 import type { TranslationDict } from "../i18n";
+import { formatRecord } from "../i18n/format";
 import { api } from "../lib/api";
 
 interface LeaderboardPageProps {
@@ -60,7 +61,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
                   <td><strong>{p.display_name}</strong></td>
                   <td className="mono">{p.elo}</td>
                   <td className="mono">
-                    {p.wins}W / {p.losses}L / {p.draws}D
+                    {formatRecord(dict, p.wins, p.losses, p.draws)}
                   </td>
                 </tr>
               ))}
@@ -100,7 +101,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
               <thead>
                 <tr>
                   <th>{dict.scenarioLabel}</th>
-                  <th>Blue vs Red</th>
+                  <th>{dict.matchupCol}</th>
                   <th>{dict.resultCol}</th>
                   <th>{dict.turnsCol}</th>
                   <th>{dict.actionCol}</th>

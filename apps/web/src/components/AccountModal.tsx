@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { UserProfile } from "@som/protocol";
 import { translateError, type TranslationDict } from "../i18n";
+import { formatRecord } from "../i18n/format";
 import { api } from "../lib/api";
 import { loginPasskeyFlow, registerPasskeyFlow } from "../lib/passkey";
 import { loadLocalBlueprints } from "../lib/storage";
@@ -20,7 +21,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 }) => {
   const [displayName, setDisplayName] = useState(user?.display_name ?? "");
   const [deviceName, setDeviceName] = useState(
-    typeof navigator !== "undefined" ? navigator.platform || "Web Device" : "Web Device",
+    typeof navigator !== "undefined" ? navigator.platform || dict.defaultDeviceName : dict.defaultDeviceName,
   );
   const [importLocal, setImportLocal] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -66,11 +67,11 @@ export const AccountModal: React.FC<AccountModalProps> = ({
         : undefined;
       const u = await registerPasskeyFlow({
         displayName: displayName.trim() || undefined,
-        deviceName: deviceName.trim() || "Passkey Device",
+        deviceName: deviceName.trim() || dict.defaultDeviceName,
         importBlueprints: bps,
       });
       onUserChange(u);
-      setNotice("Passkey OK");
+      setNotice(dict.passkeyRegisteredNotice);
     });
 
   const handleSaveName = () =>
@@ -114,7 +115,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 className="input"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Admiral-01"
+                placeholder={dict.callsignPlaceholder}
                 maxLength={24}
               />
             </div>
@@ -154,7 +155,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   {dict.eloLabel} {user.elo}
                 </span>
                 <span className="mono" style={{ fontSize: 12, color: "#4A6572" }}>
-                  {user.wins}W / {user.losses}L / {user.draws}D
+                  {formatRecord(dict, user.wins, user.losses, user.draws)}
                 </span>
               </div>
               <button className="btn btn-sm btn-danger" disabled={busy} onClick={handleLogout}>
@@ -226,7 +227,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                   <thead>
                     <tr>
                       <th>{dict.deviceNameLabel}</th>
-                      <th>ID</th>
+                      <th>{dict.passkeyIdCol}</th>
                       <th>{dict.actionCol}</th>
                     </tr>
                   </thead>
