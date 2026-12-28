@@ -1,12 +1,51 @@
-# The Sea of Mists (迷雾之海) — Interwar Weapons Data
+# The Sea of Mists (迷雾之海) — Historical Interwar Naval Weapons (1915–1932)
 # Scale: 1 hex = 1,000 yd (914.4 m), 1 turn = 3.5 min (6 sub-pulses P1..P6)
+# Sources: Historic naval ordnance specs for RN, IJN, USN, and Kriegsmarine treaty-era ships.
 
 [[gun]]
-id = "gun_381"
-name = "381mm/42 Mk I"
+id = "gun_410_ijn"
+name = "IJN 41cm/45 Type 3"
+caliber_mm = 410.0
+shell_mass_kg = 1000.0
+muzzle_vel_mps = 790.0
+drag_coeff = 0.031
+krupp_factor = 2200.0
+max_range_hex = 24
+base_acc_near = 0.23
+base_acc_mid = 0.165
+base_acc_far = 0.075
+ap_damage = 210.0
+he_damage = 105.0
+he_fire_chance = 0.28
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = true
+
+[[gun]]
+id = "gun_406_usn"
+name = "USN 16\"/45 Mark 1"
+caliber_mm = 406.4
+shell_mass_kg = 957.0
+muzzle_vel_mps = 792.0
+drag_coeff = 0.031
+krupp_factor = 2210.0
+max_range_hex = 24
+base_acc_near = 0.235
+base_acc_mid = 0.17
+base_acc_far = 0.08
+ap_damage = 205.0
+he_damage = 100.0
+he_fire_chance = 0.27
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = true
+
+[[gun]]
+id = "gun_381_rn"
+name = "RN BL 15-inch Mk I"
 caliber_mm = 381.0
-shell_mass_kg = 879.0
-muzzle_vel_mps = 750.0
+shell_mass_kg = 871.0
+muzzle_vel_mps = 749.0
 drag_coeff = 0.032
 krupp_factor = 2200.0
 max_range_hex = 22
@@ -21,11 +60,11 @@ shots_per_barrel = 1
 is_heavy = true
 
 [[gun]]
-id = "gun_356"
-name = "356mm/45 Mk II"
+id = "gun_356_ijn"
+name = "IJN 35.6cm/45 Type 41"
 caliber_mm = 356.0
 shell_mass_kg = 635.0
-muzzle_vel_mps = 792.0
+muzzle_vel_mps = 775.0
 drag_coeff = 0.034
 krupp_factor = 2180.0
 max_range_hex = 21
@@ -40,14 +79,33 @@ shots_per_barrel = 1
 is_heavy = true
 
 [[gun]]
-id = "gun_203"
-name = "203mm/50 Treaty"
-caliber_mm = 203.0
-shell_mass_kg = 116.0
-muzzle_vel_mps = 840.0
+id = "gun_283_km"
+name = "KM 28cm/52 SK C/28"
+caliber_mm = 283.0
+shell_mass_kg = 300.0
+muzzle_vel_mps = 910.0
+drag_coeff = 0.037
+krupp_factor = 2220.0
+max_range_hex = 21
+base_acc_near = 0.26
+base_acc_mid = 0.185
+base_acc_far = 0.085
+ap_damage = 125.0
+he_damage = 68.0
+he_fire_chance = 0.22
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = true
+
+[[gun]]
+id = "gun_203_rn"
+name = "RN BL 8-inch Mk VIII"
+caliber_mm = 203.2
+shell_mass_kg = 116.1
+muzzle_vel_mps = 855.0
 drag_coeff = 0.041
 krupp_factor = 2150.0
-max_range_hex = 15
+max_range_hex = 16
 base_acc_near = 0.28
 base_acc_mid = 0.19
 base_acc_far = 0.09
@@ -59,14 +117,52 @@ shots_per_barrel = 1
 is_heavy = false
 
 [[gun]]
-id = "gun_152"
-name = "152mm/50 Quick-Fire"
-caliber_mm = 152.0
-shell_mass_kg = 45.4
+id = "gun_203_ijn"
+name = "IJN 20cm/50 Type 3"
+caliber_mm = 203.0
+shell_mass_kg = 110.0
+muzzle_vel_mps = 870.0
+drag_coeff = 0.041
+krupp_factor = 2160.0
+max_range_hex = 16
+base_acc_near = 0.28
+base_acc_mid = 0.19
+base_acc_far = 0.09
+ap_damage = 70.0
+he_damage = 46.0
+he_fire_chance = 0.19
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = false
+
+[[gun]]
+id = "gun_203_usn"
+name = "USN 8\"/55 Mark 9"
+caliber_mm = 203.2
+shell_mass_kg = 118.0
 muzzle_vel_mps = 853.0
+drag_coeff = 0.040
+krupp_factor = 2170.0
+max_range_hex = 16
+base_acc_near = 0.28
+base_acc_mid = 0.19
+base_acc_far = 0.095
+ap_damage = 74.0
+he_damage = 44.0
+he_fire_chance = 0.18
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = false
+
+[[gun]]
+id = "gun_152_rn"
+name = "RN BL 6-inch Mk XII/XXIII"
+caliber_mm = 152.4
+shell_mass_kg = 45.4
+muzzle_vel_mps = 841.0
 drag_coeff = 0.047
 krupp_factor = 2100.0
-max_range_hex = 12
+max_range_hex = 13
 base_acc_near = 0.30
 base_acc_mid = 0.20
 base_acc_far = 0.10
@@ -78,14 +174,90 @@ shots_per_barrel = 2
 is_heavy = false
 
 [[gun]]
-id = "gun_120"
-name = "120mm/45 Destroyer"
+id = "gun_152_usn"
+name = "USN 6\"/53 Mark 12"
+caliber_mm = 152.4
+shell_mass_kg = 47.6
+muzzle_vel_mps = 914.0
+drag_coeff = 0.046
+krupp_factor = 2110.0
+max_range_hex = 13
+base_acc_near = 0.30
+base_acc_mid = 0.20
+base_acc_far = 0.10
+ap_damage = 44.0
+he_damage = 30.0
+he_fire_chance = 0.14
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_140_ijn"
+name = "IJN 14cm/50 Type 3"
+caliber_mm = 140.0
+shell_mass_kg = 38.0
+muzzle_vel_mps = 850.0
+drag_coeff = 0.049
+krupp_factor = 2080.0
+max_range_hex = 12
+base_acc_near = 0.30
+base_acc_mid = 0.205
+base_acc_far = 0.10
+ap_damage = 36.0
+he_damage = 26.0
+he_fire_chance = 0.13
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_127_ijn"
+name = "IJN 12.7cm/50 Type 3"
+caliber_mm = 127.0
+shell_mass_kg = 23.0
+muzzle_vel_mps = 910.0
+drag_coeff = 0.054
+krupp_factor = 2060.0
+max_range_hex = 10
+base_acc_near = 0.32
+base_acc_mid = 0.21
+base_acc_far = 0.11
+ap_damage = 24.0
+he_damage = 21.0
+he_fire_chance = 0.11
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_127_usn"
+name = "USN 5\"/51 Mark 7"
+caliber_mm = 127.0
+shell_mass_kg = 22.7
+muzzle_vel_mps = 960.0
+drag_coeff = 0.055
+krupp_factor = 2060.0
+max_range_hex = 9
+base_acc_near = 0.32
+base_acc_mid = 0.21
+base_acc_far = 0.105
+ap_damage = 24.0
+he_damage = 20.0
+he_fire_chance = 0.10
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_120_rn"
+name = "RN QF 4.7-inch Mk I/IX"
 caliber_mm = 120.0
-shell_mass_kg = 20.4
+shell_mass_kg = 22.7
 muzzle_vel_mps = 808.0
 drag_coeff = 0.056
 krupp_factor = 2050.0
-max_range_hex = 8
+max_range_hex = 9
 base_acc_near = 0.32
 base_acc_mid = 0.21
 base_acc_far = 0.11
@@ -97,11 +269,30 @@ shots_per_barrel = 2
 is_heavy = false
 
 [[gun]]
-id = "gun_102"
-name = "102mm/45 Dual-Purpose"
-caliber_mm = 102.0
+id = "gun_102_usn"
+name = "USN 4\"/50 Mark 9"
+caliber_mm = 101.6
+shell_mass_kg = 15.0
+muzzle_vel_mps = 884.0
+drag_coeff = 0.059
+krupp_factor = 2010.0
+max_range_hex = 8
+base_acc_near = 0.30
+base_acc_mid = 0.185
+base_acc_far = 0.095
+ap_damage = 16.0
+he_damage = 15.0
+he_fire_chance = 0.08
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_102_rn"
+name = "RN QF 4-inch Mk V"
+caliber_mm = 101.6
 shell_mass_kg = 14.1
-muzzle_vel_mps = 790.0
+muzzle_vel_mps = 728.0
 drag_coeff = 0.060
 krupp_factor = 2000.0
 max_range_hex = 7
@@ -115,18 +306,40 @@ reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
 
+# ---------------------------------------------------------------------------
+# Historical Interwar Torpedoes
+# ---------------------------------------------------------------------------
+
 [[torpedo]]
-id = "torp_533_std"
-name = "533mm Wet-Heater Mk IV"
+id = "torp_533_rn"
+name = "RN 21-inch Mk V/VII"
 speed_hex_per_turn = 4
-range_hex = 8
-damage_structure = 210.0
-damage_buoyancy = 340.0
+range_hex = 9
+damage_structure = 215.0
+damage_buoyancy = 350.0
 crit_chance = 0.14
 
 [[torpedo]]
+id = "torp_533_usn"
+name = "USN 21-inch Mk VIII"
+speed_hex_per_turn = 4
+range_hex = 8
+damage_structure = 200.0
+damage_buoyancy = 330.0
+crit_chance = 0.13
+
+[[torpedo]]
+id = "torp_610_ijn"
+name = "IJN 61cm Type 8/90"
+speed_hex_per_turn = 5
+range_hex = 11
+damage_structure = 265.0
+damage_buoyancy = 430.0
+crit_chance = 0.16
+
+[[torpedo]]
 id = "torp_533_sub"
-name = "533mm Capital Submerged"
+name = "21-inch Submerged Capital Torpedo"
 speed_hex_per_turn = 4
 range_hex = 7
 damage_structure = 185.0
@@ -135,7 +348,7 @@ crit_chance = 0.12
 
 [[torpedo]]
 id = "torp_450_air"
-name = "450mm Aerial Light Torpedo"
+name = "18-inch Mk VIII / Type 91 Aerial Torpedo"
 speed_hex_per_turn = 3
 range_hex = 5
 damage_structure = 120.0

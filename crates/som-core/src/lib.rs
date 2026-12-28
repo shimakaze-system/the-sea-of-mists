@@ -41,7 +41,8 @@ mod tests {
     #[test]
     fn reject_ahistorical_420mm_or_381mm_on_dd() {
         let reg = DataRegistry::load_default().unwrap();
-        let bad_dd = ShipBlueprintConfig::stock("Monster DD", "DD-01").with_gun("gun_381");
+        let bad_dd =
+            ShipBlueprintConfig::stock("Monster DD", "dd_v_and_w").with_gun("gun_381_rn");
         let err = validate_ship_design(&reg, &bad_dd).unwrap_err();
         assert!(matches!(err, RefitError::CaliberOutOfRange { .. }));
     }
@@ -51,21 +52,37 @@ mod tests {
         let reg = DataRegistry::load_default().unwrap();
         let blue = validate_fleet(&reg, &iron_mist_sample_fleet(), 1000).unwrap();
         let red = validate_fleet(&reg, &swift_shadow_sample_fleet(), 1000).unwrap();
+        let usn = validate_fleet(&reg, &crate::refit::usn_battle_fleet(), 1000).unwrap();
         let blue_tp: u32 = blue.iter().map(|s| s.total_tp).sum();
         let red_tp: u32 = red.iter().map(|s| s.total_tp).sum();
+        let usn_tp: u32 = usn.iter().map(|s| s.total_tp).sum();
         assert_eq!(blue_tp, 1000);
-        assert!(red_tp <= 1000);
+        assert_eq!(red_tp, 1000);
+        assert!(usn_tp <= 1000);
+    }
+
+    #[test]
+    fn all_historical_hulls_validate_stock() {
+        let reg = DataRegistry::load_default().unwrap();
+        assert_eq!(reg.hulls.len(), 19);
+        assert_eq!(reg.guns.len(), 16);
+        assert_eq!(reg.torpedoes.len(), 5);
+        for hull in reg.hulls.values() {
+            let cfg = ShipBlueprintConfig::stock(&hull.name, &hull.id);
+            let res = validate_ship_design(&reg, &cfg);
+            assert!(res.is_ok(), "hull '{}' failed stock validation: {:?}", hull.id, res);
+        }
     }
 
     #[test]
     fn bb01_has_immunity_zone_against_381mm_but_bc01_does_not() {
         let reg = DataRegistry::load_default().unwrap();
-        let gun = reg.gun("gun_381").unwrap();
-        let bb = reg.hull("BB-01").unwrap();
-        let bc = reg.hull("BC-01").unwrap();
+        let gun = reg.gun("gun_381_rn").unwrap();
+        let bb = reg.hull("bb_queen_elizabeth").unwrap();
+        let bc = reg.hull("bc_kongo").unwrap();
 
         let bb_iz = compute_immunity_zone(gun, bb.belt_armor_mm, bb.deck_armor_mm);
-        assert!(bb_iz.is_some(), "BB-01 should have an Immunity Zone vs 381mm");
+        assert!(bb_iz.is_some(), "Queen Elizabeth should have an Immunity Zone vs 381mm");
         let (iz_min, iz_max) = bb_iz.unwrap();
         assert!(iz_min >= 10 && iz_max <= 19, "unexpected BB IZ: {iz_min}..={iz_max}");
         assert_eq!(
@@ -73,7 +90,7 @@ mod tests {
             ArmorZoneResult::BeltPenetrated
         );
         let bc_iz = compute_immunity_zone(gun, bc.belt_armor_mm, bc.deck_armor_mm);
-        assert!(bc_iz.is_none(), "BC-01 should NOT have an Immunity Zone vs 381mm");
+        assert!(bc_iz.is_none(), "Kongo should NOT have an Immunity Zone vs 381mm");
     }
 
     #[test]
@@ -628,9 +645,9 @@ mod tests {
     #[test]
     fn ballistics_monotonic_select_shell_and_85pct_bounce() {
         let reg = DataRegistry::load_default().unwrap();
-        let g381 = reg.gun("gun_381").unwrap();
-        let g120 = reg.gun("gun_120").unwrap();
-        let g102 = reg.gun("gun_102").unwrap();
+        let g381 = reg.gun("gun_381_rn").unwrap();
+        let g120 = reg.gun("gun_120_rn").unwrap();
+        let g102 = reg.gun("gun_102_rn").unwrap();
 
         // Accuracy must be monotonically non-increasing across range 1..=max_range
         let mut prev = 1.0;
@@ -649,13 +666,13 @@ mod tests {
             crate::combat::ShellType::HE
         );
 
-        // 102mm AP forced against 343mm BB belt (pen << 85% armor) must always bounce/shatter
+        // 102mm AP forced against 330mm BB belt (pen << 85% armor) must always bounce/shatter
         let mut rng = crate::rng::DeterministicRng::from_seed(99);
         let ctx = crate::combat::ShotContext {
             range_hex: 6,
             attacker_class: ShipClass::CV,
             target_class: ShipClass::BB,
-            target_belt_mm: 343.0,
+            target_belt_mm: 330.0,
             target_deck_mm: 102.0,
             target_flash_protection: true,
             target_anti_flash_upgrade: true,
@@ -686,38 +703,42 @@ mod tests {
     fn refit_rejects_nan_duplicates_and_armor_below_min() {
         let reg = DataRegistry::load_default().unwrap();
 
-        let mut nan_bb = ShipBlueprintConfig::stock("NaN BB", "BB-01");
+        let mut nan_bb = ShipBlueprintConfig::stock("NaN BB", "bb_queen_elizabeth");
         nan_bb.belt_delta_mm = f64::NAN;
         assert!(matches!(
             validate_ship_design(&reg, &nan_bb),
             Err(RefitError::InvalidArmorDelta { .. })
         ));
 
-        let dup_bb = ShipBlueprintConfig::stock("Dup BB", "BB-01")
+        let dup_bb = ShipBlueprintConfig::stock("Dup BB", "bb_queen_elizabeth")
             .with_equipment(&["torp_bulge", "torp_bulge"]);
         assert!(matches!(
             validate_ship_design(&reg, &dup_bb),
             Err(RefitError::DuplicateEquipment { .. })
         ));
 
-        let mut thin_bb = ShipBlueprintConfig::stock("Paper BB", "BB-01");
-        thin_bb.belt_delta_mm = -120.0; // 343 - 120 = 223 < 260 min
+        let mut thin_bb = ShipBlueprintConfig::stock("Paper BB", "bb_queen_elizabeth");
+        thin_bb.belt_delta_mm = -120.0; // 330 - 120 = 210 < 260 min
         assert!(matches!(
             validate_ship_design(&reg, &thin_bb),
             Err(RefitError::ArmorOutOfRange { .. })
         ));
 
         // TorpedoBulge lowers cruise_knots by 0.5 and applies multiplicative 30% reduction
-        let bulge_bb =
-            validate_ship_design(&reg, &ShipBlueprintConfig::stock("Bulge BB", "BB-01").with_equipment(&["torp_bulge"]))
-                .unwrap();
-        assert!((bulge_bb.cruise_knots - 20.5).abs() < 1e-6);
+        let bulge_bb = validate_ship_design(
+            &reg,
+            &ShipBlueprintConfig::stock("Bulge BB", "bb_queen_elizabeth")
+                .with_equipment(&["torp_bulge"]),
+        )
+        .unwrap();
+        assert!((bulge_bb.cruise_knots - 23.5).abs() < 1e-6);
         assert!((bulge_bb.torpedo_defense - (1.0 - 0.65 * 0.70)).abs() < 1e-6);
 
         // Anti-flash upgrade is tracked distinctly from stock default_flash_protection
         let af_bb = validate_ship_design(
             &reg,
-            &ShipBlueprintConfig::stock("AF BB", "BB-01").with_equipment(&["anti_flash"]),
+            &ShipBlueprintConfig::stock("AF BB", "bb_queen_elizabeth")
+                .with_equipment(&["anti_flash"]),
         )
         .unwrap();
         assert!(af_bb.flash_protection);

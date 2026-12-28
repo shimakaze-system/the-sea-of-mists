@@ -112,7 +112,7 @@ impl BattleEngine {
 
         // Convoy Escort: spawn fragile slow merchant ships for Blue (defender) sailing East.
         if scenario.mode == ScenarioMode::Convoy && scenario.convoy_merchants > 0 {
-            if let Ok(mc_hull) = reg.hull("MC-01").cloned() {
+            if let Ok(mc_hull) = reg.hull("mc_hog_islander").cloned() {
                 for idx in 0..scenario.convoy_merchants {
                     let col = (6 + (idx as i32 % 2) * 2).clamp(2, scenario.map_width - 3);
                     let row = (mid_row + (idx as i32 - (scenario.convoy_merchants as i32 / 2)) * 2)

@@ -30,12 +30,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   initialShareCode,
 }) => {
   const [tpBudget, setTpBudget] = useState(1000);
-  const [bpName, setBpName] = useState("Iron Mist Custom");
+  const [bpName, setBpName] = useState("RN Home Fleet Custom");
   const [ships, setShips] = useState<ShipBlueprintConfig[]>(() =>
     JSON.parse(JSON.stringify(catalog.presets[0]?.ships ?? [])),
   );
   const [selectedIdx, setSelectedIdx] = useState(0);
-  const [refGunId, setRefGunId] = useState("gun_381");
+  const [refGunId, setRefGunId] = useState("gun_381_rn");
   const [publishPublic, setPublishPublic] = useState(true);
   const [shareCodeInput, setShareCodeInput] = useState(initialShareCode ?? "");
   const [localList, setLocalList] = useState<LocalBlueprint[]>(() => loadLocalBlueprints());
@@ -43,6 +43,32 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const sortedHulls = useMemo(() => {
+    const order: Record<string, number> = {
+      BB: 0,
+      BC: 1,
+      CA: 2,
+      CL: 3,
+      DD: 4,
+      CV: 5,
+      Merchant: 6,
+    };
+    return [...catalog.hulls].sort((a, b) => {
+      const ca = order[a.ship_class] ?? 9;
+      const cb = order[b.ship_class] ?? 9;
+      if (ca !== cb) return ca - cb;
+      const na = a.nation ?? "";
+      const nb = b.nation ?? "";
+      if (na !== nb) return na.localeCompare(nb);
+      return a.id.localeCompare(b.id);
+    });
+  }, [catalog.hulls]);
+
+  const sortedGuns = useMemo(
+    () => [...catalog.guns].sort((a, b) => b.caliber_mm - a.caliber_mm || a.id.localeCompare(b.id)),
+    [catalog.guns],
+  );
 
   const loadCloud = async () => {
     try {
@@ -103,7 +129,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   };
 
   const addShip = () => {
-    const hull = catalog.hulls.find((h) => h.id === "DD-01") ?? catalog.hulls[0];
+    const hull = catalog.hulls.find((h) => h.id === "dd_v_and_w") ?? catalog.hulls[0];
     setShips((prev) => [
       ...prev,
       {
@@ -254,6 +280,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
           <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 14 }}>
             {ships.map((s, idx) => {
               const v = validateShip(s);
+              const hullMeta = catalog.hulls.find((h) => h.id === s.hull_id);
               return (
                 <div
                   key={idx}
@@ -269,7 +296,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <div className="row">
                     {s.flagship && <span className="badge badge-brass">★</span>}
                     <strong>{s.name}</strong>
-                    <span className="badge badge-fog">{s.hull_id}</span>
+                    {hullMeta?.nation && <span className="badge badge-navy">{hullMeta.nation}</span>}
+                    <span className="badge badge-fog">{hullMeta?.ship_class ?? s.hull_id}</span>
                   </div>
                   <div className="row">
                     <span className={`mono ${v.ok ? "" : "badge badge-crimson"}`} style={{ fontSize: 12 }}>
@@ -317,7 +345,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       })
                     }
                   >
-                    {catalog.hulls.map((h) => (
+                    {sortedHulls.map((h) => (
                       <option key={h.id} value={h.id}>
                         {dict.hulls[h.id] ?? h.name} ({h.base_tp} TP)
                       </option>
@@ -339,7 +367,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       })
                     }
                   >
-                    {catalog.guns
+                    {sortedGuns
                       .filter(
                         (g) =>
                           g.caliber_mm >= selectedRedline.caliber_min_mm &&
@@ -444,11 +472,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             <h3 className="card-title">{dict.ballisticsTitle}</h3>
             <select
               className="select"
-              style={{ width: 150 }}
+              style={{ width: 210 }}
               value={refGunId}
               onChange={(e) => setRefGunId(e.target.value)}
             >
-              {catalog.guns.map((g) => (
+              {sortedGuns.map((g) => (
                 <option key={g.id} value={g.id}>
                   {dict.guns[g.id] ?? g.name}
                 </option>

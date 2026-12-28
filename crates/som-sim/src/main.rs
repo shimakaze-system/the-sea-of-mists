@@ -47,7 +47,7 @@ fn main() {
         "skirmish" => run_skirmish(&reg, &args, as_json),
         _ => {
             eprintln!(
-                "Usage:\n  som-sim ballistics [--gun gun_381] [--target BB-01] [--json]\n  som-sim monte-carlo [--attacker BB-01] [--defender BC-01] [--range 14] [--battles 1000] [--seed 42] [--flash-doors] [--json]\n  som-sim skirmish [--scenario meeting] [--seed 2026] [--json]"
+                "Usage:\n  som-sim ballistics [--gun gun_381_rn] [--target bb_queen_elizabeth] [--json]\n  som-sim monte-carlo [--attacker bb_queen_elizabeth] [--defender bc_kongo] [--range 14] [--battles 1000] [--seed 42] [--flash-doors] [--json]\n  som-sim skirmish [--scenario meeting] [--seed 2026] [--json]"
             );
             std::process::exit(2);
         }
@@ -55,8 +55,8 @@ fn main() {
 }
 
 fn run_ballistics(reg: &DataRegistry, args: &[String], as_json: bool) {
-    let gun_id = arg_val(args, "--gun").unwrap_or_else(|| "gun_381".into());
-    let target_id = arg_val(args, "--target").unwrap_or_else(|| "BB-01".into());
+    let gun_id = arg_val(args, "--gun").unwrap_or_else(|| "gun_381_rn".into());
+    let target_id = arg_val(args, "--target").unwrap_or_else(|| "bb_queen_elizabeth".into());
     let gun = reg.gun(&gun_id).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
@@ -123,8 +123,8 @@ fn run_ballistics(reg: &DataRegistry, args: &[String], as_json: bool) {
 }
 
 fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
-    let att_id = arg_val(args, "--attacker").unwrap_or_else(|| "BB-01".into());
-    let def_id = arg_val(args, "--defender").unwrap_or_else(|| "BC-01".into());
+    let att_id = arg_val(args, "--attacker").unwrap_or_else(|| "bb_queen_elizabeth".into());
+    let def_id = arg_val(args, "--defender").unwrap_or_else(|| "bc_kongo".into());
     let range: u32 = arg_val(args, "--range")
         .and_then(|s| s.parse().ok())
         .unwrap_or(14);
