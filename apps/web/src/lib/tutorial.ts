@@ -28,7 +28,7 @@ export const TUTORIAL_BLUE_FLEET: ShipBlueprintConfig[] = [
     main_gun_override: null,
     belt_delta_mm: 0,
     deck_delta_mm: 0,
-    equipment_ids: ["heavy_smoke", "torp_reload"],
+    equipment_ids: ["torp_reload"],
     flagship: false,
   },
   {

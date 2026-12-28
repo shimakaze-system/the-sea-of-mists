@@ -1371,6 +1371,32 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_blue_and_red_fleets_validate_in_engine() {
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![
+            ShipBlueprintConfig::stock("HMS 訓練旗艦", "bb_queen_elizabeth")
+                .with_equipment(&["met_station", "anti_flash", "star_shells"])
+                .as_flagship(),
+            ShipBlueprintConfig::stock("妙高型教學巡洋艦", "ca_myoko")
+                .with_equipment(&["floatplane_rig", "star_shells"]),
+            ShipBlueprintConfig::stock("吹雪型教學驅逐艦", "dd_fubuki")
+                .with_equipment(&["torp_reload"]),
+            ShipBlueprintConfig::stock("鳳翔型教學空母", "cv_hosho")
+                .with_equipment(&["torp_bulge"]),
+        ];
+        let red = vec![
+            ShipBlueprintConfig::stock("標靶巡戰·金剛", "bc_kongo").as_flagship(),
+            ShipBlueprintConfig::stock("標靶輕巡·奧馬哈", "cl_omaha"),
+            ShipBlueprintConfig::stock("標靶驅逐·先鋒", "dd_v_and_w"),
+        ];
+        let eng = BattleEngine::new_with_budgets(reg, "tutorial", &blue, &red, 1200, 1200, 2026)
+            .expect("tutorial fleets must validate within 1200 TP and class redlines");
+        assert_eq!(eng.state.sides[0].cp, CP_INITIAL + 4);
+        assert_eq!(eng.state.ships.iter().filter(|s| s.side == 0).count(), 4);
+        assert_eq!(eng.state.ships.iter().filter(|s| s.side == 1).count(), 3);
+    }
+
+    #[test]
     fn arming_distance_protects_adjacent_ship_and_allows_friendly_fire_beyond_1_hex() {
         use crate::hex::Dir12;
         use crate::torpedo::{TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode};
