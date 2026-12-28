@@ -27,8 +27,9 @@ pub use model::{
     SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
 };
 pub use refit::{
-    iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
-    RefitError, ShipBlueprintConfig, ValidatedShipDesign,
+    iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
+    swift_shadow_sample_fleet, validate_fleet, validate_ship_design, RefitError,
+    ShipBlueprintConfig, ValidatedShipDesign,
 };
 
 #[cfg(test)]
@@ -63,11 +64,46 @@ mod tests {
     }
 
     #[test]
+    fn german_and_french_600tp_presets_validate_and_battle() {
+        let reg = DataRegistry::load_default().unwrap();
+        let km_cfg = km_raider_squadron_fleet();
+        let mn_cfg = mn_force_de_raid_fleet();
+        let km = validate_fleet(&reg, &km_cfg, 600).unwrap();
+        let mn = validate_fleet(&reg, &mn_cfg, 600).unwrap();
+        let km_tp: u32 = km.iter().map(|s| s.total_tp).sum();
+        let mn_tp: u32 = mn.iter().map(|s| s.total_tp).sum();
+        assert_eq!(km_tp, 600);
+        assert_eq!(mn_tp, 600);
+
+        let mut engine = BattleEngine::new_with_budgets(reg, "meeting", &km_cfg, &mn_cfg, 600, 600, 1939).unwrap();
+        let empty = TurnOrders::default();
+        engine.submit_orders(0, empty.clone()).unwrap();
+        engine.submit_orders(1, empty).unwrap();
+        let p = engine.step().unwrap();
+        assert!(matches!(p, Phase::Resolving { .. } | Phase::InterruptPause { .. } | Phase::EndOfTurn));
+    }
+
+    #[test]
+    fn partial_turn_snapshot_preserves_submitted_orders() {
+        let reg = DataRegistry::load_default().unwrap();
+        let km_cfg = km_raider_squadron_fleet();
+        let mn_cfg = mn_force_de_raid_fleet();
+        let mut e1 = BattleEngine::new_with_budgets(reg.clone(), "meeting", &km_cfg, &mn_cfg, 600, 600, 2026).unwrap();
+        e1.submit_orders(0, TurnOrders::default()).unwrap();
+        assert_eq!(e1.state.phase, Phase::Planning);
+        let snap = e1.to_snapshot();
+
+        let mut e2 = BattleEngine::from_snapshot(reg, snap).unwrap();
+        e2.submit_orders(1, TurnOrders::default()).unwrap();
+        assert!(matches!(e2.state.phase, Phase::Resolving { pulse: 1 }));
+    }
+
+    #[test]
     fn all_historical_hulls_validate_stock() {
         let reg = DataRegistry::load_default().unwrap();
-        assert_eq!(reg.hulls.len(), 19);
-        assert_eq!(reg.guns.len(), 16);
-        assert_eq!(reg.torpedoes.len(), 5);
+        assert_eq!(reg.hulls.len(), 27);
+        assert_eq!(reg.guns.len(), 24);
+        assert_eq!(reg.torpedoes.len(), 7);
         for hull in reg.hulls.values() {
             let cfg = ShipBlueprintConfig::stock(&hull.name, &hull.id);
             let res = validate_ship_design(&reg, &cfg);

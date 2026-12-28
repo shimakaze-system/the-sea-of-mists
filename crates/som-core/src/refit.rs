@@ -429,3 +429,32 @@ pub fn usn_battle_fleet() -> Vec<ShipBlueprintConfig> {
         ShipBlueprintConfig::stock("USS Edsall", "dd_clemson"),
     ]
 }
+
+/// Canonical 600 TP Kriegsmarine Raider Squadron task force.
+/// 270 (Admiral Graf Spee) + 200 (Admiral Hipper) + 75 (Wolf) + 55 (Luchs) = 600 TP.
+pub fn km_raider_squadron_fleet() -> Vec<ShipBlueprintConfig> {
+    vec![
+        ShipBlueprintConfig::stock("KMS Admiral Graf Spee", "bc_deutschland")
+            .with_equipment(&["anti_flash"])
+            .as_flagship(),
+        ShipBlueprintConfig::stock("KMS Admiral Hipper", "ca_hipper")
+            .with_equipment(&["star_shells"]),
+        ShipBlueprintConfig::stock("KMS Wolf", "dd_raubtier").with_equipment(&["star_shells"]),
+        ShipBlueprintConfig::stock("KMS Luchs", "dd_raubtier"),
+    ]
+}
+
+/// Canonical 600 TP Marine Nationale Force de Raid task force.
+/// 325 (Dunkerque) + 130 (Duguay-Trouin) + 85 (Bourrasque) + 60 (Simoun) = 600 TP.
+pub fn mn_force_de_raid_fleet() -> Vec<ShipBlueprintConfig> {
+    vec![
+        ShipBlueprintConfig::stock("MN Dunkerque", "bc_dunkerque")
+            .with_equipment(&["anti_flash"])
+            .as_flagship(),
+        ShipBlueprintConfig::stock("MN Duguay-Trouin", "cl_duguay_trouin")
+            .with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("MN Bourrasque", "dd_bourrasque")
+            .with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("MN Simoun", "dd_bourrasque"),
+    ]
+}

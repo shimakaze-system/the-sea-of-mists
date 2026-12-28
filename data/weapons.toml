@@ -354,3 +354,181 @@ range_hex = 5
 damage_structure = 120.0
 damage_buoyancy = 195.0
 crit_chance = 0.10
+
+# ---------------------------------------------------------------------------
+# Historical Interwar KM & MN Guns
+# ---------------------------------------------------------------------------
+
+[[gun]]
+id = "gun_330_mn"
+name = "MN 330mm/50 Mle 1931"
+caliber_mm = 330.0
+shell_mass_kg = 560.0
+muzzle_vel_mps = 870.0
+drag_coeff = 0.035
+krupp_factor = 2240.0
+max_range_hex = 22
+base_acc_near = 0.25
+base_acc_mid = 0.175
+base_acc_far = 0.08
+ap_damage = 148.0
+he_damage = 78.0
+he_fire_chance = 0.23
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = true
+
+[[gun]]
+id = "gun_203_km"
+name = "KM 20.3cm/60 SK C/34"
+caliber_mm = 203.0
+shell_mass_kg = 122.0
+muzzle_vel_mps = 925.0
+drag_coeff = 0.040
+krupp_factor = 2200.0
+max_range_hex = 17
+base_acc_near = 0.285
+base_acc_mid = 0.195
+base_acc_far = 0.095
+ap_damage = 49.0
+he_damage = 28.5
+he_fire_chance = 0.14
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = false
+
+[[gun]]
+id = "gun_203_mn"
+name = "MN 203mm/50 Mle 1924"
+caliber_mm = 203.0
+shell_mass_kg = 123.1
+muzzle_vel_mps = 850.0
+drag_coeff = 0.041
+krupp_factor = 2160.0
+max_range_hex = 16
+base_acc_near = 0.28
+base_acc_mid = 0.19
+base_acc_far = 0.09
+ap_damage = 47.5
+he_damage = 29.2
+he_fire_chance = 0.14
+reload_turns = 1
+shots_per_barrel = 1
+is_heavy = false
+
+[[gun]]
+id = "gun_155_mn"
+name = "MN 155mm/50 Mle 1920"
+caliber_mm = 155.0
+shell_mass_kg = 56.5
+muzzle_vel_mps = 850.0
+drag_coeff = 0.046
+krupp_factor = 2100.0
+max_range_hex = 13
+base_acc_near = 0.30
+base_acc_mid = 0.20
+base_acc_far = 0.10
+ap_damage = 31.8
+he_damage = 22.4
+he_fire_chance = 0.10
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_150_km"
+name = "KM 15cm/60 SK C/25"
+caliber_mm = 149.1
+shell_mass_kg = 45.5
+muzzle_vel_mps = 960.0
+drag_coeff = 0.046
+krupp_factor = 2140.0
+max_range_hex = 14
+base_acc_near = 0.305
+base_acc_mid = 0.205
+base_acc_far = 0.105
+ap_damage = 31.0
+he_damage = 21.0
+he_fire_chance = 0.10
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_130_mn"
+name = "MN 130mm/40 Mle 1924"
+caliber_mm = 130.0
+shell_mass_kg = 32.0
+muzzle_vel_mps = 735.0
+drag_coeff = 0.053
+krupp_factor = 2050.0
+max_range_hex = 10
+base_acc_near = 0.31
+base_acc_mid = 0.205
+base_acc_far = 0.105
+ap_damage = 18.5
+he_damage = 16.0
+he_fire_chance = 0.08
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_105_km"
+name = "KM 10.5cm/45 SK C/32"
+caliber_mm = 105.0
+shell_mass_kg = 15.1
+muzzle_vel_mps = 785.0
+drag_coeff = 0.058
+krupp_factor = 2030.0
+max_range_hex = 8
+base_acc_near = 0.31
+base_acc_mid = 0.195
+base_acc_far = 0.10
+ap_damage = 12.2
+he_damage = 11.2
+he_fire_chance = 0.06
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+[[gun]]
+id = "gun_100_mn"
+name = "MN 100mm/45 Mle 1930"
+caliber_mm = 100.0
+shell_mass_kg = 13.5
+muzzle_vel_mps = 780.0
+drag_coeff = 0.059
+krupp_factor = 2020.0
+max_range_hex = 8
+base_acc_near = 0.305
+base_acc_mid = 0.19
+base_acc_far = 0.095
+ap_damage = 11.2
+he_damage = 10.4
+he_fire_chance = 0.06
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+
+# ---------------------------------------------------------------------------
+# Historical Interwar KM & MN Torpedoes
+# ---------------------------------------------------------------------------
+
+[[torpedo]]
+id = "torp_533_km"
+name = "KM 53.3cm G7a"
+speed_hex_per_turn = 4
+range_hex = 9
+damage_structure = 210.0
+damage_buoyancy = 345.0
+crit_chance = 0.14
+
+[[torpedo]]
+id = "torp_550_mn"
+name = "MN 550mm Mle 1923DT"
+speed_hex_per_turn = 4
+range_hex = 10
+damage_structure = 230.0
+damage_buoyancy = 370.0
+crit_chance = 0.15

@@ -304,27 +304,38 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
     for (const { x, y, t } of layoutTurretPositions(turrets, shape)) {
       const col = turretColor(t);
       const st = t.status ?? "Operational";
-      px(g, x - 2, y - 2, 4, 4, "#0C1824");
-      px(g, x - 1, y - 1, 2, 2, col);
+      const isQuad = t.barrels >= 4;
+      if (isQuad) {
+        px(g, x - 2, y - 2, 5, 5, "#0C1824");
+        px(g, x - 1, y - 1, 3, 3, col);
+      } else {
+        px(g, x - 2, y - 2, 4, 4, "#0C1824");
+        px(g, x - 1, y - 1, 2, 2, col);
+      }
       if (st === "Destroyed") {
+        const edge = isQuad ? 2 : 1;
         px(g, x - 2, y - 2, 1, 1, "#FF6B5A");
-        px(g, x + 1, y - 2, 1, 1, "#FF6B5A");
-        px(g, x - 2, y + 1, 1, 1, "#FF6B5A");
-        px(g, x + 1, y + 1, 1, 1, "#FF6B5A");
+        px(g, x + edge, y - 2, 1, 1, "#FF6B5A");
+        px(g, x - 2, y + edge, 1, 1, "#FF6B5A");
+        px(g, x + edge, y + edge, 1, 1, "#FF6B5A");
       } else {
         const ts = t.trained_side ?? "Center";
+        const offsets =
+          t.barrels >= 4
+            ? [-2, -1, 1, 2]
+            : t.barrels === 3
+              ? [-1, 0, 1]
+              : t.barrels === 2
+                ? [-1, 1]
+                : [0];
         if (ts === "Port") {
-          px(g, x - 1, y - 4, 1, 2, col);
-          if (t.barrels >= 2) px(g, x + 1, y - 4, 1, 2, col);
+          for (const d of offsets) px(g, x + d, y - 4, 1, 2, col);
         } else if (ts === "Starboard") {
-          px(g, x - 1, y + 2, 1, 2, col);
-          if (t.barrels >= 2) px(g, x + 1, y + 2, 1, 2, col);
+          for (const d of offsets) px(g, x + d, y + (isQuad ? 3 : 2), 1, 2, col);
         } else if (t.mount === "Aft") {
-          px(g, x - 4, y - 1, 2, 1, col);
-          if (t.barrels >= 2) px(g, x - 4, y + 1, 2, 1, col);
+          for (const d of offsets) px(g, x - 4, y + d, 2, 1, col);
         } else {
-          px(g, x + 2, y - 1, 2, 1, col);
-          if (t.barrels >= 2) px(g, x + 2, y + 1, 2, 1, col);
+          for (const d of offsets) px(g, x + (isQuad ? 3 : 2), y + d, 2, 1, col);
         }
       }
       boxes.push({

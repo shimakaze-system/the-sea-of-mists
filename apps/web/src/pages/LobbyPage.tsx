@@ -86,6 +86,36 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     return p.ships;
   };
 
+  const fleetFitsBudget = (key: string, budget: number): boolean => {
+    if (key.startsWith("local:")) {
+      const id = key.slice(6);
+      const found = localBps.find((b) => b.id === id);
+      return Boolean(found && found.tp_budget <= budget);
+    }
+    const presetId = key.startsWith("preset:") ? key.slice(7) : key;
+    const p = catalog.presets.find((x) => x.id === presetId);
+    return Boolean(p && p.tp_budget <= budget);
+  };
+
+  const handlePveTpChange = (nextTp: number) => {
+    setPveTp(nextTp);
+    const fittingPresets = catalog.presets.filter((p) => p.tp_budget <= nextTp);
+    if (nextTp <= 600 && fittingPresets.length >= 2) {
+      const km = fittingPresets.find((p) => p.id === "km_raider_squadron") ?? fittingPresets[0];
+      const mn = fittingPresets.find((p) => p.id === "mn_force_de_raid") ?? fittingPresets[1];
+      if (!fleetFitsBudget(pveBlueId, nextTp)) setPveBlueId(`preset:${km.id}`);
+      if (!fleetFitsBudget(pveRedId, nextTp)) setPveRedId(`preset:${mn.id}`);
+      return;
+    }
+    if (!fleetFitsBudget(pveBlueId, nextTp) && fittingPresets[0]) {
+      setPveBlueId(`preset:${fittingPresets[0].id}`);
+    }
+    if (!fleetFitsBudget(pveRedId, nextTp)) {
+      const redPick = fittingPresets[1] ?? fittingPresets[0];
+      if (redPick) setPveRedId(`preset:${redPick.id}`);
+    }
+  };
+
   useEffect(() => {
     let active = true;
     api
@@ -265,7 +295,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <select
                 className="select"
                 value={pveTp}
-                onChange={(e) => setPveTp(Number(e.target.value))}
+                onChange={(e) => handlePveTpChange(Number(e.target.value))}
               >
                 <option value={600}>600 TP</option>
                 <option value={1000}>1000 TP</option>
@@ -283,12 +313,20 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 onChange={(e) => setPveBlueId(e.target.value)}
               >
                 {catalog.presets.map((p) => (
-                  <option key={p.id} value={`preset:${p.id}`}>
+                  <option
+                    key={p.id}
+                    value={`preset:${p.id}`}
+                    disabled={p.tp_budget > pveTp}
+                  >
                     {dict.presets[p.id] ?? p.id}
                   </option>
                 ))}
                 {localBps.map((b) => (
-                  <option key={b.id} value={`local:${b.id}`}>
+                  <option
+                    key={b.id}
+                    value={`local:${b.id}`}
+                    disabled={b.tp_budget > pveTp}
+                  >
                     [{dict.localTag}] {b.name} ({b.tp_budget} {dict.tpUnit})
                   </option>
                 ))}
@@ -302,7 +340,11 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 onChange={(e) => setPveRedId(e.target.value)}
               >
                 {catalog.presets.map((p) => (
-                  <option key={p.id} value={`preset:${p.id}`}>
+                  <option
+                    key={p.id}
+                    value={`preset:${p.id}`}
+                    disabled={p.tp_budget > pveTp}
+                  >
                     {dict.presets[p.id] ?? p.id}
                   </option>
                 ))}
