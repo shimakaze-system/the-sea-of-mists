@@ -434,13 +434,57 @@ export function getEligibleMountsForDir12(
   shipFacing: number,
   dir12: number,
   salvoMode: TorpedoSalvoMode = "FullBroadside",
+  mountId?: number | null,
 ): TorpedoMountState[] {
   const ready = mounts.filter((m) => m.loaded && canMountFireDir12(m.kind, shipFacing, dir12));
   ready.sort((a, b) => (a.kind === "Centerline" ? 1 : 0) - (b.kind === "Centerline" ? 1 : 0));
   if (salvoMode === "SingleMount") {
+    if (mountId !== undefined && mountId !== null) {
+      const target = ready.find((m) => m.id === mountId);
+      return target ? [target] : [];
+    }
     return ready.length > 0 ? [ready[0]] : [];
   }
   return ready;
+}
+
+export type TorpedoMountGroupKey = "Centerline" | "Port" | "Starboard";
+
+export interface TorpedoMountDisplayItem {
+  mount: TorpedoMountState;
+  groupIndex: number;
+  globalIndex: number;
+}
+
+export interface TorpedoMountGroup {
+  key: TorpedoMountGroupKey;
+  items: TorpedoMountDisplayItem[];
+}
+
+export function getTorpedoMountGroupKey(kind: TorpedoMountState["kind"]): TorpedoMountGroupKey {
+  if (kind === "Centerline") return "Centerline";
+  if (kind === "Port" || kind === "SubmergedPort") return "Port";
+  return "Starboard";
+}
+
+export function groupTorpedoMounts(mounts: ReadonlyArray<TorpedoMountState>): TorpedoMountGroup[] {
+  const buckets: Record<TorpedoMountGroupKey, TorpedoMountDisplayItem[]> = {
+    Centerline: [],
+    Port: [],
+    Starboard: [],
+  };
+  mounts.forEach((mount, idx) => {
+    const key = getTorpedoMountGroupKey(mount.kind);
+    buckets[key].push({
+      mount,
+      groupIndex: buckets[key].length + 1,
+      globalIndex: idx + 1,
+    });
+  });
+  const order: TorpedoMountGroupKey[] = ["Centerline", "Port", "Starboard"];
+  return order
+    .filter((k) => buckets[k].length > 0)
+    .map((key) => ({ key, items: buckets[key] }));
 }
 
 export interface PredictedTrack {
@@ -575,6 +619,7 @@ export function computeTorpedoPreview(
   options?: {
     speedSetting?: TorpedoSpeedSetting;
     salvoMode?: TorpedoSalvoMode;
+    mountId?: number | null;
     mounts?: ReadonlyArray<TorpedoMountState>;
     enemyTracks?: ReadonlyArray<PredictedTrack>;
     friendlyTracks?: ReadonlyArray<PredictedTrack>;
@@ -593,7 +638,9 @@ export function computeTorpedoPreview(
 
   const mounts = options?.mounts ?? [];
   const eligible =
-    mounts.length > 0 ? getEligibleMountsForDir12(mounts, originFacing, dir, salvoMode) : [];
+    mounts.length > 0
+      ? getEligibleMountsForDir12(mounts, originFacing, dir, salvoMode, options?.mountId)
+      : [];
   const valid = mounts.length > 0 ? eligible.length > 0 : deckSide !== null;
   const tubeCount =
     mounts.length > 0 ? eligible.reduce((sum, m) => sum + m.tubes, 0) : Math.max(0, tubes);

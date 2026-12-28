@@ -76,6 +76,7 @@ export interface TorpedoAimOrigin {
   mode: TorpedoSpreadMode;
   speedSetting?: TorpedoSpeedSetting;
   salvoMode?: TorpedoSalvoMode;
+  mountId?: number | null;
   mounts?: TorpedoMountState[];
   enemyTracks?: PredictedTrack[];
   friendlyTracks?: PredictedTrack[];
@@ -573,6 +574,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       {
         speedSetting: torpedoAimOrigin.speedSetting ?? "Standard",
         salvoMode: torpedoAimOrigin.salvoMode ?? "FullBroadside",
+        mountId: torpedoAimOrigin.mountId,
         mounts: torpedoAimOrigin.mounts,
         enemyTracks: torpedoAimOrigin.enemyTracks,
         friendlyTracks: torpedoAimOrigin.friendlyTracks,
@@ -701,14 +703,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const ow = hexToWorld(torpedoAimOrigin.pos, HEX_RADIUS);
       const [ox, oy] = toScreen(ow.x, ow.y);
       const mounts = torpedoAimOrigin.mounts ?? [];
+      const scopedMounts =
+        torpedoAimOrigin.salvoMode === "SingleMount" &&
+        torpedoAimOrigin.mountId !== undefined &&
+        torpedoAimOrigin.mountId !== null
+          ? mounts.filter((m) => m.id === torpedoAimOrigin.mountId)
+          : mounts;
       for (let d12 = 0; d12 < 12; d12++) {
         const valid =
-          mounts.length > 0
-            ? mounts.some((m) => m.loaded && canMountFireDir12(m.kind, torpedoAimOrigin.facing, d12))
-            : (() => {
-                const rel = (d12 + 12 - ((torpedoAimOrigin.facing * 2) % 12)) % 12;
-                return (rel >= 2 && rel <= 4) || (rel >= 8 && rel <= 10);
-              })();
+          scopedMounts.length > 0
+            ? scopedMounts.some((m) => m.loaded && canMountFireDir12(m.kind, torpedoAimOrigin.facing, d12))
+            : mounts.length > 0
+              ? false
+              : (() => {
+                  const rel = (d12 + 12 - ((torpedoAimOrigin.facing * 2) % 12)) % 12;
+                  return (rel >= 2 && rel <= 4) || (rel >= 8 && rel <= 10);
+                })();
         const ang = dir12ToRadians(d12);
         const inner = effR * 0.92;
         const outer = effR * Math.min(4.6, torpedoAimOrigin.torpedoDef.range_hex * 0.72 + 1.1);
@@ -2073,6 +2083,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           {
             speedSetting: torpedoAimOrigin.speedSetting ?? "Standard",
             salvoMode: torpedoAimOrigin.salvoMode ?? "FullBroadside",
+            mountId: torpedoAimOrigin.mountId,
             mounts: torpedoAimOrigin.mounts,
           },
         );

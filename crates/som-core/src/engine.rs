@@ -161,7 +161,11 @@ impl BattleEngine {
         };
 
         let mut sides = [SideState::default(), SideState::default()];
-        sides[0].cp = CP_INITIAL;
+        sides[0].cp = if scenario.id == "tutorial" {
+            CP_INITIAL + 4
+        } else {
+            CP_INITIAL
+        };
         sides[1].cp = CP_INITIAL;
 
         // Seed 2 drifting natural mist banks near the center of the battlefield
@@ -875,6 +879,7 @@ impl BattleEngine {
                                         mode: TorpedoSpreadMode::Wide,
                                         speed_setting: TorpedoSpeedSetting::Standard,
                                         salvo_mode: TorpedoSalvoMode::FullBroadside,
+                                        mount_id: None,
                                         launch_pulse,
                                         is_wall: true,
                                     });
@@ -1006,55 +1011,106 @@ impl BattleEngine {
                                 mode,
                                 speed_setting: TorpedoSpeedSetting::Standard,
                                 salvo_mode: TorpedoSalvoMode::FullBroadside,
+                                mount_id: None,
                                 pulse,
                             }]
                         } else {
                             Vec::new()
                         };
                     if !torpedo_orders.is_empty() {
-                        let mut port_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
+                        let max_orders = ship.torpedo_mounts.len().max(2);
+                        let loaded_count = ship.torpedo_mounts.iter().filter(|m| m.loaded).count();
+                        let mut used_mount_ids: BTreeSet<u8> = self
+                            .state
+                            .scheduled_torpedoes
+                            .iter()
+                            .filter(|st| st.source_ship_id == ship.id)
+                            .filter_map(|st| st.mount_id)
+                            .collect();
+                        let mut single_mount_count: usize = self
+                            .state
+                            .scheduled_torpedoes
+                            .iter()
+                            .filter(|st| {
+                                st.source_ship_id == ship.id
+                                    && st.salvo_mode == TorpedoSalvoMode::SingleMount
+                            })
+                            .count();
+                        let mut port_full_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
                             st.source_ship_id == ship.id
+                                && st.salvo_mode == TorpedoSalvoMode::FullBroadside
                                 && matches!(
                                     broadside_side_for_dir12(ship.facing, st.dir, false),
                                     Some(crate::torpedo::TorpedoSide::Port)
                                 )
                         });
-                        let mut stbd_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
+                        let mut stbd_full_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
                             st.source_ship_id == ship.id
+                                && st.salvo_mode == TorpedoSalvoMode::FullBroadside
                                 && matches!(
                                     broadside_side_for_dir12(ship.facing, st.dir, false),
                                     Some(crate::torpedo::TorpedoSide::Starboard)
                                 )
                         });
-                        for tord in torpedo_orders.into_iter().take(2) {
-                            let side_opt = broadside_side_for_dir12(ship.facing, tord.dir, false);
-                            let allow = match side_opt {
-                                Some(crate::torpedo::TorpedoSide::Port) => {
-                                    if port_scheduled {
-                                        false
-                                    } else {
-                                        port_scheduled = true;
-                                        true
+                        let mut accepted_orders = 0usize;
+                        for tord in torpedo_orders {
+                            if accepted_orders >= max_orders {
+                                break;
+                            }
+                            let allow = match tord.salvo_mode {
+                                TorpedoSalvoMode::FullBroadside => {
+                                    let side_opt = broadside_side_for_dir12(ship.facing, tord.dir, false);
+                                    match side_opt {
+                                        Some(crate::torpedo::TorpedoSide::Port) => {
+                                            if port_full_scheduled {
+                                                false
+                                            } else {
+                                                port_full_scheduled = true;
+                                                true
+                                            }
+                                        }
+                                        Some(crate::torpedo::TorpedoSide::Starboard) => {
+                                            if stbd_full_scheduled {
+                                                false
+                                            } else {
+                                                stbd_full_scheduled = true;
+                                                true
+                                            }
+                                        }
+                                        // Allow scheduling in case ship turns before launch_pulse
+                                        None => !port_full_scheduled || !stbd_full_scheduled,
                                     }
                                 }
-                                Some(crate::torpedo::TorpedoSide::Starboard) => {
-                                    if stbd_scheduled {
-                                        false
-                                    } else {
-                                        stbd_scheduled = true;
+                                TorpedoSalvoMode::SingleMount => {
+                                    if let Some(mid) = tord.mount_id {
+                                        let is_loaded = ship
+                                            .torpedo_mounts
+                                            .iter()
+                                            .any(|m| m.id == mid && m.loaded);
+                                        if is_loaded && !used_mount_ids.contains(&mid) {
+                                            used_mount_ids.insert(mid);
+                                            single_mount_count += 1;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else if single_mount_count < loaded_count {
+                                        single_mount_count += 1;
                                         true
+                                    } else {
+                                        false
                                     }
                                 }
-                                // Allow scheduling in case ship turns before launch_pulse
-                                None => !port_scheduled || !stbd_scheduled,
                             };
                             if allow {
+                                accepted_orders += 1;
                                 self.state.scheduled_torpedoes.push(ScheduledTorpedo {
                                     source_ship_id: ship.id,
                                     dir: tord.dir,
                                     mode: tord.mode,
                                     speed_setting: tord.speed_setting,
                                     salvo_mode: tord.salvo_mode,
+                                    mount_id: tord.mount_id,
                                     launch_pulse: tord.pulse.clamp(1, 6),
                                     is_wall: false,
                                 });
@@ -1289,6 +1345,7 @@ impl BattleEngine {
                         mode,
                         speed_setting,
                         TorpedoSalvoMode::SingleMount,
+                        None,
                         pulse,
                         false,
                         true,
@@ -1376,6 +1433,7 @@ impl BattleEngine {
                 st.mode,
                 st.speed_setting,
                 st.salvo_mode,
+                st.mount_id,
                 pulse,
                 st.is_wall,
                 true,
@@ -1824,6 +1882,7 @@ impl BattleEngine {
         mode: TorpedoSpreadMode,
         speed_setting: TorpedoSpeedSetting,
         salvo_mode: TorpedoSalvoMode,
+        mount_id: Option<u8>,
         pulse: u8,
         is_wall: bool,
         enforce_broadside_arc: bool,
@@ -1870,7 +1929,16 @@ impl BattleEngine {
         eligible.sort_by_key(|&idx| if mounts[idx].kind.is_centerline() { 1 } else { 0 });
 
         let chosen_indices: Vec<usize> = match salvo_mode {
-            TorpedoSalvoMode::SingleMount => vec![eligible[0]],
+            TorpedoSalvoMode::SingleMount => {
+                if let Some(mid) = mount_id {
+                    match eligible.iter().copied().find(|&idx| mounts[idx].id == mid) {
+                        Some(idx) => vec![idx],
+                        None => return,
+                    }
+                } else {
+                    vec![eligible[0]]
+                }
+            }
             TorpedoSalvoMode::FullBroadside => eligible,
         };
         let total_tubes: usize = chosen_indices

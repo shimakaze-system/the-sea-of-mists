@@ -36,6 +36,7 @@ export interface TorpedoLaunchOrder {
   mode: TorpedoSpreadMode;
   speed_setting?: TorpedoSpeedSetting;
   salvo_mode?: TorpedoSalvoMode;
+  mount_id?: number | null;
   pulse: number;
 }
 
