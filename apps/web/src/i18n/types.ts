@@ -1,4 +1,4 @@
-export type LangCode = "zh-CN" | "zh-TW" | "ja" | "en";
+export type LangCode = "zh-TW" | "zh-CN" | "ja" | "en";
 
 export interface TranslationDict {
   appTitle: string;
@@ -19,6 +19,34 @@ export interface TranslationDict {
   exportJson: string;
   importJson: string;
   back: string;
+  // Common table/label tokens
+  sideCol: string;
+  fleetCol: string;
+  statusCol: string;
+  blueSide: string;
+  redSide: string;
+  botName: string;
+  localTag: string;
+  matchupCol: string;
+  tpUnit: string;
+  hexUnit: string;
+  winAbbr: string;
+  lossAbbr: string;
+  drawAbbr: string;
+  passkeyIdCol: string;
+  wsConnectionError: string;
+  matchmakerConnectionError: string;
+  jsonImportedNotice: string;
+  invalidBlueprintJson: string;
+  defaultCustomFleetName: string;
+  importedFleetName: string;
+  defaultBlueprintName: string;
+  passkeyRegisteredNotice: string;
+  defaultDeviceName: string;
+  callsignPlaceholder: string;
+  replayStartLabel: string;
+  replayFinishedLabel: string;
+  replayInterruptTag: string;
   // Auth
   signIn: string;
   signOut: string;
@@ -129,6 +157,8 @@ export interface TranslationDict {
   turnLabel: string;
   pulseLabel: string;
   cpLabel: string;
+  cpFullLabel: string;
+  cpShort: string;
   vpLabel: string;
   weatherLabel: string;
   windLabel: string;
@@ -145,9 +175,23 @@ export interface TranslationDict {
   syncMaskTitle: string;
   syncMaskDesc: string;
   interruptTitle: string;
+  interruptClickShipHint: string;
+  interruptQueuedLabel: string;
+  interruptNoOrders: string;
   emergencyOrderLabel: string;
+  emergencyPort: string;
+  emergencyStarboard: string;
+  emergencyAccel: string;
+  emergencyDecel: string;
+  emergencyPopSmoke: string;
+  emergencyShiftFire: string;
+  emergencyTorpedo: string;
+  emergencyClearShip: string;
+  emergencyPickTarget: string;
+  emergencyCeaseFire: string;
   selectedShipTitle: string;
   noShipSelected: string;
+  moveHint: string;
   telegraphLabel: string;
   turnCmdLabel: string;
   primaryTargetLabel: string;
@@ -157,9 +201,15 @@ export interface TranslationDict {
   shellPrefLabel: string;
   emitSmokeLabel: string;
   launchTorpLabel: string;
+  torpAimBtn: string;
+  torpAimingHint: string;
+  torpClearBtn: string;
+  torpBlockedArc: string;
   torpDirLabel: string;
   torpModeLabel: string;
   torpPulseLabel: string;
+  rudderLagHint: string;
+  cannotTurnHint: string;
   dcPriorityLabel: string;
   fireStarShellLabel: string;
   structureLabel: string;
@@ -168,6 +218,10 @@ export interface TranslationDict {
   speedLabel: string;
   ammoLabel: string;
   eventLogTitle: string;
+  combatLogShow: string;
+  combatLogHide: string;
+  combatLogEmpty: string;
+  zoomResetBtn: string;
   battleOverTitle: string;
   victoryBlue: string;
   victoryRed: string;
@@ -207,6 +261,10 @@ export interface TranslationDict {
   shellPref: Record<string, string>;
   dcPriority: Record<string, string>;
   torpMode: Record<string, string>;
+  bearings: Record<string, string>;
+  shipClasses: Record<string, string>;
+  crits: Record<string, string>;
+  interruptTriggers: Record<string, string>;
   hulls: Record<string, string>;
   guns: Record<string, string>;
   torpedoes: Record<string, string>;

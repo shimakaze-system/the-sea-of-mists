@@ -17,7 +17,7 @@ interface ReplayPageProps {
   initialMatchId?: string;
 }
 
-function buildReplayFrames(archive: ReplayArchive): ReplayFrame[] {
+function buildReplayFrames(archive: ReplayArchive, dict: TranslationDict): ReplayFrame[] {
   const engine = new WasmBattleEngine(
     archive.scenario_id,
     JSON.stringify(archive.blue_fleet),
@@ -34,14 +34,14 @@ function buildReplayFrames(archive: ReplayArchive): ReplayFrame[] {
       red: JSON.parse(engine.view_for(1)) as PlayerView,
     });
   };
-  push("Start");
+  push(dict.replayStartLabel);
 
   try {
     let idx = 0;
     for (let guard = 0; guard < 120; guard++) {
       const info = JSON.parse(engine.phase_json()) as { phase: unknown; turn: number; pulse: number | null };
       if (typeof info.phase === "object" && info.phase !== null && "Finished" in info.phase) {
-        push(`Finished`);
+        push(dict.replayFinishedLabel);
         break;
       }
       if (info.phase === "Planning") {
@@ -74,7 +74,7 @@ function buildReplayFrames(archive: ReplayArchive): ReplayFrame[] {
             engine.submit_interrupt_orders(side, "[]");
           }
         }
-        push(`T${info.turn}·P${info.pulse ?? 0} Interrupt`);
+        push(`T${info.turn}·P${info.pulse ?? 0} ${dict.replayInterruptTag}`);
         continue;
       }
       engine.step();
@@ -97,7 +97,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
 
   const loadArchive = (data: ReplayArchive) => {
     try {
-      const built = buildReplayFrames(data);
+      const built = buildReplayFrames(data, dict);
       setArchive(data);
       setFrames(built);
       setFrameIdx(0);
@@ -224,6 +224,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               selectedShipId={null}
               weather={frame.god.weather}
               windDir={frame.god.wind_dir}
+              zoomResetLabel={dict.zoomResetBtn}
             />
           ) : (
             <HexCanvas
@@ -240,6 +241,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               selectedShipId={null}
               weather={(perspective === "blue" ? frame.blue : frame.red).weather}
               windDir={(perspective === "blue" ? frame.blue : frame.red).wind_dir}
+              zoomResetLabel={dict.zoomResetBtn}
             />
           )}
         </div>

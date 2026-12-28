@@ -179,8 +179,9 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
     const octx = out.getContext("2d")!;
     octx.imageSmoothingEnabled = false;
     octx.translate(SIZE / 2, SIZE / 2);
-    // som-core facing: 0=E (0deg), 1=NE (-60deg), 2=NW (-120deg), 3=W (180deg), 4=SW (120deg), 5=SE (60deg)
-    const angle = -(f * Math.PI) / 3;
+    // Base silhouette faces East (0 rad). som-core flat-top Facing:
+    // 0=N (-90deg), 1=NE (-30deg), 2=SE (+30deg), 3=S (+90deg), 4=SW (+150deg), 5=NW (-150deg)
+    const angle = -Math.PI / 2 + (f * Math.PI) / 3;
     octx.rotate(angle);
     octx.drawImage(base, -SIZE / 2, -SIZE / 2);
 

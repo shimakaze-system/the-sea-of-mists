@@ -1,26 +1,36 @@
 import { describe, expect, it } from "vitest";
 import { DICTS } from "./index";
 
-function flattenKeys(obj: Record<string, unknown>, prefix = ""): string[] {
-  const out: string[] = [];
+function flattenEntries(obj: Record<string, unknown>, prefix = ""): Array<[string, string]> {
+  const out: Array<[string, string]> = [];
   for (const key of Object.keys(obj).sort()) {
     const val = obj[key];
     const path = prefix ? `${prefix}.${key}` : key;
     if (val && typeof val === "object" && !Array.isArray(val)) {
-      out.push(...flattenKeys(val as Record<string, unknown>, path));
+      out.push(...flattenEntries(val as Record<string, unknown>, path));
     } else {
-      out.push(path);
+      out.push([path, String(val ?? "")]);
     }
   }
   return out;
 }
 
-describe("i18n 4-language parity", () => {
-  const refKeys = flattenKeys(DICTS["zh-CN"] as unknown as Record<string, unknown>);
+describe("i18n 4-language parity (zh-TW baseline)", () => {
+  const refEntries = flattenEntries(DICTS["zh-TW"] as unknown as Record<string, unknown>);
+  const refKeys = refEntries.map(([k]) => k);
 
-  it("matches every key across zh-CN, zh-TW, ja, and en", () => {
-    for (const lang of ["zh-TW", "ja", "en"] as const) {
-      const keys = flattenKeys(DICTS[lang] as unknown as Record<string, unknown>);
+  it("has non-empty strings for every key in zh-TW, zh-CN, ja, and en", () => {
+    for (const lang of ["zh-TW", "zh-CN", "ja", "en"] as const) {
+      const entries = flattenEntries(DICTS[lang] as unknown as Record<string, unknown>);
+      for (const [k, v] of entries) {
+        expect(v.trim().length, `${lang}.${k} should not be empty`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("matches every key across zh-CN, ja, and en against zh-TW baseline", () => {
+    for (const lang of ["zh-CN", "ja", "en"] as const) {
+      const keys = flattenEntries(DICTS[lang] as unknown as Record<string, unknown>).map(([k]) => k);
       expect(keys, `key mismatch for ${lang}`).toEqual(refKeys);
     }
   });
@@ -96,6 +106,10 @@ describe("i18n 4-language parity", () => {
         expect(dict.scenarios[id], `${lang}.scenarios.${id}`).toBeTruthy();
       for (const id of expectedPresets)
         expect(dict.presets[id], `${lang}.presets.${id}`).toBeTruthy();
+      for (const b of ["0", "1", "2", "3", "4", "5"])
+        expect(dict.bearings[b], `${lang}.bearings.${b}`).toBeTruthy();
+      for (const cls of ["BB", "BC", "CA", "CL", "DD", "CV", "Merchant"])
+        expect(dict.shipClasses[cls], `${lang}.shipClasses.${cls}`).toBeTruthy();
     }
   });
 });

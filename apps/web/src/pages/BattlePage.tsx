@@ -19,8 +19,30 @@ import type {
   TurnOrders,
   UserProfile,
 } from "@som/protocol";
-import { HexCanvas } from "../canvas/HexCanvas";
+import {
+  HexCanvas,
+  type CanvasInteractionMode,
+  type CommittedMovePath,
+  type CommittedTorpedoPreview,
+  type CursorTooltipContext,
+  type TorpedoAimOrigin,
+} from "../canvas/HexCanvas";
+import {
+  computeEmergencyOptions,
+  computeEmergencyPreview,
+  computeReachableMoves,
+  computeTorpedoPreview,
+  emergencyActionCpCost,
+  findShipTorpedoDef,
+  getNextTelegraphDown,
+  getNextTelegraphUp,
+  getPredictedLaunchPose,
+  simulateShipPath,
+  type EmergencyMapPreview,
+  type ReachableMoveOption,
+} from "../canvas/tacticalPreview";
 import { translateError, type TranslationDict } from "../i18n";
+import { formatEmergencyActionLabel, formatInterruptTrigger } from "../i18n/format";
 import { roomWsUrl } from "../lib/api";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { WasmBattleEngine } from "../wasm/engine";
@@ -45,6 +67,9 @@ interface PhaseInfo {
   pulse: number | null;
   pending_sides: [boolean, boolean] | null;
 }
+
+const CP_MAX_CAP = 5;
+const LOG_AUTO_HIDE_MS = 6000;
 
 export const BattlePage: React.FC<BattlePageProps> = ({
   dict,
@@ -72,6 +97,26 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [roomClosedReason, setRoomClosedReason] = useState<"waiting_timeout" | "empty_timeout" | null>(null);
+
+  // Interactive map planning state
+  const [planningAimMode, setPlanningAimMode] = useState<"move" | "torpedo">("move");
+  const [torpDraftMode, setTorpDraftMode] = useState<TorpedoSpreadMode>("Narrow");
+  const [torpDraftPulse, setTorpDraftPulse] = useState<number>(2);
+
+  // Interactive interrupt popover & map preview state
+  const [interruptMenuShipId, setInterruptMenuShipId] = useState<number | null>(null);
+  const [interruptSubMode, setInterruptSubMode] = useState<"menu" | "shift_fire" | "torpedo">("menu");
+  const [interruptTorpMode, setInterruptTorpMode] = useState<TorpedoSpreadMode>("Narrow");
+  const [hoveredEmergencyAction, setHoveredEmergencyAction] = useState<{
+    shipId: number;
+    action: EmergencyAction;
+  } | null>(null);
+
+  // Auto-hiding backgroundless combat log state
+  const [logVisible, setLogVisible] = useState(false);
+  const [logPinned, setLogPinned] = useState(false);
+  const prevEventCountRef = useRef(0);
+  const logTimerRef = useRef<number | null>(null);
 
   // Online room staging state
   const [roomTitle, setRoomTitle] = useState("");
@@ -105,12 +150,52 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
+  // Auto-show and auto-hide combat log on new events
+  const eventCount = view?.events.length ?? 0;
+  useEffect(() => {
+    if (eventCount > prevEventCountRef.current) {
+      prevEventCountRef.current = eventCount;
+      setLogVisible(true);
+      if (logTimerRef.current !== null) {
+        window.clearTimeout(logTimerRef.current);
+      }
+      logTimerRef.current = window.setTimeout(() => {
+        setLogVisible(false);
+        logTimerRef.current = null;
+      }, LOG_AUTO_HIDE_MS);
+    }
+  }, [eventCount]);
+
+  useEffect(() => {
+    return () => {
+      if (logTimerRef.current !== null) window.clearTimeout(logTimerRef.current);
+    };
+  }, []);
+
+  // Escape key exits aim mode or closes interrupt popover
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (planningAimMode === "torpedo") {
+        setPlanningAimMode("move");
+      }
+      if (interruptSubMode !== "menu") {
+        setInterruptSubMode("menu");
+        setHoveredEmergencyAction(null);
+      } else if (interruptMenuShipId !== null) {
+        setInterruptMenuShipId(null);
+        setHoveredEmergencyAction(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [planningAimMode, interruptSubMode, interruptMenuShipId]);
+
   const secondsLeft = deadlineMs ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : null;
 
   const advanceLocalEngine = (engine: WasmBattleEngine) => {
     for (let safety = 0; safety < 24; safety++) {
       let info = JSON.parse(engine.phase_json()) as PhaseInfo;
-      // Check current phase BEFORE stepping because submit_interrupt_orders resolves synchronously.
       if (info.phase === "EndOfTurn" || (typeof info.phase === "object" && "Resolving" in info.phase)) {
         info = JSON.parse(engine.step()) as PhaseInfo;
       }
@@ -140,11 +225,19 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           }
         }
         const refreshed = JSON.parse(engine.phase_json()) as PhaseInfo;
-        if (typeof refreshed.phase === "object" && "InterruptPause" in refreshed.phase && refreshed.phase.InterruptPause.pending_sides[0]) {
+        if (
+          typeof refreshed.phase === "object" &&
+          "InterruptPause" in refreshed.phase &&
+          refreshed.phase.InterruptPause.pending_sides[0]
+        ) {
           setPhaseKind("interrupt");
           setPulseNum(refreshed.phase.InterruptPause.pulse);
           setSyncMask(false);
           setEmergencyOrders({});
+          setInterruptMenuShipId(null);
+          setInterruptSubMode("menu");
+          setHoveredEmergencyAction(null);
+          setPlanningAimMode("move");
           setView(JSON.parse(engine.view_for(0)) as PlayerView);
           return;
         }
@@ -161,6 +254,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         setSyncMask(false);
         setSubmittedWait(false);
         setShipOrders({});
+        setEmergencyOrders({});
+        setInterruptMenuShipId(null);
+        setInterruptSubMode("menu");
+        setHoveredEmergencyAction(null);
+        setPlanningAimMode("move");
         const v = JSON.parse(engine.view_for(0)) as PlayerView;
         setView(v);
         if (v.friendly_ships.length > 0 && !selectedShipId) {
@@ -173,6 +271,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         const v = JSON.parse(engine.view_for(0)) as PlayerView;
         setView(v);
         setPhaseKind("finished");
+        setInterruptMenuShipId(null);
         setMatchResult({
           matchId: null,
           winner: info.phase.Finished.winner,
@@ -212,6 +311,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       setMySide(0);
       setView(v);
       setPhaseKind("planning");
+      setPlanningAimMode("move");
       setRoomScenario(cfg.scenarioId);
       setRoomTp(cfg.tpBudget);
       setRoomTitle(dict.localPveBadge);
@@ -277,6 +377,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             if (msg.sync_mask || msg.view.interrupt_pending_for_me) {
               setPhaseKind("interrupt");
               setEmergencyOrders({});
+              setInterruptMenuShipId(null);
+              setInterruptSubMode("menu");
+              setHoveredEmergencyAction(null);
+              setPlanningAimMode("move");
             } else {
               setPhaseKind("resolving");
             }
@@ -292,6 +396,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           setSyncMask(false);
           setSubmittedWait(false);
           setShipOrders({});
+          setEmergencyOrders({});
+          setInterruptMenuShipId(null);
+          setInterruptSubMode("menu");
+          setHoveredEmergencyAction(null);
+          setPlanningAimMode("move");
           setPulseNum(0);
           setPhaseKind("planning");
         } else if (msg.type === "room_closed") {
@@ -302,6 +411,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           setView(msg.view);
           setPhaseKind("finished");
           setSyncMask(false);
+          setInterruptMenuShipId(null);
           setMatchResult({
             matchId: msg.match_id,
             winner: msg.winner,
@@ -317,7 +427,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
 
     ws.onerror = () => {
-      setError("WebSocket connection error");
+      setError(dict.wsConnectionError);
     };
 
     return () => {
@@ -341,7 +451,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return (p ?? catalog.presets[0]).ships;
   };
 
-  const selectedShip = view?.friendly_ships.find((s) => s.id === selectedShipId) ?? null;
+  const selectedShip = view?.friendly_ships.find((s) => s.id === selectedShipId && s.alive && !s.disengaged) ?? null;
   const currentOrder: ShipOrder = selectedShip
     ? (shipOrders[selectedShip.id] ?? {
         ship_id: selectedShip.id,
@@ -364,8 +474,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     }));
   };
 
+  const handleSelectShip = (id: number) => {
+    setSelectedShipId(id);
+    if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
+      setInterruptMenuShipId((prev) => (prev === id ? null : id));
+      setInterruptSubMode("menu");
+      setHoveredEmergencyAction(null);
+    } else if (planningAimMode === "torpedo") {
+      setPlanningAimMode("move");
+    }
+  };
+
   const handleSubmitOrders = () => {
     setError(null);
+    setPlanningAimMode("move");
     const payload: TurnOrders = {
       ship_orders: Object.values(shipOrders),
       coordinated_actions: [],
@@ -406,6 +528,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const handleSubmitInterrupt = (hold = false) => {
     setError(null);
+    setInterruptMenuShipId(null);
+    setInterruptSubMode("menu");
+    setHoveredEmergencyAction(null);
     const orders: EmergencyOrder[] = hold
       ? []
       : Object.entries(emergencyOrders).map(([id, action]) => ({
@@ -443,8 +568,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       scenario_id: localConfig.scenarioId,
       tp_budget: localConfig.tpBudget,
       seed: localSeedRef.current,
-      blue_name: user?.display_name ?? "Blue",
-      red_name: "Bot",
+      blue_name: user?.display_name ?? dict.blueSide,
+      red_name: dict.botName,
       blue_fleet: localConfig.blueFleet,
       red_fleet: localConfig.redFleet,
       commands: localCmdsRef.current,
@@ -459,6 +584,404 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
     downloadJsonFile(`som_pve_replay_${Date.now()}.json`, archive);
   };
+
+  // Total pending emergency CP spend
+  const emergencyCpSpend = useMemo(() => {
+    if (phaseKind !== "interrupt") return 0;
+    return Object.values(emergencyOrders).reduce((acc, a) => acc + emergencyActionCpCost(a), 0);
+  }, [phaseKind, emergencyOrders]);
+
+  // Reachable moves for selected ship during Planning
+  const reachableMoves = useMemo((): ReachableMoveOption[] => {
+    if (!view || !selectedShip || phaseKind !== "planning" || submittedWait) return [];
+    return computeReachableMoves(selectedShip, view.map_width, view.map_height);
+  }, [view, selectedShip, phaseKind, submittedWait]);
+
+  // Committed friendly movement paths during Planning
+  const committedMovePaths = useMemo((): CommittedMovePath[] => {
+    if (!view || phaseKind !== "planning") return [];
+    const out: CommittedMovePath[] = [];
+    for (const s of view.friendly_ships) {
+      if (!s.alive || s.disengaged) continue;
+      const ord = shipOrders[s.id];
+      if (!ord && s.id !== selectedShipId) continue;
+      if (!ord) continue;
+      const sim = simulateShipPath(s, {
+        telegraph: ord.telegraph ?? s.telegraph,
+        turn: ord.turn ?? "None",
+        startPulse: 1,
+        isEmergency: false,
+        mapWidth: view.map_width,
+        mapHeight: view.map_height,
+      });
+      out.push({
+        shipId: s.id,
+        path: sim.path,
+        endFacing: sim.endFacing,
+        isSelected: s.id === selectedShipId,
+      });
+    }
+    return out;
+  }, [view, phaseKind, shipOrders, selectedShipId]);
+
+  // Committed torpedo previews during Planning
+  const committedTorpedoPreviews = useMemo((): CommittedTorpedoPreview[] => {
+    if (!view || phaseKind !== "planning") return [];
+    const out: CommittedTorpedoPreview[] = [];
+    for (const s of view.friendly_ships) {
+      if (!s.alive || s.disengaged) continue;
+      const ord = shipOrders[s.id];
+      if (!ord?.launch_torpedo) continue;
+      const torpDef = findShipTorpedoDef(s, catalog);
+      if (!torpDef) continue;
+      const [dir, modeVal, pulseVal] = ord.launch_torpedo;
+      const pose = getPredictedLaunchPose(s, ord, pulseVal, view.map_width, view.map_height);
+      const preview = computeTorpedoPreview(
+        pose.pos,
+        pose.facing,
+        dir,
+        modeVal,
+        torpDef,
+        s.design.hull.torpedo_tubes,
+        view.map_width,
+        view.map_height,
+        pulseVal,
+      );
+      out.push({ shipId: s.id, preview });
+    }
+    return out;
+  }, [view, phaseKind, shipOrders, catalog]);
+
+  // Live torpedo aiming origin (Planning or Interrupt)
+  const torpedoAimOrigin = useMemo((): TorpedoAimOrigin | null => {
+    if (!view) return null;
+    if (phaseKind === "planning" && planningAimMode === "torpedo" && selectedShip) {
+      const torpDef = findShipTorpedoDef(selectedShip, catalog);
+      if (!torpDef) return null;
+      const pose = getPredictedLaunchPose(
+        selectedShip,
+        shipOrders[selectedShip.id],
+        torpDraftPulse,
+        view.map_width,
+        view.map_height,
+      );
+      return {
+        pos: pose.pos,
+        facing: pose.facing,
+        torpedoDef: torpDef,
+        tubes: selectedShip.design.hull.torpedo_tubes,
+        mode: torpDraftMode,
+        pulse: torpDraftPulse,
+      };
+    }
+    if (phaseKind === "interrupt" && interruptSubMode === "torpedo" && interruptMenuShipId !== null) {
+      const ship = view.friendly_ships.find((s) => s.id === interruptMenuShipId && s.alive && !s.disengaged);
+      if (!ship) return null;
+      const torpDef = findShipTorpedoDef(ship, catalog);
+      if (!torpDef) return null;
+      return {
+        pos: ship.pos,
+        facing: ship.facing,
+        torpedoDef: torpDef,
+        tubes: ship.design.hull.torpedo_tubes,
+        mode: interruptTorpMode,
+      };
+    }
+    return null;
+  }, [
+    view,
+    phaseKind,
+    planningAimMode,
+    selectedShip,
+    shipOrders,
+    torpDraftPulse,
+    torpDraftMode,
+    interruptSubMode,
+    interruptMenuShipId,
+    interruptTorpMode,
+    catalog,
+  ]);
+
+  // Emergency previews for all queued orders + currently hovered action
+  const emergencyPreviews = useMemo((): EmergencyMapPreview[] => {
+    if (!view || phaseKind !== "interrupt") return [];
+    const list: EmergencyMapPreview[] = [];
+    for (const [sidStr, action] of Object.entries(emergencyOrders)) {
+      const ship = view.friendly_ships.find((s) => s.id === Number(sidStr) && s.alive && !s.disengaged);
+      if (!ship) continue;
+      const p = computeEmergencyPreview(
+        ship,
+        action,
+        pulseNum,
+        catalog,
+        view.spotted_enemies,
+        view.map_width,
+        view.map_height,
+        false,
+      );
+      if (p) list.push(p);
+    }
+    if (hoveredEmergencyAction) {
+      const ship = view.friendly_ships.find(
+        (s) => s.id === hoveredEmergencyAction.shipId && s.alive && !s.disengaged,
+      );
+      if (ship) {
+        const p = computeEmergencyPreview(
+          ship,
+          hoveredEmergencyAction.action,
+          pulseNum,
+          catalog,
+          view.spotted_enemies,
+          view.map_width,
+          view.map_height,
+          true,
+        );
+        if (p) list.push(p);
+      }
+    }
+    return list;
+  }, [view, phaseKind, emergencyOrders, hoveredEmergencyAction, pulseNum, catalog]);
+
+  const canvasInteractionMode: CanvasInteractionMode = (() => {
+    if (phaseKind === "planning" && !submittedWait && selectedShip) {
+      return planningAimMode === "torpedo" ? "torpedo" : "move";
+    }
+    if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
+      if (interruptSubMode === "torpedo") return "interrupt_torpedo";
+      if (interruptSubMode === "shift_fire") return "interrupt_shift_fire";
+      return "interrupt";
+    }
+    return "view";
+  })();
+
+  const renderCursorTooltip = (ctx: CursorTooltipContext) => {
+    if (ctx.kind === "move") {
+      const { option } = ctx;
+      return (
+        <div>
+          <div>
+            {dict.telegraph[option.telegraph]} · {dict.turnCmd[option.turn]}
+          </div>
+          <div style={{ fontSize: 10, color: "#B7CBD8", fontWeight: 500 }}>
+            {dict.speedLabel}: {option.effectiveSpeed} {dict.hexUnit}
+            {option.turn !== "None" && option.lagPulses > 0
+              ? ` · ${dict.rudderLagHint}: ${option.lagPulses}`
+              : ""}
+          </div>
+        </div>
+      );
+    }
+    const { preview } = ctx;
+    const bearing = dict.bearings[String(preview.dir)] ?? String(preview.dir);
+    return (
+      <div style={{ color: preview.valid ? "#8EFCE6" : "#FF9999" }}>
+        {preview.valid
+          ? `${dict.launchTorpLabel} · ${bearing} · ${dict.torpMode[preview.mode]}${preview.pulse ? ` · P${preview.pulse}` : ""}`
+          : dict.torpBlockedArc}
+      </div>
+    );
+  };
+
+  // Build ship-anchored emergency popover during Interrupt
+  const anchoredShipPopover = (() => {
+    if (
+      phaseKind !== "interrupt" ||
+      syncMask ||
+      !view?.interrupt_pending_for_me ||
+      interruptMenuShipId === null
+    ) {
+      return null;
+    }
+    const ship = view.friendly_ships.find((s) => s.id === interruptMenuShipId && s.alive && !s.disengaged);
+    if (!ship) return null;
+
+    const existingAction = emergencyOrders[ship.id];
+    const existingCost = existingAction ? emergencyActionCpCost(existingAction) : 0;
+    const plannedOtherCp = Math.max(0, emergencyCpSpend - existingCost);
+    const opts = computeEmergencyOptions(ship, view.cp, plannedOtherCp, catalog);
+    const upTele = getNextTelegraphUp(ship.telegraph);
+    const downTele = getNextTelegraphDown(ship.telegraph);
+
+    const applyAction = (action: EmergencyAction) => {
+      setEmergencyOrders((prev) => ({ ...prev, [ship.id]: action }));
+      setHoveredEmergencyAction(null);
+      setInterruptSubMode("menu");
+      setInterruptMenuShipId(null);
+    };
+
+    const hoverProps = (action: EmergencyAction | null, enabled: boolean) => ({
+      onMouseEnter: () => {
+        if (action && enabled) setHoveredEmergencyAction({ shipId: ship.id, action });
+      },
+      onMouseLeave: () => setHoveredEmergencyAction(null),
+    });
+
+    return {
+      shipId: ship.id,
+      content: (
+        <div>
+          <div className="ship-popover-header">
+            <strong>{ship.design.name}</strong>
+            <button
+              className="btn btn-sm"
+              style={{ padding: "1px 6px", fontSize: 11 }}
+              onClick={() => {
+                setInterruptMenuShipId(null);
+                setInterruptSubMode("menu");
+                setHoveredEmergencyAction(null);
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          {interruptSubMode === "menu" && (
+            <div className="ship-popover-list">
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canPort.enabled}
+                onClick={() => applyAction({ Turn: "Left" })}
+                {...hoverProps({ Turn: "Left" }, opts.canPort.enabled)}
+              >
+                <span>{dict.emergencyPort}</span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canStarboard.enabled}
+                onClick={() => applyAction({ Turn: "Right" })}
+                {...hoverProps({ Turn: "Right" }, opts.canStarboard.enabled)}
+              >
+                <span>{dict.emergencyStarboard}</span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canAccel.enabled}
+                onClick={() => upTele && applyAction({ ChangeTelegraph: upTele })}
+                {...hoverProps(upTele ? { ChangeTelegraph: upTele } : null, opts.canAccel.enabled)}
+              >
+                <span>
+                  {dict.emergencyAccel}
+                  {upTele ? ` (${dict.telegraph[upTele]})` : ""}
+                </span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canDecel.enabled}
+                onClick={() => downTele && applyAction({ ChangeTelegraph: downTele })}
+                {...hoverProps(downTele ? { ChangeTelegraph: downTele } : null, opts.canDecel.enabled)}
+              >
+                <span>
+                  {dict.emergencyDecel}
+                  {downTele ? ` (${dict.telegraph[downTele]})` : ""}
+                </span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canSmoke.enabled}
+                onClick={() => applyAction("PopSmoke")}
+                {...hoverProps("PopSmoke", opts.canSmoke.enabled)}
+              >
+                <span>
+                  {dict.emergencyPopSmoke} ({ship.smoke_charges_left})
+                </span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canShiftFire.enabled}
+                onClick={() => setInterruptSubMode("shift_fire")}
+              >
+                <span>{dict.emergencyShiftFire}</span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!opts.canTorpedo.enabled}
+                onClick={() => setInterruptSubMode("torpedo")}
+              >
+                <span>
+                  {dict.emergencyTorpedo} ({ship.torpedo_salvos_left})
+                </span>
+                <span className="badge badge-crimson">2 {dict.cpShort}</span>
+              </button>
+              {existingAction && (
+                <button
+                  className="popover-action-btn"
+                  style={{ color: "#8E2A2A" }}
+                  onClick={() => {
+                    setEmergencyOrders((prev) => {
+                      const next = { ...prev };
+                      delete next[ship.id];
+                      return next;
+                    });
+                    setHoveredEmergencyAction(null);
+                  }}
+                >
+                  <span>{dict.emergencyClearShip}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {interruptSubMode === "shift_fire" && (
+            <div className="ship-popover-list">
+              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+                {dict.emergencyPickTarget}
+              </div>
+              <button
+                className="popover-action-btn"
+                onClick={() => applyAction({ ShiftFire: null })}
+                {...hoverProps({ ShiftFire: null }, true)}
+              >
+                <span>{dict.emergencyCeaseFire}</span>
+              </button>
+              {view.spotted_enemies.map((en) => (
+                <button
+                  key={en.id}
+                  className="popover-action-btn"
+                  onClick={() => applyAction({ ShiftFire: en.id })}
+                  {...hoverProps({ ShiftFire: en.id }, true)}
+                >
+                  <span>
+                    {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
+                  </span>
+                </button>
+              ))}
+              <button className="btn btn-sm" onClick={() => setInterruptSubMode("menu")}>
+                {dict.back}
+              </button>
+            </div>
+          )}
+
+          {interruptSubMode === "torpedo" && (
+            <div className="ship-popover-list">
+              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+                {dict.torpAimingHint}
+              </div>
+              <div className="row" style={{ marginBottom: 6 }}>
+                {(["Narrow", "Wide"] as const).map((m) => (
+                  <button
+                    key={m}
+                    className={`btn btn-sm ${interruptTorpMode === m ? "btn-primary" : ""}`}
+                    onClick={() => setInterruptTorpMode(m)}
+                  >
+                    {dict.torpMode[m]}
+                  </button>
+                ))}
+              </div>
+              <button className="btn btn-sm" onClick={() => setInterruptSubMode("menu")}>
+                {dict.back}
+              </button>
+            </div>
+          )}
+        </div>
+      ),
+    };
+  })();
 
   // Closed/expired room notice for online PvP
   if (mode === "online" && roomClosedReason) {
@@ -502,7 +1025,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           <div className="between" style={{ marginBottom: 12 }}>
             <div className="row">
               <span className="badge badge-navy">{dict.scenarios[roomScenario] ?? roomScenario}</span>
-              <span className="badge badge-brass">{roomTp} TP</span>
+              <span className="badge badge-brass">{roomTp} {dict.tpUnit}</span>
               <span className="badge badge-fog mono">
                 {dict.inviteCodeLabel}: {inviteCode}
               </span>
@@ -522,18 +1045,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           <table className="data-table" style={{ marginBottom: 14 }}>
             <thead>
               <tr>
-                <th>Side</th>
+                <th>{dict.sideCol}</th>
                 <th>{dict.commanderCol}</th>
-                <th>Fleet</th>
-                <th>Status</th>
+                <th>{dict.fleetCol}</th>
+                <th>{dict.statusCol}</th>
               </tr>
             </thead>
             <tbody>
               {members.map((m) => (
                 <tr key={m.user_id}>
-                  <td>{m.side === 0 ? "Blue" : "Red"}</td>
+                  <td>{m.side === 0 ? dict.blueSide : dict.redSide}</td>
                   <td><strong>{m.display_name}</strong></td>
-                  <td className="mono">{m.fleet_valid ? `${m.fleet_tp} TP ✓` : "—"}</td>
+                  <td className="mono">{m.fleet_valid ? `${m.fleet_tp} ${dict.tpUnit} ✓` : "—"}</td>
                   <td>
                     <span className={`badge ${m.ready ? "badge-green" : "badge-fog"}`}>
                       {m.ready ? dict.readyBtn : dict.waitingBadge}
@@ -567,7 +1090,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 ))}
                 {localBps.map((b) => (
                   <option key={b.id} value={`local:${b.id}`}>
-                    [Local] {b.name} ({b.tp_budget} TP)
+                    [{dict.localTag}] {b.name} ({b.tp_budget} {dict.tpUnit})
                   </option>
                 ))}
               </select>
@@ -599,6 +1122,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const selectedGun = selectedShip
     ? catalog.guns.find((g) => g.id === selectedShip.design.main_gun_id)
     : null;
+  const currentCp = view?.cp ?? 0;
+  const remainingAfterSpend = Math.max(0, currentCp - emergencyCpSpend);
+  const recentEvents = (view?.events ?? []).slice(-10);
 
   return (
     <div className="battle-container">
@@ -607,7 +1133,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         <div className="alert alert-warn" style={{ marginBottom: 0 }}>{dict.opponentDisconnected}</div>
       )}
 
-      {/* Top Battle HUD */}
+      {/* Top Battle HUD with Prominent CP Meter */}
       <div className="battle-hud">
         <div className="row">
           <span className="badge badge-brass">{mode === "local" ? dict.localPveBadge : roomTitle}</span>
@@ -636,9 +1162,31 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         </div>
 
         <div className="row">
-          <span>{dict.cpLabel}: <strong>{view?.cp ?? 0}</strong></span>
-          <span>{dict.vpLabel}: <strong>{view?.vp ?? 0}</strong> : {view?.enemy_vp ?? 0}</span>
-          <span>{dict.weatherLabel}: <strong>{view ? (dict.weather[view.weather] ?? view.weather) : "—"}</strong></span>
+          {/* Prominent Brass-Framed CP Meter */}
+          <div className="cp-meter" aria-label={dict.cpFullLabel}>
+            <span className="cp-meter-label">{dict.cpFullLabel}</span>
+            <span className="cp-meter-value">{currentCp}</span>
+            <span className="cp-meter-max">/ {CP_MAX_CAP}</span>
+            <div className="cp-pips">
+              {Array.from({ length: CP_MAX_CAP }, (_, i) => {
+                let cls = "cp-pip";
+                if (i < remainingAfterSpend) cls += " filled";
+                else if (i < currentCp) cls += " spending";
+                return <span key={i} className={cls} />;
+              })}
+            </div>
+            {emergencyCpSpend > 0 && (
+              <span className="cp-spend-badge">-{emergencyCpSpend}</span>
+            )}
+          </div>
+
+          <span>
+            {dict.vpLabel}: <strong>{view?.vp ?? 0}</strong> : {view?.enemy_vp ?? 0}
+          </span>
+          <span>
+            {dict.weatherLabel}:{" "}
+            <strong>{view ? (dict.weather[view.weather] ?? view.weather) : "—"}</strong>
+          </span>
           {mode === "online" && phaseKind !== "finished" && (
             <button
               className="btn btn-sm btn-danger"
@@ -666,84 +1214,167 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               torpedoes={view.spotted_enemy_torpedoes}
               flights={view.friendly_flights}
               smokeCells={view.smoke_cells}
-              selectedShipId={selectedShipId}
+              selectedShipId={phaseKind === "interrupt" ? interruptMenuShipId : selectedShipId}
               targetShipId={currentOrder.primary_target ?? null}
               selectedShipRangeHex={selectedGun?.max_range_hex ?? 12}
               weather={view.weather}
               windDir={view.wind_dir}
-              onSelectShip={(id) => setSelectedShipId(id)}
+              interactionMode={canvasInteractionMode}
+              reachableMoves={reachableMoves}
+              committedMovePaths={committedMovePaths}
+              committedTorpedoPreviews={committedTorpedoPreviews}
+              torpedoAimOrigin={torpedoAimOrigin}
+              emergencyPreviews={emergencyPreviews}
+              anchoredShipPopover={anchoredShipPopover}
+              zoomResetLabel={dict.zoomResetBtn}
+              renderCursorTooltip={renderCursorTooltip}
+              onSelectShip={handleSelectShip}
               onSelectEnemy={(enemyId) => {
+                if (phaseKind === "interrupt" && interruptSubMode === "shift_fire" && interruptMenuShipId !== null) {
+                  setEmergencyOrders((prev) => ({ ...prev, [interruptMenuShipId]: { ShiftFire: enemyId } }));
+                  setInterruptSubMode("menu");
+                  setInterruptMenuShipId(null);
+                  setHoveredEmergencyAction(null);
+                  return;
+                }
                 if (selectedShip) {
                   patchOrder(selectedShip.id, { primary_target: enemyId, cease_fire: false });
+                }
+              }}
+              onSelectMoveOption={(opt) => {
+                if (!selectedShip) return;
+                patchOrder(selectedShip.id, { telegraph: opt.telegraph, turn: opt.turn });
+              }}
+              onConfirmTorpedoDir={(dir) => {
+                if (phaseKind === "planning" && selectedShip) {
+                  patchOrder(selectedShip.id, {
+                    launch_torpedo: [dir, torpDraftMode, torpDraftPulse],
+                  });
+                  setPlanningAimMode("move");
+                  return;
+                }
+                if (phaseKind === "interrupt" && interruptMenuShipId !== null) {
+                  setEmergencyOrders((prev) => ({
+                    ...prev,
+                    [interruptMenuShipId]: {
+                      EmergencyTorpedo: { dir, mode: interruptTorpMode },
+                    },
+                  }));
+                  setInterruptSubMode("menu");
+                  setInterruptMenuShipId(null);
+                  setHoveredEmergencyAction(null);
+                }
+              }}
+              onCancelAimMode={() => {
+                setPlanningAimMode("move");
+                setInterruptSubMode("menu");
+                setHoveredEmergencyAction(null);
+              }}
+              onClickHex={() => {
+                if (phaseKind === "interrupt" && interruptMenuShipId !== null) {
+                  setInterruptMenuShipId(null);
+                  setInterruptSubMode("menu");
+                  setHoveredEmergencyAction(null);
                 }
               }}
             />
           )}
 
-          {/* Ch.02 Anti-Leak Neutral Sync Overlay */}
+          {/* Backgroundless Auto-Hiding Left Combat Log */}
+          <div className="combat-log-anchor">
+            <button
+              className="combat-log-toggle"
+              onClick={() => setLogPinned((p) => !p)}
+              style={{ opacity: logPinned || logVisible ? 0.92 : 0.45 }}
+            >
+              {logPinned ? dict.combatLogHide : dict.combatLogShow} ({eventCount})
+            </button>
+            <div className={`combat-log-overlay ${logPinned || logVisible ? "" : "hidden"}`}>
+              {recentEvents.length === 0 ? (
+                <div className="combat-log-line">{dict.combatLogEmpty}</div>
+              ) : (
+                recentEvents.map((ev, idx) => (
+                  <div key={`${ev.turn}-${ev.pulse}-${idx}`} className="combat-log-line">
+                    <span className="combat-log-tag">
+                      [T{ev.turn}·P{ev.pulse}]
+                    </span>
+                    {ev.message}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          {/* Non-Modal Bottom-Left Interrupt Sync Notice */}
           {phaseKind === "interrupt" && syncMask && (
-            <div className="canvas-overlay">
-              <div className="card-dark" style={{ maxWidth: 380, textAlign: "center" }}>
-                <h3 className="card-title" style={{ marginBottom: 8 }}>{dict.syncMaskTitle}</h3>
-                <p style={{ fontSize: 13, color: "#B7CBD8", margin: 0 }}>{dict.syncMaskDesc}</p>
-              </div>
+            <div className="interrupt-dock">
+              <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>{dict.syncMaskTitle}</div>
+              <div style={{ fontSize: 12, color: "#B7CBD8" }}>{dict.syncMaskDesc}</div>
             </div>
           )}
 
-          {/* Active Interrupt Command Overlay */}
+          {/* Non-Modal Bottom-Left Active Interrupt Dock */}
           {phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me && (
-            <div className="canvas-overlay">
-              <div className="card" style={{ maxWidth: 460, width: "100%" }}>
-                <div className="card-header">
-                  <h3 className="card-title">{dict.interruptTitle}</h3>
+            <div className="interrupt-dock">
+              <div className="between">
+                <div className="row" style={{ gap: 6 }}>
+                  <strong style={{ fontSize: 13, color: "#FFE28A" }}>{dict.interruptTitle}</strong>
                   {secondsLeft !== null && <span className="badge badge-crimson">{secondsLeft}s</span>}
                 </div>
-                <div style={{ fontSize: 12, marginBottom: 10 }}>
-                  {view.my_interrupt_triggers.map((t, idx) => (
-                    <div key={idx} className="alert alert-warn" style={{ marginBottom: 6 }}>
-                      {JSON.stringify(t)}
-                    </div>
-                  ))}
-                </div>
-                {view.friendly_ships
-                  .filter((s) => s.alive && !s.disengaged)
-                  .slice(0, 4)
-                  .map((s) => (
-                    <div key={s.id} className="between" style={{ marginBottom: 6, fontSize: 12 }}>
-                      <strong>{s.design.name}</strong>
-                      <select
-                        className="select"
-                        style={{ width: 170 }}
-                        defaultValue=""
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          if (!v) return;
-                          let act: EmergencyAction = "PopSmoke";
-                          if (v === "Left") act = { Turn: "Left" };
-                          else if (v === "Right") act = { Turn: "Right" };
-                          else if (v === "Flank") act = { ChangeTelegraph: "Flank" };
-                          else if (v === "Stop") act = { ChangeTelegraph: "Stop" };
-                          else if (v === "PopSmoke") act = "PopSmoke";
-                          setEmergencyOrders((prev) => ({ ...prev, [s.id]: act }));
-                        }}
+                <span className="mono" style={{ fontSize: 11, color: "#E9D295" }}>
+                  {dict.cpLabel}: {remainingAfterSpend}/{currentCp}
+                </span>
+              </div>
+
+              <div className="interrupt-dock-triggers">
+                {view.my_interrupt_triggers.map((t, idx) => (
+                  <span key={idx} className="interrupt-trigger-pill">
+                    {formatInterruptTrigger(dict, t, view.friendly_ships)}
+                  </span>
+                ))}
+              </div>
+
+              <div style={{ fontSize: 11.5, color: "#CBD7DF", marginBottom: 6 }}>
+                {dict.interruptClickShipHint}
+              </div>
+
+              {Object.keys(emergencyOrders).length > 0 ? (
+                <div className="row" style={{ marginBottom: 8, gap: 4 }}>
+                  {Object.entries(emergencyOrders).map(([sidStr, act]) => {
+                    const sid = Number(sidStr);
+                    const sName =
+                      view.friendly_ships.find((s) => s.id === sid)?.design.name ?? `#${sid}`;
+                    return (
+                      <span
+                        key={sid}
+                        className="badge badge-brass"
+                        style={{ cursor: "pointer", gap: 4 }}
+                        onClick={() =>
+                          setEmergencyOrders((prev) => {
+                            const next = { ...prev };
+                            delete next[sid];
+                            return next;
+                          })
+                        }
                       >
-                        <option value="">{dict.holdOrdersBtn}</option>
-                        <option value="Left">Emergency Port</option>
-                        <option value="Right">Emergency Starboard</option>
-                        <option value="Flank">Flank Speed</option>
-                        <option value="Stop">Emergency Stop</option>
-                        <option value="PopSmoke">Pop Smoke</option>
-                      </select>
-                    </div>
-                  ))}
-                <div className="row" style={{ marginTop: 12 }}>
-                  <button className="btn btn-primary" onClick={() => handleSubmitInterrupt(false)}>
-                    {dict.submitInterruptBtn}
-                  </button>
-                  <button className="btn" onClick={() => handleSubmitInterrupt(true)}>
-                    {dict.holdOrdersBtn}
-                  </button>
+                        {sName}: {formatEmergencyActionLabel(dict, act)} ×
+                      </span>
+                    );
+                  })}
                 </div>
+              ) : (
+                <div style={{ fontSize: 11, color: "#9FB3C2", marginBottom: 8 }}>
+                  {dict.interruptNoOrders}
+                </div>
+              )}
+
+              <div className="row">
+                <button className="btn btn-primary btn-sm" onClick={() => handleSubmitInterrupt(false)}>
+                  {dict.submitInterruptBtn}
+                </button>
+                <button className="btn btn-sm" onClick={() => handleSubmitInterrupt(true)}>
+                  {dict.holdOrdersBtn}
+                </button>
               </div>
             </div>
           )}
@@ -774,11 +1405,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </span>
                 </div>
                 <div className="mono" style={{ fontSize: 13, marginBottom: 8 }}>
-                  VP {matchResult.blueVp} : {matchResult.redVp} ({matchResult.reason})
+                  {dict.vpLabel} {matchResult.blueVp} : {matchResult.redVp} ({matchResult.reason})
                 </div>
                 {mode === "online" && (
                   <div className="mono" style={{ fontSize: 12, color: "#4A6572", marginBottom: 12 }}>
-                    {dict.eloDeltaLabel}: {matchResult.eloDelta >= 0 ? `+${matchResult.eloDelta}` : matchResult.eloDelta}
+                    {dict.eloDeltaLabel}:{" "}
+                    {matchResult.eloDelta >= 0 ? `+${matchResult.eloDelta}` : matchResult.eloDelta}
                   </div>
                 )}
                 <div className="row" style={{ justifyContent: "center" }}>
@@ -804,37 +1436,55 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           )}
         </div>
 
-        {/* Right Command Dock */}
+        {/* Right Command Dock (Combat Log moved to left transparent overlay) */}
         <aside className="side-dock">
           {/* Friendly Ship Roster */}
           <div className="card" style={{ padding: 10 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               {(view?.friendly_ships ?? [])
                 .filter((s) => s.alive && !s.disengaged)
-                .map((s) => (
-                  <div
-                    key={s.id}
-                    onClick={() => setSelectedShipId(s.id)}
-                    style={{
-                      padding: "5px 8px",
-                      border: `2px solid ${s.id === selectedShipId ? "#A67C2E" : "#CBD7DF"}`,
-                      background: s.id === selectedShipId ? "#FFF9EA" : "#FFFFFF",
-                      cursor: "pointer",
-                      fontSize: 12,
-                    }}
-                  >
-                    <div className="between">
-                      <strong>{s.design.name}</strong>
-                      <span className="mono">{s.design.hull.ship_class}</span>
+                .map((s) => {
+                  const isSel =
+                    phaseKind === "interrupt"
+                      ? s.id === interruptMenuShipId
+                      : s.id === selectedShipId;
+                  const queuedEmerg = emergencyOrders[s.id];
+                  const hasMoveOrder = Boolean(shipOrders[s.id]?.telegraph || (shipOrders[s.id]?.turn && shipOrders[s.id]?.turn !== "None"));
+                  return (
+                    <div
+                      key={s.id}
+                      onClick={() => handleSelectShip(s.id)}
+                      style={{
+                        padding: "5px 8px",
+                        border: `2px solid ${isSel ? "#A67C2E" : "#CBD7DF"}`,
+                        background: isSel ? "#FFF9EA" : "#FFFFFF",
+                        cursor: "pointer",
+                        fontSize: 12,
+                      }}
+                    >
+                      <div className="between">
+                        <strong>{s.design.name}</strong>
+                        <div className="row" style={{ gap: 4 }}>
+                          {phaseKind === "interrupt" && queuedEmerg && (
+                            <span className="badge badge-crimson" style={{ fontSize: 9 }}>!</span>
+                          )}
+                          {phaseKind === "planning" && hasMoveOrder && (
+                            <span className="badge badge-green" style={{ fontSize: 9 }}>✓</span>
+                          )}
+                          <span className="mono">{s.design.hull.ship_class}</span>
+                        </div>
+                      </div>
+                      <div className="hp-bar" style={{ marginTop: 3 }}>
+                        <div
+                          className="hp-fill-struct"
+                          style={{
+                            width: `${Math.round((s.structure / Math.max(1, s.max_structure)) * 100)}%`,
+                          }}
+                        />
+                      </div>
                     </div>
-                    <div className="hp-bar" style={{ marginTop: 3 }}>
-                      <div
-                        className="hp-fill-struct"
-                        style={{ width: `${Math.round((s.structure / Math.max(1, s.max_structure)) * 100)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
           </div>
 
@@ -852,6 +1502,21 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   {dict.fireFloodLabel}: {selectedShip.fire_stacks}/{selectedShip.flooding_severity.toFixed(1)} ·{" "}
                   {dict.ammoLabel}: {selectedShip.torpedo_salvos_left}/{selectedShip.smoke_charges_left}
                 </div>
+
+                {phaseKind === "planning" && (
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: "#264865",
+                      background: "#E5EDF2",
+                      padding: "4px 7px",
+                      marginBottom: 8,
+                      borderLeft: "3px solid #A67C2E",
+                    }}
+                  >
+                    {planningAimMode === "torpedo" ? dict.torpAimingHint : dict.moveHint}
+                  </div>
+                )}
 
                 <div className="grid-2">
                   <div className="field">
@@ -894,7 +1559,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     <option value="">{dict.noneOption}</option>
                     {(view?.spotted_enemies ?? []).map((en) => (
                       <option key={en.id} value={en.id}>
-                        {en.ship_class} #{en.id}
+                        {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
                       </option>
                     ))}
                   </select>
@@ -951,42 +1616,94 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </label>
                 </div>
 
-                {selectedShip.torpedo_salvos_left > 0 && (
-                  <div className="row" style={{ marginBottom: 8 }}>
-                    <button
-                      className={`btn btn-sm ${currentOrder.launch_torpedo ? "btn-primary" : ""}`}
-                      onClick={() =>
-                        patchOrder(selectedShip.id, {
-                          launch_torpedo: currentOrder.launch_torpedo
-                            ? null
-                            : [selectedShip.facing, "Narrow" as TorpedoSpreadMode, 2],
-                        })
-                      }
-                    >
-                      {dict.launchTorpLabel}
-                    </button>
-                    {currentOrder.launch_torpedo && (
-                      <select
-                        className="select"
-                        style={{ width: 90 }}
-                        value={currentOrder.launch_torpedo[0]}
-                        onChange={(e) =>
-                          patchOrder(selectedShip.id, {
-                            launch_torpedo: [
-                              Number(e.target.value),
-                              currentOrder.launch_torpedo![1],
-                              currentOrder.launch_torpedo![2],
-                            ],
-                          })
+                {selectedShip.torpedo_salvos_left > 0 && findShipTorpedoDef(selectedShip, catalog) && (
+                  <div
+                    style={{
+                      borderTop: "1px solid #E5EDF2",
+                      paddingTop: 8,
+                      marginBottom: 8,
+                    }}
+                  >
+                    <div className="between" style={{ marginBottom: 6 }}>
+                      <button
+                        className={`btn btn-sm ${planningAimMode === "torpedo" ? "btn-primary" : "btn-navy"}`}
+                        disabled={phaseKind !== "planning" || submittedWait}
+                        onClick={() =>
+                          setPlanningAimMode((m) => (m === "torpedo" ? "move" : "torpedo"))
                         }
                       >
-                        <option value={0}>E</option>
-                        <option value={1}>NE</option>
-                        <option value={2}>NW</option>
-                        <option value={3}>W</option>
-                        <option value={4}>SW</option>
-                        <option value={5}>SE</option>
-                      </select>
+                        {dict.torpAimBtn}
+                      </button>
+                      {currentOrder.launch_torpedo && (
+                        <button
+                          className="btn btn-sm btn-danger"
+                          onClick={() => patchOrder(selectedShip.id, { launch_torpedo: null })}
+                        >
+                          {dict.torpClearBtn}
+                        </button>
+                      )}
+                    </div>
+
+                    {(planningAimMode === "torpedo" || currentOrder.launch_torpedo) && (
+                      <div>
+                        <div className="row" style={{ marginBottom: 5, gap: 4 }}>
+                          <span style={{ fontSize: 11, color: "#4A6572" }}>{dict.torpModeLabel}:</span>
+                          {(["Narrow", "Wide"] as const).map((m) => (
+                            <button
+                              key={m}
+                              className={`btn btn-sm ${torpDraftMode === m ? "btn-primary" : ""}`}
+                              style={{ padding: "2px 7px", fontSize: 11 }}
+                              onClick={() => {
+                                setTorpDraftMode(m);
+                                if (currentOrder.launch_torpedo) {
+                                  patchOrder(selectedShip.id, {
+                                    launch_torpedo: [
+                                      currentOrder.launch_torpedo[0],
+                                      m,
+                                      currentOrder.launch_torpedo[2],
+                                    ],
+                                  });
+                                }
+                              }}
+                            >
+                              {dict.torpMode[m]}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="row" style={{ gap: 3, marginBottom: 5 }}>
+                          <span style={{ fontSize: 11, color: "#4A6572" }}>{dict.torpPulseLabel}:</span>
+                          {[1, 2, 3, 4, 5, 6].map((p) => (
+                            <button
+                              key={p}
+                              className={`btn btn-sm ${torpDraftPulse === p ? "btn-navy" : ""}`}
+                              style={{ padding: "2px 6px", fontSize: 11 }}
+                              onClick={() => {
+                                setTorpDraftPulse(p);
+                                if (currentOrder.launch_torpedo) {
+                                  patchOrder(selectedShip.id, {
+                                    launch_torpedo: [
+                                      currentOrder.launch_torpedo[0],
+                                      currentOrder.launch_torpedo[1],
+                                      p,
+                                    ],
+                                  });
+                                }
+                              }}
+                            >
+                              P{p}
+                            </button>
+                          ))}
+                        </div>
+                        {currentOrder.launch_torpedo && (
+                          <div className="badge badge-green mono">
+                            {dict.torpDirLabel}:{" "}
+                            {dict.bearings[String(currentOrder.launch_torpedo[0])] ??
+                              String(currentOrder.launch_torpedo[0])}{" "}
+                            · {dict.torpMode[currentOrder.launch_torpedo[1]]} · P
+                            {currentOrder.launch_torpedo[2]}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
@@ -1001,20 +1718,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             >
               {submittedWait ? dict.submittedWaitBtn : dict.submitOrdersBtn}
             </button>
-          </div>
-
-          {/* Event Log */}
-          <div className="card-dark" style={{ padding: 10 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-              {dict.eventLogTitle}
-            </div>
-            <div className="event-log">
-              {(view?.events ?? []).slice(-30).reverse().map((ev, idx) => (
-                <div key={idx} style={{ marginBottom: 3 }}>
-                  <span style={{ color: "#C9A14A" }}>[T{ev.turn}·P{ev.pulse}]</span> {ev.message}
-                </div>
-              ))}
-            </div>
           </div>
         </aside>
       </div>

@@ -14,7 +14,7 @@
   --green-light: #3f8463;
   --ink: #1e2933;
   --font-mono: "Fira Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans", sans-serif;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang TC", "Noto Sans CJK TC", "Microsoft JhengHei", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans", sans-serif;
 }
 
 * {
@@ -452,6 +452,255 @@ canvas {
   place-items: center;
   padding: 18px;
   z-index: 20;
+}
+
+/* Prominent CP Meter */
+.cp-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: linear-gradient(180deg, #27445d 0%, #162b3e 100%);
+  border: 2px solid var(--brass-light);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+
+.cp-meter-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: #e9d295;
+  letter-spacing: 0.04em;
+}
+
+.cp-meter-value {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff6dc;
+  font-family: var(--font-mono);
+}
+
+.cp-meter-max {
+  font-size: 12px;
+  color: #b7cbd8;
+  font-family: var(--font-mono);
+}
+
+.cp-pips {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+
+.cp-pip {
+  width: 10px;
+  height: 14px;
+  border: 1px solid rgba(201, 161, 74, 0.55);
+  border-radius: 1px;
+  background: rgba(17, 35, 51, 0.7);
+}
+
+.cp-pip.filled {
+  background: linear-gradient(180deg, #ffe28a 0%, #c9a14a 100%);
+  border-color: #fff2c2;
+  box-shadow: 0 0 6px rgba(255, 226, 138, 0.45);
+}
+
+.cp-pip.spending {
+  background: linear-gradient(180deg, #ff9a52 0%, #d95d2b 100%);
+  border-color: #ffd5b5;
+}
+
+.cp-spend-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--crimson);
+  color: #fff;
+  font-family: var(--font-mono);
+}
+
+/* Backgroundless Auto-Hiding Left Combat Log */
+.combat-log-anchor {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  width: min(360px, 46%);
+  z-index: 15;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.combat-log-toggle {
+  pointer-events: auto;
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid rgba(251, 246, 236, 0.28);
+  color: rgba(251, 246, 236, 0.9);
+  padding: 2px 8px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  border-radius: 2px;
+  cursor: pointer;
+  text-shadow: 0 1px 2px #000, 0 0 6px rgba(0, 0, 0, 0.9);
+  transition: opacity 0.4s ease, border-color 0.2s ease;
+}
+
+.combat-log-toggle:hover {
+  border-color: var(--brass-light);
+  color: #fff;
+}
+
+.combat-log-overlay {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: #f4f7f9;
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.95),
+    1px 0 2px rgba(0, 0, 0, 0.85),
+    -1px 0 2px rgba(0, 0, 0, 0.85),
+    0 -1px 2px rgba(0, 0, 0, 0.85),
+    0 0 8px rgba(8, 18, 28, 0.9);
+  transition: opacity 0.65s ease;
+  max-height: 210px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.combat-log-overlay.hidden {
+  opacity: 0;
+}
+
+.combat-log-line {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.combat-log-tag {
+  color: #ffd97d;
+  font-weight: 700;
+  margin-right: 4px;
+}
+
+/* Floating Cursor Tooltip */
+.cursor-tactical-tooltip {
+  position: absolute;
+  z-index: 18;
+  pointer-events: none;
+  padding: 5px 9px;
+  background: rgba(17, 35, 51, 0.92);
+  border: 1.5px solid var(--brass-light);
+  color: var(--cream);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  border-radius: 2px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.5);
+  white-space: nowrap;
+}
+
+/* Non-Blocking Bottom-Left Interrupt Dock */
+.interrupt-dock {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  width: min(440px, calc(100% - 140px));
+  z-index: 25;
+  background: rgba(17, 35, 51, 0.93);
+  border: 2px solid var(--brass-light);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  padding: 10px 12px;
+  color: var(--cream);
+}
+
+.interrupt-dock-triggers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0 8px;
+}
+
+.interrupt-trigger-pill {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  border-radius: 2px;
+  background: rgba(185, 60, 60, 0.28);
+  border: 1px solid #d95d5d;
+  color: #ffe3e3;
+}
+
+/* Ship-Anchored Emergency Popover */
+.ship-popover {
+  position: absolute;
+  z-index: 26;
+  background: rgba(251, 246, 236, 0.97);
+  border: 2px solid var(--navy);
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.42);
+  border-radius: 3px;
+  padding: 8px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.ship-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #cbd7df;
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+}
+
+.ship-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.popover-action-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--slate);
+  border-radius: 2px;
+  background: #ffffff;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.popover-action-btn:hover:not(:disabled) {
+  background: #fff3cf;
+  border-color: var(--brass);
+}
+
+.popover-action-btn.active {
+  background: #fde8ba;
+  border-color: var(--brass);
+}
+
+.popover-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Error / Alert Banners */

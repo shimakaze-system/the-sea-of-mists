@@ -300,6 +300,8 @@ export interface ShipState {
   dc_priority: DcPriority;
   dc_boost_this_turn: boolean;
   concentrated_fire_this_turn: boolean;
+  emergency_used_pulse?: number | null;
+  emergency_telegraph_used_turn?: boolean;
 }
 
 export interface SpottedEnemyView {
