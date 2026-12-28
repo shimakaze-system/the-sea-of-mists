@@ -28,6 +28,7 @@ import {
 } from "./hexMath";
 import { PALETTE } from "./palette";
 import { defaultPixelAtlas, type SpriteAtlasProvider } from "./pixelAtlas";
+import { useDraggable } from "../lib/useDraggable";
 import {
   canMountFireDir12,
   computeTorpedoPreview,
@@ -309,6 +310,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const popoverDrag = useDraggable<HTMLDivElement>({
+    boundsRef: containerRef,
+    resetKey: anchoredShipPopover?.shipId ?? null,
+    margin: 6,
+  });
+  const predBannerDrag = useDraggable<HTMLDivElement>({
+    boundsRef: containerRef,
+    resetKey: Boolean(torpedoPrediction),
+    baseTransform: "translateX(-50%)",
+    margin: 6,
+  });
   const [size, setSize] = useState({ width: 820, height: 540 });
   const [hasMeasured, setHasMeasured] = useState(false);
   const [zoom, setZoom] = useState(1.0);
@@ -2094,7 +2106,17 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       {/* Top-center banner for active looping torpedo intercept prediction */}
       {torpedoPrediction && torpedoPredictionBanner && (
-        <div className="torp-pred-banner">{torpedoPredictionBanner}</div>
+        <div
+          ref={predBannerDrag.elementRef}
+          className={`torp-pred-banner draggable-handle${predBannerDrag.isDragging ? " dragging" : ""}`}
+          style={predBannerDrag.style}
+          {...predBannerDrag.handleProps}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+        >
+          <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+          {torpedoPredictionBanner}
+        </div>
       )}
 
       {/* Enemy hover distance & hit-rate tooltip (takes priority over move tooltip) */}
@@ -2126,12 +2148,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       {/* Ship-anchored emergency command popover */}
       {anchoredShipPopover && popoverStyle && (
         <div
-          className="ship-popover"
+          ref={popoverDrag.elementRef}
+          className={`ship-popover${popoverDrag.isDragging ? " dragging" : ""}`}
           style={{
             left: popoverStyle.left,
             top: popoverStyle.top,
             width: popoverStyle.width,
+            ...popoverDrag.style,
           }}
+          {...popoverDrag.handleProps}
           onMouseDown={(e) => e.stopPropagation()}
           onMouseUp={(e) => e.stopPropagation()}
         >

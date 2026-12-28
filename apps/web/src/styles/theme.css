@@ -557,10 +557,11 @@ canvas {
 }
 
 .combat-log-overlay {
+  pointer-events: auto;
   background: transparent;
   border: none;
   box-shadow: none;
-  padding: 0;
+  padding: 0 4px 0 0;
   margin: 0;
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -573,15 +574,64 @@ canvas {
     0 -1px 2px rgba(0, 0, 0, 0.85),
     0 0 8px rgba(8, 18, 28, 0.9);
   transition: opacity 0.65s ease;
-  max-height: 210px;
-  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(201, 161, 74, 0.55) transparent;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
+.combat-log-overlay::-webkit-scrollbar {
+  width: 6px;
+}
+
+.combat-log-overlay::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.combat-log-overlay::-webkit-scrollbar-thumb {
+  background: rgba(201, 161, 74, 0.55);
+  border-radius: 3px;
+}
+
+.combat-log-overlay::-webkit-scrollbar-thumb:hover {
+  background: rgba(233, 210, 149, 0.8);
+}
+
 .combat-log-overlay.hidden {
   opacity: 0;
+  pointer-events: none;
+}
+
+/* Draggable dialog handles and grip indicators */
+.draggable-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.draggable-handle.dragging {
+  cursor: grabbing;
+}
+
+.drag-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
+  opacity: 0.55;
+  margin-right: 4px;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.draggable-handle:hover .drag-grip,
+.ship-popover-header:hover .drag-grip {
+  opacity: 0.9;
 }
 
 .combat-log-line {
@@ -722,6 +772,8 @@ canvas {
   border-bottom: 1px solid #cbd7df;
   padding-bottom: 5px;
   margin-bottom: 6px;
+  cursor: grab;
+  touch-action: none;
 }
 
 .ship-popover-list {

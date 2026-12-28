@@ -59,6 +59,7 @@ import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
 import { roomWsUrl } from "../lib/api";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
+import { useDraggable } from "../lib/useDraggable";
 import { WasmBattleEngine } from "../wasm/engine";
 import type { LocalPveLaunchConfig } from "./LobbyPage";
 
@@ -141,8 +142,31 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   // Auto-hiding backgroundless combat log state
   const [logVisible, setLogVisible] = useState(false);
   const [logPinned, setLogPinned] = useState(false);
+  const [logHovered, setLogHovered] = useState(false);
   const prevEventCountRef = useRef(0);
   const logTimerRef = useRef<number | null>(null);
+
+  // Canvas-bounded draggable floating dialogs
+  const canvasFrameRef = useRef<HTMLDivElement | null>(null);
+  const syncDockDrag = useDraggable<HTMLDivElement>({
+    boundsRef: canvasFrameRef,
+    resetKey: phaseKind === "interrupt" && syncMask,
+    margin: 6,
+  });
+  const interruptDockDrag = useDraggable<HTMLDivElement>({
+    boundsRef: canvasFrameRef,
+    resetKey: phaseKind === "interrupt" && !syncMask,
+    margin: 6,
+  });
+  const finishedCardDrag = useDraggable<HTMLDivElement>({
+    boundsRef: canvasFrameRef,
+    resetKey: phaseKind === "finished",
+    margin: 6,
+  });
+  const torpBarDrag = useDraggable<HTMLDivElement>({
+    boundsRef: canvasFrameRef,
+    margin: 6,
+  });
 
   useEffect(() => {
     const events = view?.events ?? [];
@@ -215,21 +239,51 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return () => window.clearInterval(id);
   }, []);
 
-  // Auto-show and auto-hide combat log on new events
-  const eventCount = view?.events.length ?? 0;
+  // Auto-show and auto-hide combat log on new visible events (pause while hovered)
+  const visibleLogEvents = useMemo(
+    () => (view?.events ?? []).filter((ev) => ev.kind !== "gun_salvo"),
+    [view?.events],
+  );
+  const reversedLogEvents = useMemo(
+    () => visibleLogEvents.slice().reverse(),
+    [visibleLogEvents],
+  );
+  const eventCount = visibleLogEvents.length;
+
   useEffect(() => {
+    if (eventCount < prevEventCountRef.current) {
+      prevEventCountRef.current = eventCount;
+      return;
+    }
     if (eventCount > prevEventCountRef.current) {
       prevEventCountRef.current = eventCount;
       setLogVisible(true);
       if (logTimerRef.current !== null) {
         window.clearTimeout(logTimerRef.current);
+        logTimerRef.current = null;
       }
+      if (!logHovered && !logPinned) {
+        logTimerRef.current = window.setTimeout(() => {
+          setLogVisible(false);
+          logTimerRef.current = null;
+        }, LOG_AUTO_HIDE_MS);
+      }
+    }
+  }, [eventCount, logHovered, logPinned]);
+
+  useEffect(() => {
+    if (logHovered || logPinned) {
+      if (logTimerRef.current !== null) {
+        window.clearTimeout(logTimerRef.current);
+        logTimerRef.current = null;
+      }
+    } else if (logVisible && logTimerRef.current === null) {
       logTimerRef.current = window.setTimeout(() => {
         setLogVisible(false);
         logTimerRef.current = null;
       }, LOG_AUTO_HIDE_MS);
     }
-  }, [eventCount]);
+  }, [logHovered, logPinned, logVisible]);
 
   useEffect(() => {
     return () => {
@@ -981,7 +1035,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       content: (
         <div>
           <div className="ship-popover-header">
-            <strong>{ship.design.name}</strong>
+            <div className="row" style={{ gap: 4 }}>
+              <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+              <strong>{ship.design.name}</strong>
+            </div>
             <button
               className="btn btn-sm"
               style={{ padding: "1px 6px", fontSize: 11 }}
@@ -1433,7 +1490,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   ) : null;
   const currentCp = view?.cp ?? 0;
   const remainingAfterSpend = Math.max(0, currentCp - emergencyCpSpend);
-  const recentEvents = (view?.events ?? []).filter((ev) => ev.kind !== "gun_salvo").slice(-10);
 
   return (
     <div className="battle-container">
@@ -1510,7 +1566,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
       {/* Main Split: Canvas + Command Dock */}
       <div className="battle-main">
-        <div className="canvas-frame">
+        <div ref={canvasFrameRef} className="canvas-frame">
           {view && (
             <HexCanvas
               mapWidth={view.map_width}
@@ -1646,7 +1702,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             />
           )}
 
-          {/* Backgroundless Auto-Hiding Left Combat Log */}
+          {/* Backgroundless Auto-Hiding Left Combat Log (Reverse Chronological, Scrollable) */}
           <div className="combat-log-anchor">
             <button
               className="combat-log-toggle"
@@ -1655,15 +1711,21 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             >
               {logPinned ? dict.combatLogHide : dict.combatLogShow} ({eventCount})
             </button>
-            <div className={`combat-log-overlay ${logPinned || logVisible ? "" : "hidden"}`}>
-              {recentEvents.length === 0 ? (
+            <div
+              className={`combat-log-overlay ${logPinned || logVisible ? "" : "hidden"}`}
+              onMouseEnter={() => setLogHovered(true)}
+              onMouseLeave={() => setLogHovered(false)}
+              onWheel={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              {reversedLogEvents.length === 0 ? (
                 <div className="combat-log-line">{dict.combatLogEmpty}</div>
               ) : (
-                recentEvents.map((ev, idx) => {
+                reversedLogEvents.map((ev, idx) => {
                   const tone = getPulseEventTone(ev);
                   return (
                     <div
-                      key={`${ev.turn}-${ev.pulse}-${idx}`}
+                      key={`${ev.turn}-${ev.pulse}-${reversedLogEvents.length - 1 - idx}`}
                       className={`combat-log-line${tone !== "info" ? ` tone-${tone}` : ""}`}
                     >
                       <span className="combat-log-tag">
@@ -1679,17 +1741,35 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
           {/* Non-Modal Bottom-Left Interrupt Sync Notice */}
           {phaseKind === "interrupt" && syncMask && (
-            <div className="interrupt-dock">
-              <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 4 }}>{dict.syncMaskTitle}</div>
+            <div
+              ref={syncDockDrag.elementRef}
+              className={`interrupt-dock draggable-handle${syncDockDrag.isDragging ? " dragging" : ""}`}
+              style={syncDockDrag.style}
+              {...syncDockDrag.handleProps}
+              onMouseDown={(e) => e.stopPropagation()}
+              onMouseUp={(e) => e.stopPropagation()}
+            >
+              <div className="row" style={{ gap: 4, marginBottom: 4 }}>
+                <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>{dict.syncMaskTitle}</div>
+              </div>
               <div style={{ fontSize: 12, color: "#B7CBD8" }}>{dict.syncMaskDesc}</div>
             </div>
           )}
 
           {/* Non-Modal Bottom-Left Active Interrupt Dock */}
           {phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me && (
-            <div className="interrupt-dock">
-              <div className="between">
+            <div
+              ref={interruptDockDrag.elementRef}
+              className={`interrupt-dock${interruptDockDrag.isDragging ? " dragging" : ""}`}
+              style={interruptDockDrag.style}
+              {...interruptDockDrag.handleProps}
+              onMouseDown={(e) => e.stopPropagation()}
+              onMouseUp={(e) => e.stopPropagation()}
+            >
+              <div className={`between draggable-handle${interruptDockDrag.isDragging ? " dragging" : ""}`}>
                 <div className="row" style={{ gap: 6 }}>
+                  <span className="drag-grip" aria-hidden="true">⋮⋮</span>
                   <strong style={{ fontSize: 13, color: "#FFE28A" }}>{dict.interruptTitle}</strong>
                   {secondsLeft !== null && <span className="badge badge-crimson">{secondsLeft}s</span>}
                 </div>
@@ -1771,10 +1851,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           {/* Match Finished Overlay */}
           {phaseKind === "finished" && matchResult && (
             <div className="canvas-overlay">
-              <div className="card" style={{ maxWidth: 420, width: "100%", textAlign: "center" }}>
-                <h2 className="card-title" style={{ fontSize: 20, marginBottom: 8 }}>
-                  {dict.battleOverTitle}
-                </h2>
+              <div
+                ref={finishedCardDrag.elementRef}
+                className={`card draggable-handle${finishedCardDrag.isDragging ? " dragging" : ""}`}
+                style={{ maxWidth: 420, width: "100%", textAlign: "center", ...finishedCardDrag.style }}
+                {...finishedCardDrag.handleProps}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+              >
+                <div className="row" style={{ justifyContent: "center", gap: 4, marginBottom: 8 }}>
+                  <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+                  <h2 className="card-title" style={{ fontSize: 20, margin: 0 }}>
+                    {dict.battleOverTitle}
+                  </h2>
+                </div>
                 <div style={{ marginBottom: 10 }}>
                   <span
                     className={`badge ${
@@ -1830,7 +1920,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             const queued = currentOrder.launch_torpedoes ?? [];
             const readyCount = mounts.filter((m) => m.loaded).length;
             return (
-              <div className="torp-tactical-bar">
+              <div
+                ref={torpBarDrag.elementRef}
+                className={`torp-tactical-bar${torpBarDrag.isDragging ? " dragging" : ""}`}
+                style={torpBarDrag.style}
+                {...torpBarDrag.handleProps}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+              >
+                <span className="drag-grip draggable-handle" aria-hidden="true">⋮⋮</span>
                 <div className="torp-tactical-group">
                   <button
                     className={`btn btn-sm ${planningAimMode === "torpedo" ? "btn-primary" : "btn-navy"}`}
