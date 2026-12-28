@@ -680,6 +680,19 @@ pub struct ContactCueView {
     pub radius_hex: u32,
 }
 
+/// Fog-of-War safe projection of a spotted enemy torpedo spread (no range/damage/source leaks).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpottedTorpedoView {
+    pub id: u32,
+    pub pos: Hex,
+    pub dir: Facing,
+    pub mode: TorpedoSpreadMode,
+    pub speed_hex_per_turn: u8,
+    pub count: u8,
+    #[serde(default)]
+    pub trail: Vec<Hex>,
+}
+
 /// Strictly isolated Fog-of-War projection for one side (`engine.view_for(side)`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerView {
@@ -700,9 +713,13 @@ pub struct PlayerView {
     pub forecast_trend: Option<String>,
     pub friendly_ships: Vec<ShipState>,
     pub friendly_flights: Vec<AirFlight>,
+    #[serde(default)]
+    pub friendly_torpedoes: Vec<TorpedoSpread>,
     pub spotted_enemies: Vec<SpottedEnemyView>,
     pub contact_cues: Vec<ContactCueView>,
     pub spotted_enemy_torpedoes: Vec<(u32, Hex, Facing)>,
+    #[serde(default)]
+    pub spotted_torpedo_details: Vec<SpottedTorpedoView>,
     pub smoke_cells: Vec<(Hex, CoverDensity)>,
     pub interrupt_pending_for_me: bool,
     pub my_interrupt_triggers: Vec<InterruptTrigger>,

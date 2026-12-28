@@ -27,6 +27,8 @@ pub struct TorpedoSpread {
     pub crit_chance: f64,
     pub spotted_by: [bool; 2],
     pub active: bool,
+    #[serde(default)]
+    pub trail: Vec<Hex>,
 }
 
 impl TorpedoSpread {

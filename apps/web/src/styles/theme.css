@@ -647,13 +647,59 @@ canvas {
 }
 
 .interrupt-trigger-pill {
-  padding: 2px 7px;
+  padding: 3px 8px;
   font-size: 11px;
   font-weight: 700;
   border-radius: 2px;
-  background: rgba(185, 60, 60, 0.28);
-  border: 1px solid #d95d5d;
-  color: #ffe3e3;
+  background: rgba(185, 60, 60, 0.32);
+  border: 1px solid #e06161;
+  color: #ffe8e8;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.interrupt-trigger-pill:hover {
+  background: rgba(217, 68, 68, 0.56);
+  border-color: #ffe28a;
+}
+
+.interrupt-trigger-pill.active {
+  background: rgba(217, 68, 68, 0.78);
+  border-color: #ffe28a;
+  box-shadow: 0 0 8px rgba(255, 226, 138, 0.65);
+  color: #fff;
+}
+
+/* Looping Torpedo Intercept Forecast Banner */
+.torp-pred-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  background: rgba(17, 35, 51, 0.94);
+  border: 2px solid #4af2d0;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  padding: 6px 12px;
+  color: #f4fcff;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100% - 20px));
+}
+
+.torp-pred-banner.enemy {
+  border-color: #ff5a52;
+}
+
+.enemy-hit-tooltip {
+  min-width: 195px;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 /* Ship-Anchored Emergency Popover */

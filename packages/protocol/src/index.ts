@@ -243,6 +243,7 @@ export interface TorpedoSpread {
   crit_chance: number;
   spotted_by: [boolean, boolean];
   active: boolean;
+  trail?: Hex[];
 }
 
 export interface ShipState {
@@ -380,6 +381,16 @@ export type PhaseValue =
   | { InterruptPause: { pulse: number; pending_sides: [boolean, boolean] } }
   | { Finished: { winner: number | null; reason: string } };
 
+export interface SpottedTorpedoView {
+  id: number;
+  pos: Hex;
+  dir: number;
+  mode: TorpedoSpreadMode;
+  speed_hex_per_turn: number;
+  count: number;
+  trail?: Hex[];
+}
+
 export interface PlayerView {
   side: number;
   turn: number;
@@ -398,9 +409,11 @@ export interface PlayerView {
   forecast_trend: string | null;
   friendly_ships: ShipState[];
   friendly_flights: AirFlight[];
+  friendly_torpedoes?: TorpedoSpread[];
   spotted_enemies: SpottedEnemyView[];
   contact_cues: ContactCueView[];
   spotted_enemy_torpedoes: [number, Hex, number][];
+  spotted_torpedo_details?: SpottedTorpedoView[];
   smoke_cells: [Hex, CoverDensity][];
   interrupt_pending_for_me: boolean;
   my_interrupt_triggers: InterruptTrigger[];

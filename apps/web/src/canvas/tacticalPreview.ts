@@ -1,19 +1,29 @@
 import type {
+  AirFlight,
   CatalogData,
+  CoverDensity,
   EmergencyAction,
+  GunDef,
   Hex,
+  PlayerView,
+  ShipClass,
   ShipOrder,
   ShipState,
   SpottedEnemyView,
   Telegraph,
   TorpedoDef,
+  TorpedoSpread,
   TorpedoSpreadMode,
   TurnCmd,
+  WeatherKind,
 } from "@som/protocol";
 import {
+  hexBearingTo,
   hexDistance,
+  hexLineTo,
   hexToWorld,
   inMapBounds,
+  isCrossingT,
   normalizeFacing,
   relativeArc,
   stepHex,
@@ -659,4 +669,488 @@ export function computeEmergencyPreview(
   }
 
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Gunnery Hit-Rate Estimator (matches som-core ballistics.rs / weather.rs / combat.rs)
+// ---------------------------------------------------------------------------
+
+export interface GunneryHitEstimate {
+  rangeHex: number;
+  maxRangeHex: number;
+  inRange: boolean;
+  hitChance: number;
+  activeBarrels: number;
+  crossingT: boolean;
+  smokePenalty: number;
+  straddleBonus: number;
+  airSpotted: boolean;
+}
+
+function isFullShipState(s: ShipState | SpottedEnemyView): s is ShipState {
+  return "design" in s;
+}
+
+function baseRangeAccuracy(gun: GunDef, rangeHex: number): number {
+  if (rangeHex <= 0 || rangeHex > gun.max_range_hex) return 0;
+  const ratio = Math.max(0, Math.min(1, rangeHex / Math.max(1, gun.max_range_hex)));
+  if (ratio <= 0.45) {
+    const t = ratio / 0.45;
+    return gun.base_acc_near + (gun.base_acc_mid - gun.base_acc_near) * t;
+  }
+  const t = Math.max(0, Math.min(1, (ratio - 0.45) / 0.55));
+  return gun.base_acc_mid + (gun.base_acc_far - gun.base_acc_mid) * t;
+}
+
+function weatherGunMod(weather: WeatherKind, attackerClass: ShipClass): number {
+  switch (weather) {
+    case "Clear":
+      return 0;
+    case "LightMist":
+      return -0.1;
+    case "DenseFog":
+      return -0.25;
+    case "Rain":
+      return -0.15;
+    case "Rough":
+      return attackerClass === "DD" ? -0.25 : -0.15;
+    case "Night":
+      return -0.2;
+  }
+}
+
+function smokeGunneryPenalty(
+  from: Hex,
+  to: Hex,
+  smokeCells: ReadonlyArray<[Hex, CoverDensity]>,
+  airSpotted: boolean,
+): number {
+  if (hexDistance(from, to) <= 1) return 0;
+  const map = new Map<string, CoverDensity>();
+  for (const [h, d] of smokeCells) {
+    map.set(`${h.q},${h.r}`, d);
+  }
+  const line = hexLineTo(from, to);
+  let denseBlocked = map.get(`${from.q},${from.r}`) === "Dense";
+  let hasLight = map.get(`${from.q},${from.r}`) === "Light" || map.get(`${to.q},${to.r}`) === "Light";
+  for (const h of line) {
+    const d = map.get(`${h.q},${h.r}`);
+    if (d === "Dense") {
+      denseBlocked = true;
+      break;
+    }
+    if (d === "Light") {
+      hasLight = true;
+    }
+  }
+  if (denseBlocked) {
+    return airSpotted ? 0.2 : 0.35;
+  }
+  return hasLight ? 0.2 : 0;
+}
+
+export function estimateGunneryHit(
+  attacker: ShipState,
+  gun: GunDef,
+  target: SpottedEnemyView | ShipState,
+  weather: WeatherKind,
+  smokeCells: ReadonlyArray<[Hex, CoverDensity]>,
+  friendlyFlights: ReadonlyArray<AirFlight>,
+): GunneryHitEstimate {
+  const rangeHex = hexDistance(attacker.pos, target.pos);
+  const maxRangeHex = gun.max_range_hex;
+  const arc = relativeArc(attacker.facing, hexBearingTo(attacker.pos, target.pos));
+  const activeTurrets =
+    arc === "Bow"
+      ? attacker.fore_turrets_ok
+      : arc === "Aft"
+        ? attacker.aft_turrets_ok
+        : attacker.fore_turrets_ok + attacker.aft_turrets_ok;
+  const activeBarrels = activeTurrets * attacker.design.hull.barrels_per_turret;
+
+  const straddleBonus =
+    attacker.straddle_target === target.id || attacker.straddle_target == null
+      ? attacker.straddle_bonus
+      : 0;
+  const airSpotted = friendlyFlights.some(
+    (f) => f.active && hexDistance(f.pos, target.pos) <= Math.max(1, f.recon_radius),
+  );
+  const crossingT = isCrossingT(attacker.pos, attacker.facing, target.pos, target.facing);
+  const smokePenalty = smokeGunneryPenalty(attacker.pos, target.pos, smokeCells, airSpotted);
+
+  if (rangeHex <= 0 || rangeHex > maxRangeHex) {
+    return {
+      rangeHex,
+      maxRangeHex,
+      inRange: false,
+      hitChance: 0,
+      activeBarrels,
+      crossingT,
+      smokePenalty,
+      straddleBonus,
+      airSpotted,
+    };
+  }
+
+  const base = baseRangeAccuracy(gun, rangeHex);
+  const weatherMod = weatherGunMod(weather, attacker.design.hull.ship_class);
+  const turnMod = attacker.turning_cooldown_pulses > 0 ? -0.1 : 0;
+  const flankMod = attacker.telegraph === "Flank" ? -0.05 : 0;
+  const fcDmgMod = attacker.fc_damage_turns > 0 ? -0.15 : 0;
+  const fcEqMod = attacker.design.has_enhanced_fc ? 0.03 : 0;
+  const crossTMod = crossingT ? 0.15 : 0;
+  const airSpotBonus = airSpotted ? 0.06 : 0;
+  const targetSpeed = isFullShipState(target) ? target.speed_hex : target.approx_speed_hex;
+  const speedMod =
+    targetSpeed === 0
+      ? 0.08
+      : targetSpeed <= 2
+        ? 0
+        : targetSpeed === 3
+          ? -0.03
+          : targetSpeed === 4
+            ? -0.06
+            : -0.1;
+
+  const raw =
+    base +
+    straddleBonus +
+    airSpotBonus +
+    weatherMod +
+    turnMod +
+    flankMod +
+    fcDmgMod +
+    fcEqMod +
+    crossTMod +
+    speedMod -
+    Math.max(0, smokePenalty);
+
+  return {
+    rangeHex,
+    maxRangeHex,
+    inRange: true,
+    hitChance: Math.max(0.01, Math.min(0.65, raw)),
+    activeBarrels,
+    crossingT,
+    smokePenalty,
+    straddleBonus,
+    airSpotted,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// High-Visibility Torpedoes & Looping Intercept Prediction Animation
+// ---------------------------------------------------------------------------
+
+export interface CanvasTorpedo {
+  id: number;
+  ownerSide: number;
+  isMine: boolean;
+  pos: Hex;
+  dir: number;
+  mode: TorpedoSpreadMode;
+  speedHexPerTurn: number;
+  count: number;
+  rangeRemaining: number | null;
+  trail: Hex[];
+}
+
+export function torpedoFootprint(pos: Hex, dir: number, mode: TorpedoSpreadMode, count: number): Hex[] {
+  const out: Hex[] = [{ q: pos.q, r: pos.r }];
+  if (mode === "Wide" && count >= 2) {
+    const portFlank = normalizeFacing(dir - 2);
+    const stbdFlank = normalizeFacing(dir + 2);
+    out.push(stepHex(pos, portFlank));
+    if (count >= 4) {
+      out.push(stepHex(pos, stbdFlank));
+    }
+  }
+  return out;
+}
+
+export function normalizeGodTorpedoes(
+  torpedoes: ReadonlyArray<TorpedoSpread>,
+  mySide: number,
+): CanvasTorpedo[] {
+  return torpedoes
+    .filter((t) => t.active)
+    .map((t) => ({
+      id: t.id,
+      ownerSide: t.owner_side,
+      isMine: t.owner_side === mySide,
+      pos: { q: t.pos.q, r: t.pos.r },
+      dir: normalizeFacing(t.dir),
+      mode: t.mode,
+      speedHexPerTurn: t.speed_hex_per_turn,
+      count: t.count,
+      rangeRemaining: t.range_remaining,
+      trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
+    }));
+}
+
+export function collectVisibleTorpedoes(view: PlayerView, mySide: number): CanvasTorpedo[] {
+  const out: CanvasTorpedo[] = [];
+  const seen = new Set<number>();
+
+  for (const t of view.friendly_torpedoes ?? []) {
+    if (!t.active) continue;
+    seen.add(t.id);
+    out.push({
+      id: t.id,
+      ownerSide: t.owner_side,
+      isMine: true,
+      pos: { q: t.pos.q, r: t.pos.r },
+      dir: normalizeFacing(t.dir),
+      mode: t.mode,
+      speedHexPerTurn: t.speed_hex_per_turn,
+      count: t.count,
+      rangeRemaining: t.range_remaining,
+      trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
+    });
+  }
+
+  for (const t of view.spotted_torpedo_details ?? []) {
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    out.push({
+      id: t.id,
+      ownerSide: 1 - mySide,
+      isMine: false,
+      pos: { q: t.pos.q, r: t.pos.r },
+      dir: normalizeFacing(t.dir),
+      mode: t.mode,
+      speedHexPerTurn: t.speed_hex_per_turn,
+      count: t.count,
+      rangeRemaining: null,
+      trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
+    });
+  }
+
+  // Fallback for legacy tuple list if spotted_torpedo_details is absent.
+  for (const [id, pos, dir] of view.spotted_enemy_torpedoes ?? []) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      ownerSide: 1 - mySide,
+      isMine: false,
+      pos: { q: pos.q, r: pos.r },
+      dir: normalizeFacing(dir),
+      mode: "Narrow",
+      speedHexPerTurn: 4,
+      count: 3,
+      rangeRemaining: null,
+      trail: [{ q: pos.q, r: pos.r }],
+    });
+  }
+
+  return out;
+}
+
+export interface PredictedShipFrame {
+  id: number;
+  pos: Hex;
+  facing: number;
+  shipClass: ShipClass;
+  faction: "blue" | "red" | "merchant";
+  label: string;
+}
+
+export interface TorpedoPredictionFrame {
+  pulse: number;
+  pulsesAhead: number;
+  torpPos: Hex;
+  footprint: Hex[];
+  shipPositions: PredictedShipFrame[];
+}
+
+export interface TorpedoPredictionAnim {
+  torpedoId: number;
+  isMine: boolean;
+  dir: number;
+  mode: TorpedoSpreadMode;
+  count: number;
+  frames: TorpedoPredictionFrame[];
+  impact: {
+    frameIndex: number;
+    hex: Hex;
+    targetShipId: number;
+    targetLabel: string;
+    pulsesAhead: number;
+  } | null;
+}
+
+export function simulateTorpedoInterceptAnimation(
+  torpedo: CanvasTorpedo,
+  currentPulse: number,
+  friendlyShips: ReadonlyArray<ShipState>,
+  enemyShips: ReadonlyArray<ShipState | SpottedEnemyView>,
+  mapWidth: number,
+  mapHeight: number,
+  maxPulses = 12,
+  mySide = 0,
+): TorpedoPredictionAnim {
+  interface SimShip {
+    id: number;
+    side: number;
+    pos: Hex;
+    facing: number;
+    speedHex: number;
+    pendingTurn: [TurnCmd, number] | null;
+    rudderJamTurns: number;
+    rudderJamDir: TurnCmd;
+    fireStacks: number;
+    shipClass: ShipClass;
+    faction: "blue" | "red" | "merchant";
+    label: string;
+  }
+
+  const ships: SimShip[] = [];
+  for (const s of friendlyShips) {
+    if (!s.alive || s.disengaged) continue;
+    ships.push({
+      id: s.id,
+      side: s.side,
+      pos: { q: s.pos.q, r: s.pos.r },
+      facing: normalizeFacing(s.facing),
+      speedHex: s.speed_hex,
+      pendingTurn: s.pending_turn ? [s.pending_turn[0], s.pending_turn[1]] : null,
+      rudderJamTurns: s.rudder_jam_turns,
+      rudderJamDir: s.rudder_jam_dir,
+      fireStacks: s.fire_stacks,
+      shipClass: s.design.hull.ship_class,
+      faction: s.is_merchant ? "merchant" : s.side === 0 ? "blue" : "red",
+      label: s.design.name,
+    });
+  }
+  for (const e of enemyShips) {
+    if (isFullShipState(e)) {
+      if (!e.alive || e.disengaged) continue;
+      ships.push({
+        id: e.id,
+        side: e.side,
+        pos: { q: e.pos.q, r: e.pos.r },
+        facing: normalizeFacing(e.facing),
+        speedHex: e.speed_hex,
+        pendingTurn: e.pending_turn ? [e.pending_turn[0], e.pending_turn[1]] : null,
+        rudderJamTurns: e.rudder_jam_turns,
+        rudderJamDir: e.rudder_jam_dir,
+        fireStacks: e.fire_stacks,
+        shipClass: e.design.hull.ship_class,
+        faction: e.is_merchant ? "merchant" : e.side === 0 ? "blue" : "red",
+        label: e.design.name,
+      });
+    } else {
+      ships.push({
+        id: e.id,
+        side: 1 - mySide,
+        pos: { q: e.pos.q, r: e.pos.r },
+        facing: normalizeFacing(e.facing),
+        speedHex: e.approx_speed_hex,
+        pendingTurn: null,
+        rudderJamTurns: 0,
+        rudderJamDir: "None",
+        fireStacks: 0,
+        shipClass: e.ship_class,
+        faction: mySide === 0 ? "red" : "blue",
+        label: `${e.ship_class}#${e.id}`,
+      });
+    }
+  }
+
+  let torpPos: Hex = { q: torpedo.pos.q, r: torpedo.pos.r };
+  let remRange = torpedo.rangeRemaining;
+  const torpMoveSet = new Set(movementPulses(torpedo.speedHexPerTurn));
+
+  const snapshot = (pulse: number, pulsesAhead: number): TorpedoPredictionFrame => ({
+    pulse,
+    pulsesAhead,
+    torpPos: { q: torpPos.q, r: torpPos.r },
+    footprint: torpedoFootprint(torpPos, torpedo.dir, torpedo.mode, torpedo.count),
+    shipPositions: ships.map((s) => ({
+      id: s.id,
+      pos: { q: s.pos.q, r: s.pos.r },
+      facing: s.facing,
+      shipClass: s.shipClass,
+      faction: s.faction,
+      label: s.label,
+    })),
+  });
+
+  const frames: TorpedoPredictionFrame[] = [snapshot(currentPulse, 0)];
+  let impact: TorpedoPredictionAnim["impact"] = null;
+  let pulse = Math.max(0, Math.min(6, Math.trunc(currentPulse)));
+
+  for (let step = 1; step <= maxPulses; step++) {
+    pulse = (pulse % 6) + 1;
+
+    // 1. Ships continue current orders (turns + movement on pulse).
+    for (const s of ships) {
+      if (s.pendingTurn) {
+        const [cmd, rem] = s.pendingTurn;
+        if (rem <= 1) {
+          if (s.fireStacks < 4 && s.rudderJamTurns === 0 && s.speedHex > 0) {
+            s.facing = turnFacing(s.facing, cmd);
+          }
+          s.pendingTurn = null;
+        } else {
+          s.pendingTurn = [cmd, rem - 1];
+        }
+      }
+      if (s.rudderJamTurns > 0 && pulse === 3 && s.speedHex > 0 && s.fireStacks < 4) {
+        s.facing = turnFacing(s.facing, s.rudderJamDir === "None" ? "Right" : s.rudderJamDir);
+      }
+      if (s.speedHex > 0 && movementPulses(s.speedHex).includes(pulse)) {
+        const next = stepHex(s.pos, s.facing);
+        if (inMapBounds(next, mapWidth, mapHeight)) {
+          s.pos = next;
+        }
+      }
+    }
+
+    // 2. Torpedo advances on its pulse schedule (stops at map edge or known range remaining).
+    if (torpMoveSet.has(pulse)) {
+      if (remRange !== null && remRange <= 0) {
+        frames.push(snapshot(pulse, step));
+        break;
+      }
+      const nextTorp = stepHex(torpPos, torpedo.dir);
+      if (remRange !== null) remRange -= 1;
+      if (!inMapBounds(nextTorp, mapWidth, mapHeight)) {
+        frames.push(snapshot(pulse, step));
+        break;
+      }
+      torpPos = nextTorp;
+    }
+
+    const frame = snapshot(pulse, step);
+    frames.push(frame);
+
+    // 3. Check guaranteed hit upon footprint overlap with opposing ship.
+    const hitShip = ships.find(
+      (s) =>
+        s.side !== torpedo.ownerSide &&
+        frame.footprint.some((h) => h.q === s.pos.q && h.r === s.pos.r),
+    );
+    if (hitShip) {
+      impact = {
+        frameIndex: frames.length - 1,
+        hex: { q: hitShip.pos.q, r: hitShip.pos.r },
+        targetShipId: hitShip.id,
+        targetLabel: hitShip.label,
+        pulsesAhead: step,
+      };
+      break;
+    }
+  }
+
+  return {
+    torpedoId: torpedo.id,
+    isMine: torpedo.isMine,
+    dir: torpedo.dir,
+    mode: torpedo.mode,
+    count: torpedo.count,
+    frames,
+    impact,
+  };
 }

@@ -4,6 +4,8 @@ import type {
   DcPriority,
   EmergencyAction,
   EmergencyOrder,
+  Hex,
+  InterruptTrigger,
   PhaseValue,
   PlayerView,
   ReplayArchive,
@@ -25,20 +27,25 @@ import {
   type CommittedMovePath,
   type CommittedTorpedoPreview,
   type CursorTooltipContext,
+  type HighlightedTarget,
   type TorpedoAimOrigin,
 } from "../canvas/HexCanvas";
 import {
+  collectVisibleTorpedoes,
   computeEmergencyOptions,
   computeEmergencyPreview,
   computeReachableMoves,
   computeTorpedoPreview,
   emergencyActionCpCost,
+  estimateGunneryHit,
   findShipTorpedoDef,
   getNextTelegraphDown,
   getNextTelegraphUp,
   getPredictedLaunchPose,
   simulateShipPath,
+  simulateTorpedoInterceptAnimation,
   type EmergencyMapPreview,
+  type GunneryHitEstimate,
   type ReachableMoveOption,
 } from "../canvas/tacticalPreview";
 import { translateError, type TranslationDict } from "../i18n";
@@ -111,6 +118,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     shipId: number;
     action: EmergencyAction;
   } | null>(null);
+  const [highlightedTarget, setHighlightedTarget] = useState<HighlightedTarget | null>(null);
+  const [focusHex, setFocusHex] = useState<{ hex: Hex; nonce: number } | null>(null);
+  const focusNonceRef = useRef(0);
+  const [selectedTorpedoId, setSelectedTorpedoId] = useState<number | null>(null);
 
   // Auto-hiding backgroundless combat log state
   const [logVisible, setLogVisible] = useState(false);
@@ -179,6 +190,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       if (planningAimMode === "torpedo") {
         setPlanningAimMode("move");
       }
+      if (selectedTorpedoId !== null) {
+        setSelectedTorpedoId(null);
+      }
+      if (highlightedTarget !== null) {
+        setHighlightedTarget(null);
+      }
       if (interruptSubMode !== "menu") {
         setInterruptSubMode("menu");
         setHoveredEmergencyAction(null);
@@ -189,7 +206,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [planningAimMode, interruptSubMode, interruptMenuShipId]);
+  }, [planningAimMode, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
 
   const secondsLeft = deadlineMs ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : null;
 
@@ -1122,6 +1139,138 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const selectedGun = selectedShip
     ? catalog.guns.find((g) => g.id === selectedShip.design.main_gun_id)
     : null;
+
+  const visibleTorpedoes = useMemo(
+    () => (view ? collectVisibleTorpedoes(view, mySide) : []),
+    [view, mySide],
+  );
+
+  const selectedTorpedo = useMemo(
+    () => visibleTorpedoes.find((t) => t.id === selectedTorpedoId) ?? null,
+    [visibleTorpedoes, selectedTorpedoId],
+  );
+
+  const torpedoPrediction = useMemo(() => {
+    if (!view || !selectedTorpedo) return null;
+    return simulateTorpedoInterceptAnimation(
+      selectedTorpedo,
+      pulseNum,
+      view.friendly_ships,
+      view.spotted_enemies,
+      view.map_width,
+      view.map_height,
+      12,
+      mySide,
+    );
+  }, [view, selectedTorpedo, pulseNum, mySide]);
+
+  const resolveTriggerTarget = (trigger: InterruptTrigger): HighlightedTarget | null => {
+    if (!view) return null;
+    if ("NewEnemySpotted" in trigger) {
+      const en = view.spotted_enemies.find((e) => e.id === trigger.NewEnemySpotted.enemy_ship_id);
+      return en ? { kind: "enemy", id: en.id, hex: en.pos } : null;
+    }
+    if ("TorpedoWakeSpotted" in trigger) {
+      const torp = visibleTorpedoes.find((t) => t.id === trigger.TorpedoWakeSpotted.spread_id);
+      return torp ? { kind: "torpedo", id: torp.id, hex: torp.pos } : null;
+    }
+    if ("AmbushedByUnseen" in trigger) {
+      const sh = view.friendly_ships.find((s) => s.id === trigger.AmbushedByUnseen.victim_ship_id);
+      return sh ? { kind: "ship", id: sh.id, hex: sh.pos } : null;
+    }
+    if ("CriticalModuleHit" in trigger) {
+      const sh = view.friendly_ships.find((s) => s.id === trigger.CriticalModuleHit.ship_id);
+      return sh ? { kind: "ship", id: sh.id, hex: sh.pos } : null;
+    }
+    if ("FireDangerWarning" in trigger) {
+      const sh = view.friendly_ships.find((s) => s.id === trigger.FireDangerWarning.ship_id);
+      return sh ? { kind: "ship", id: sh.id, hex: sh.pos } : null;
+    }
+    return null;
+  };
+
+  const handleClickTrigger = (trigger: InterruptTrigger) => {
+    const tgt = resolveTriggerTarget(trigger);
+    if (!tgt) return;
+    const isSame =
+      highlightedTarget?.kind === tgt.kind && highlightedTarget?.id === tgt.id;
+    if (isSame) {
+      setHighlightedTarget(null);
+      if (tgt.kind === "torpedo") setSelectedTorpedoId(null);
+      return;
+    }
+    setHighlightedTarget(tgt);
+    focusNonceRef.current += 1;
+    setFocusHex({ hex: tgt.hex, nonce: focusNonceRef.current });
+    if (tgt.kind === "torpedo") {
+      setSelectedTorpedoId(tgt.id);
+    } else if (tgt.kind === "ship") {
+      setSelectedShipId(tgt.id);
+    }
+  };
+
+  const hoveredEnemyEstimate = (enemy: import("@som/protocol").ShipState | import("@som/protocol").SpottedEnemyView): GunneryHitEstimate | null => {
+    if (!view || !selectedShip || !selectedGun) return null;
+    return estimateGunneryHit(
+      selectedShip,
+      selectedGun,
+      enemy,
+      view.weather,
+      view.smoke_cells,
+      view.friendly_flights,
+    );
+  };
+
+  const renderEnemyHoverTooltip = (
+    enemy: import("@som/protocol").ShipState | import("@som/protocol").SpottedEnemyView,
+    est: GunneryHitEstimate,
+  ) => {
+    const cls = "design" in enemy ? enemy.design.hull.ship_class : enemy.ship_class;
+    const label = "design" in enemy ? enemy.design.name : `${dict.shipClasses[cls] ?? cls} #${enemy.id}`;
+    const pct = Math.round(est.hitChance * 100);
+    return (
+      <div>
+        <div style={{ color: "#FFE28A", marginBottom: 2 }}>{label}</div>
+        <div>
+          {dict.distanceLabel}: {est.rangeHex} / {est.maxRangeHex} {dict.hexUnit}
+        </div>
+        <div style={{ color: est.inRange ? "#8EFCE6" : "#FF9999" }}>
+          {est.inRange ? `${dict.hitChanceLabel}: ${pct}%` : dict.outOfRangeTag}
+        </div>
+        {est.inRange && (
+          <div style={{ fontSize: 10, color: "#CBD7DF", fontWeight: 500, marginTop: 2 }}>
+            {dict.barrelsTag}: {est.activeBarrels}
+            {est.crossingT ? ` · ${dict.crossingTTag}` : ""}
+            {est.smokePenalty > 0 ? ` · ${dict.smokePenaltyTag}` : ""}
+            {est.straddleBonus > 0 ? ` · ${dict.straddleTag} +${Math.round(est.straddleBonus * 100)}%` : ""}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const torpedoPredictionBanner = torpedoPrediction ? (
+    <>
+      <span style={{ color: torpedoPrediction.isMine ? "#8EFCE6" : "#FF9E98", fontWeight: 800 }}>
+        {dict.torpPredTitle} #{torpedoPrediction.torpedoId} ({torpedoPrediction.isMine ? dict.torpFriendlyTag : dict.torpEnemyTag})
+      </span>
+      <span>
+        {torpedoPrediction.impact
+          ? dict.torpPredImpact
+              .replace("{pulses}", String(torpedoPrediction.impact.pulsesAhead))
+              .replace("{target}", torpedoPrediction.impact.targetLabel)
+          : dict.torpPredMiss}
+      </span>
+      <span style={{ fontSize: 10, color: "#B7CBD8" }}>{dict.torpPredHint}</span>
+      <button
+        className="btn btn-sm"
+        style={{ padding: "1px 6px", fontSize: 11 }}
+        onClick={() => setSelectedTorpedoId(null)}
+      >
+        ×
+      </button>
+    </>
+  ) : null;
   const currentCp = view?.cp ?? 0;
   const remainingAfterSpend = Math.max(0, currentCp - emergencyCpSpend);
   const recentEvents = (view?.events ?? []).slice(-10);
@@ -1212,6 +1361,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               enemyShips={view.spotted_enemies}
               contactCues={view.contact_cues}
               torpedoes={view.spotted_enemy_torpedoes}
+              visibleTorpedoes={visibleTorpedoes}
               flights={view.friendly_flights}
               smokeCells={view.smoke_cells}
               selectedShipId={phaseKind === "interrupt" ? interruptMenuShipId : selectedShipId}
@@ -1225,9 +1375,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               committedTorpedoPreviews={committedTorpedoPreviews}
               torpedoAimOrigin={torpedoAimOrigin}
               emergencyPreviews={emergencyPreviews}
+              highlightedTarget={highlightedTarget}
+              focusHex={focusHex}
+              torpedoPrediction={torpedoPrediction}
+              torpedoPredictionBanner={torpedoPredictionBanner}
+              hoveredEnemyEstimate={hoveredEnemyEstimate}
+              renderEnemyHoverTooltip={renderEnemyHoverTooltip}
               anchoredShipPopover={anchoredShipPopover}
               zoomResetLabel={dict.zoomResetBtn}
               renderCursorTooltip={renderCursorTooltip}
+              onSelectTorpedo={(torpId) => {
+                setSelectedTorpedoId((prev) => (prev === torpId ? null : torpId));
+                const t = visibleTorpedoes.find((x) => x.id === torpId);
+                if (t) setHighlightedTarget({ kind: "torpedo", id: t.id, hex: t.pos });
+              }}
               onSelectShip={handleSelectShip}
               onSelectEnemy={(enemyId) => {
                 if (phaseKind === "interrupt" && interruptSubMode === "shift_fire" && interruptMenuShipId !== null) {
@@ -1271,6 +1432,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 setHoveredEmergencyAction(null);
               }}
               onClickHex={() => {
+                if (selectedTorpedoId !== null) {
+                  setSelectedTorpedoId(null);
+                }
+                if (highlightedTarget !== null) {
+                  setHighlightedTarget(null);
+                }
                 if (phaseKind === "interrupt" && interruptMenuShipId !== null) {
                   setInterruptMenuShipId(null);
                   setInterruptSubMode("menu");
@@ -1333,13 +1500,30 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </div>
 
               <div className="interrupt-dock-triggers">
-                {view.my_interrupt_triggers.map((t, idx) => (
-                  <span key={idx} className="interrupt-trigger-pill">
-                    {formatInterruptTrigger(dict, t, view.friendly_ships)}
-                  </span>
-                ))}
+                {view.my_interrupt_triggers.map((t, idx) => {
+                  const resolved = resolveTriggerTarget(t);
+                  const isActive = Boolean(
+                    resolved &&
+                      highlightedTarget?.kind === resolved.kind &&
+                      highlightedTarget?.id === resolved.id,
+                  );
+                  return (
+                    <button
+                      type="button"
+                      key={idx}
+                      className={`interrupt-trigger-pill${isActive ? " active" : ""}`}
+                      onClick={() => handleClickTrigger(t)}
+                      title={dict.interruptLocateHint}
+                    >
+                      {formatInterruptTrigger(dict, t, view.friendly_ships)}
+                    </button>
+                  );
+                })}
               </div>
 
+              <div style={{ fontSize: 11, color: "#E9D295", marginBottom: 3 }}>
+                {dict.interruptLocateHint}
+              </div>
               <div style={{ fontSize: 11.5, color: "#CBD7DF", marginBottom: 6 }}>
                 {dict.interruptClickShipHint}
               </div>
