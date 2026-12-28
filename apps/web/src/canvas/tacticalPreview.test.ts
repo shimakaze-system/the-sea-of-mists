@@ -238,21 +238,53 @@ describe("tacticalPreview rules parity", () => {
     expect(opts.every((o) => o.turn === "None")).toBe(true);
   });
 
-  it("validates broadside torpedo arcs and Wide spread flanks", () => {
+  it("validates 12-dir broadside torpedo arcs, arming distance, HighSpeed gear, and Wide fan lanes", () => {
     const origin = offsetToHex(10, 10);
     const bow = computeTorpedoPreview(origin, 0, 0, "Narrow", TORP_DEF, 6, 28, 20);
     expect(bow.valid).toBe(false);
     expect(bow.arc).toBe("Bow");
 
-    const aft = computeTorpedoPreview(origin, 0, 3, "Narrow", TORP_DEF, 6, 28, 20);
+    const aft = computeTorpedoPreview(origin, 0, 6, "Narrow", TORP_DEF, 6, 28, 20);
     expect(aft.valid).toBe(false);
     expect(aft.arc).toBe("Aft");
 
-    const stbdWide = computeTorpedoPreview(origin, 0, 2, "Wide", TORP_DEF, 6, 28, 20);
+    // Dir12=4 is SE (rel 4 = Starboard broadside of ship facing 0=N)
+    const stbdWide = computeTorpedoPreview(origin, 0, 4, "Wide", TORP_DEF, 6, 28, 20);
     expect(stbdWide.valid).toBe(true);
     expect(stbdWide.arc).toBe("Starboard");
     expect(stbdWide.centerRay.length).toBe(8);
+    expect(stbdWide.lanes).toHaveLength(3); // [center, center-1, center+1]
+    expect(stbdWide.unarmedHexes.length).toBeGreaterThan(0);
+    expect(stbdWide.armedHexes.length).toBeGreaterThan(0);
     expect(stbdWide.flankHexes.length).toBeGreaterThan(0);
+
+    // HighSpeed gear increases speed (capped at 5) and reduces range to ceil(range * 0.65)
+    const slowDef: TorpedoDef = { ...TORP_DEF, speed_hex_per_turn: 4, range_hex: 10 };
+    const hiSpeed = computeTorpedoPreview(origin, 0, 3, "Narrow", slowDef, 4, 28, 20, 2, {
+      speedSetting: "HighSpeed",
+    });
+    expect(hiSpeed.valid).toBe(true);
+    expect(hiSpeed.speedHex).toBe(5);
+    expect(hiSpeed.rangeHex).toBe(7);
+
+    // Friendly fire hazard flagged only on armed hexes (distance >= 2), not distance 1
+    const adjFriendly = {
+      shipId: 2,
+      label: "Escort",
+      isFriendly: true,
+      startPos: offsetToHex(11, 10), // 1 hex SE/NE? Let's test Dir12=4 exact centerRay[0] and [2]
+      steps: [],
+    };
+    const safeAdj = computeTorpedoPreview(origin, 0, 4, "Narrow", TORP_DEF, 3, 28, 20, 1, {
+      friendlyTracks: [{ ...adjFriendly, startPos: stbdWide.centerRay[0] }],
+    });
+    expect(safeAdj.friendlyHazards).toHaveLength(0);
+
+    const hazard = computeTorpedoPreview(origin, 0, 4, "Narrow", TORP_DEF, 3, 28, 20, 1, {
+      friendlyTracks: [{ ...adjFriendly, startPos: stbdWide.centerRay[2] }],
+    });
+    expect(hazard.friendlyHazards).toHaveLength(1);
+    expect(hazard.friendlyHazards[0].shipId).toBe(2);
   });
 
   it("generates map previews for all 5 emergency actions", () => {
@@ -279,7 +311,7 @@ describe("tacticalPreview rules parity", () => {
 
     const torpP = computeEmergencyPreview(
       dd,
-      { EmergencyTorpedo: { dir: 2, mode: "Narrow" } },
+      { EmergencyTorpedo: { dir: 4, mode: "Narrow", speed_setting: "HighSpeed" } },
       2,
       CATALOG,
       enemies,
@@ -288,6 +320,7 @@ describe("tacticalPreview rules parity", () => {
     );
     expect(torpP?.kind).toBe("torpedo");
     expect(torpP?.torpedo?.valid).toBe(true);
+    expect(torpP?.torpedo?.speedSetting).toBe("HighSpeed");
   });
 
   it("computes LOS hex lines and Crossing-T geometry", () => {
@@ -297,8 +330,7 @@ describe("tacticalPreview rules parity", () => {
     expect(line).toHaveLength(4);
     expect(line[3]).toEqual(b);
 
-    // Attacker facing SE (2) fires Port (1 -> NE) or Starboard? Let's use NE/E crossing:
-    // Attacker at (10,10) facing 2 (SE), target due North (10,6) facing 3 (S) -> target bow on, attacker port broadside (0=N is rel 4 from 2)!
+    // Attacker facing SE (2) fires Port broadside (0=N is rel 4 from 2) against bow-on target facing 3 (S)
     expect(isCrossingT(a, 2, b, 3)).toBe(true);
     expect(isCrossingT(a, 0, b, 3)).toBe(false);
   });
@@ -350,16 +382,22 @@ describe("tacticalPreview rules parity", () => {
     expect(outEst.hitChance).toBe(0);
   });
 
-  it("predicts torpedo intercept impact and Wide flank hit assuming unchanged orders", () => {
-    const torp: CanvasTorpedo = {
+  it("predicts whole-salvo 12-dir torpedo intercept including friendly fire and diagonal lanes", () => {
+    const baseTorp: CanvasTorpedo = {
       id: 77,
+      salvoId: 700,
       ownerSide: 0,
       isMine: true,
       pos: offsetToHex(10, 10),
-      dir: 0, // North
+      dir: 0, // Dir12=0 (North)
+      stepParity: 0,
       mode: "Narrow",
+      speedSetting: "Standard",
       speedHexPerTurn: 5, // moves on [1, 2, 3, 5, 6]
-      count: 4,
+      armed: false,
+      distanceTraveled: 0,
+      isWall: false,
+      count: 1,
       rangeRemaining: 10,
       trail: [offsetToHex(10, 10)],
     };
@@ -371,24 +409,39 @@ describe("tacticalPreview rules parity", () => {
       approx_speed_hex: 0,
       visible_fire: false,
     };
-    const predHit = simulateTorpedoInterceptAnimation(torp, 0, [], [stationaryTarget], 28, 20, 12, 0);
+    const predHit = simulateTorpedoInterceptAnimation(baseTorp, 0, [], [stationaryTarget], 28, 20, 12, 0);
+    expect(predHit.salvoId).toBe(700);
     expect(predHit.impact).toBeTruthy();
     expect(predHit.impact?.targetShipId).toBe(88);
+    expect(predHit.impact?.friendlyFire).toBe(false);
     expect(predHit.impact?.pulsesAhead).toBe(3);
 
-    // Wide flank hit (1 hex off center ray)
-    const flankTorp: CanvasTorpedo = { ...torp, mode: "Wide" };
+    // Friendly fire detection when an armed torpedo crosses a friendly ship
+    const ally = makeShip({
+      id: 12,
+      side: 0,
+      pos: offsetToHex(10, 8), // 2 hexes North (armed)
+      speed_hex: 0,
+      telegraph: "Stop",
+    });
+    const predFf = simulateTorpedoInterceptAnimation(baseTorp, 0, [ally], [], 28, 20, 12, 0);
+    expect(predFf.impact?.targetShipId).toBe(12);
+    expect(predFf.impact?.friendlyFire).toBe(true);
+
+    // Whole-salvo multi-torpedo animation catches a target along a flanking lane (Dir12=11 NNW)
+    const flankUnit: CanvasTorpedo = { ...baseTorp, id: 78, dir: 10 }; // NW
     const flankTarget: SpottedEnemyView = {
       ...stationaryTarget,
       id: 89,
-      pos: stepHex(offsetToHex(10, 8), 4), // port flank (120° left of N => SW)
+      pos: stepHex(stepHex(offsetToHex(10, 10), 5), 5), // 2 hexes NW
     };
-    const predFlank = simulateTorpedoInterceptAnimation(flankTorp, 0, [], [flankTarget], 28, 20, 12, 0);
-    expect(predFlank.impact?.targetShipId).toBe(89);
+    const predSalvo = simulateTorpedoInterceptAnimation([baseTorp, flankUnit], 0, [], [flankTarget], 28, 20, 12, 0);
+    expect(predSalvo.count).toBe(2);
+    expect(predSalvo.impact?.targetShipId).toBe(89);
 
     // Target clears out of path -> no impact
     const farTarget: SpottedEnemyView = { ...stationaryTarget, id: 90, pos: offsetToHex(20, 2) };
-    const predMiss = simulateTorpedoInterceptAnimation(torp, 0, [], [farTarget], 28, 20, 8, 0);
+    const predMiss = simulateTorpedoInterceptAnimation(baseTorp, 0, [], [farTarget], 28, 20, 8, 0);
     expect(predMiss.impact).toBeNull();
   });
 });

@@ -7,11 +7,14 @@ use std::collections::BTreeMap;
 use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{CritKind, DcPriority, ShellPreference};
 use crate::data::{ScenarioMode, ShipClass, WeatherKind};
-use crate::hex::{DepthLayer, Facing, Hex};
+use crate::hex::{DepthLayer, Dir12, Facing, Hex};
 use crate::json::{json_array, json_escape, json_f64, ToJson};
 use crate::refit::ValidatedShipDesign;
 use crate::spotting::DetectionTier;
-use crate::torpedo::{TorpedoSpread, TorpedoSpreadMode};
+use crate::torpedo::{
+    TorpedoLaunchOrder, TorpedoMountState, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpread,
+    TorpedoSpreadMode,
+};
 use crate::weather::{CoverDensity, MistField};
 
 pub const CP_INITIAL: u32 = 3;
@@ -82,9 +85,15 @@ pub enum TurnCmd {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScheduledTorpedo {
     pub source_ship_id: u32,
-    pub dir: Facing,
+    pub dir: Dir12,
     pub mode: TorpedoSpreadMode,
+    #[serde(default)]
+    pub speed_setting: TorpedoSpeedSetting,
+    #[serde(default)]
+    pub salvo_mode: TorpedoSalvoMode,
     pub launch_pulse: u8,
+    #[serde(default)]
+    pub is_wall: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,12 +148,16 @@ pub struct ShipState {
     pub shell_pref: ShellPreference,
     pub fired_recently: bool,
     pub fired_flash_pulses: u8,
+    #[serde(default)]
+    pub last_fired_target: Option<u32>,
     pub follow_leader_id: Option<u32>,
 
     // Consumables & aviation
     pub torpedo_salvos_left: u8,
     pub torpedo_reload_progress: u8,
     pub deck_reload_used: bool,
+    #[serde(default)]
+    pub torpedo_mounts: Vec<TorpedoMountState>,
     pub smoke_charges_left: u8,
     pub smoke_active: bool,
     pub smoke_turns_left: u8,
@@ -170,7 +183,25 @@ impl ShipState {
         let max_buoyancy = design.hull.buoyancy;
         let fore_turrets_ok = design.hull.fore_turrets;
         let aft_turrets_ok = design.hull.aft_turrets;
-        let torpedo_salvos_left = design.hull.torpedo_salvos;
+        let torpedo_mounts: Vec<TorpedoMountState> = design
+            .hull
+            .torpedo_mounts
+            .iter()
+            .enumerate()
+            .map(|(idx, spec)| TorpedoMountState {
+                id: idx as u8,
+                kind: spec.kind,
+                tubes: spec.tubes,
+                loaded: true,
+                reload_progress: 0,
+                reload_used: false,
+            })
+            .collect();
+        let torpedo_salvos_left = if torpedo_mounts.is_empty() {
+            design.hull.torpedo_salvos
+        } else {
+            torpedo_mounts.len() as u8
+        };
         let smoke_charges_left = design.smoke_charges;
         let floatplanes_left = design.floatplanes;
         let recon_flights_left = design.hull.carrier_recon_flights;
@@ -235,10 +266,12 @@ impl ShipState {
             shell_pref: ShellPreference::Auto,
             fired_recently: false,
             fired_flash_pulses: 0,
+            last_fired_target: None,
             follow_leader_id: None,
             torpedo_salvos_left,
             torpedo_reload_progress: 0,
             deck_reload_used: false,
+            torpedo_mounts,
             smoke_charges_left,
             smoke_active: false,
             smoke_turns_left: 0,
@@ -350,7 +383,9 @@ pub struct ShipOrder {
     #[serde(default)]
     pub shell_pref: Option<ShellPreference>,
     #[serde(default)]
-    pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // (dir, mode, pulse 1..=6)
+    pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // legacy single-salvo fallback
+    #[serde(default)]
+    pub launch_torpedoes: Vec<TorpedoLaunchOrder>,
     #[serde(default)]
     pub emit_smoke: Option<bool>,
     #[serde(default)]
@@ -379,6 +414,7 @@ impl ShipOrder {
             secondary_target: None,
             shell_pref: None,
             launch_torpedo: None,
+            launch_torpedoes: Vec::new(),
             emit_smoke: None,
             follow_leader_id: None,
             dc_priority: None,
@@ -424,7 +460,12 @@ pub enum EmergencyAction {
     ChangeTelegraph(Telegraph),
     PopSmoke,
     ShiftFire(Option<u32>),
-    EmergencyTorpedo { dir: Facing, mode: TorpedoSpreadMode },
+    EmergencyTorpedo {
+        dir: Dir12,
+        mode: TorpedoSpreadMode,
+        #[serde(default)]
+        speed_setting: TorpedoSpeedSetting,
+    },
 }
 
 impl EmergencyAction {
@@ -532,15 +573,42 @@ pub enum LogEventPayload {
     TorpedoLaunch {
         ship_id: u32,
         spread_id: u32,
+        #[serde(default)]
+        count: u8,
+        #[serde(default)]
+        speed_setting: TorpedoSpeedSetting,
     },
     AerialTorpedoDrop {
         flight_id: u32,
         spread_id: u32,
+        #[serde(default)]
+        count: u8,
     },
     TorpedoHit {
         spread_id: u32,
         target_ship_id: u32,
         hits: u8,
+        #[serde(default)]
+        friendly_fire: bool,
+    },
+    TorpedoDud {
+        spread_id: u32,
+        target_ship_id: u32,
+        #[serde(default)]
+        friendly_fire: bool,
+    },
+    GunSalvo {
+        attacker_id: u32,
+        target_id: u32,
+        #[serde(default)]
+        attacker_pos: Option<Hex>,
+        target_pos: Hex,
+        shots: u8,
+        hits: u8,
+        #[serde(default)]
+        is_secondary: bool,
+        #[serde(default)]
+        caliber_mm: u32,
     },
     AirShotDownByAa {
         flight_id: u32,
@@ -671,6 +739,8 @@ pub struct SpottedEnemyView {
     pub facing: Facing,
     pub approx_speed_hex: u8,
     pub visible_fire: bool,
+    #[serde(default)]
+    pub visible_attack_target: Option<u32>,
 }
 
 /// Fuzzy Tier 1 Contact Cue (no exact hex or ship class!).
@@ -680,14 +750,22 @@ pub struct ContactCueView {
     pub radius_hex: u32,
 }
 
-/// Fog-of-War safe projection of a spotted enemy torpedo spread (no range/damage/source leaks).
+/// Fog-of-War safe projection of a spotted enemy torpedo (no range/damage/source leaks).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpottedTorpedoView {
     pub id: u32,
+    #[serde(default)]
+    pub salvo_id: u32,
     pub pos: Hex,
-    pub dir: Facing,
+    pub dir: Dir12,
+    #[serde(default)]
+    pub step_parity: u8,
     pub mode: TorpedoSpreadMode,
+    #[serde(default)]
+    pub speed_setting: TorpedoSpeedSetting,
     pub speed_hex_per_turn: u8,
+    #[serde(default)]
+    pub armed: bool,
     pub count: u8,
     #[serde(default)]
     pub trail: Vec<Hex>,
@@ -717,7 +795,7 @@ pub struct PlayerView {
     pub friendly_torpedoes: Vec<TorpedoSpread>,
     pub spotted_enemies: Vec<SpottedEnemyView>,
     pub contact_cues: Vec<ContactCueView>,
-    pub spotted_enemy_torpedoes: Vec<(u32, Hex, Facing)>,
+    pub spotted_enemy_torpedoes: Vec<(u32, Hex, Dir12)>,
     #[serde(default)]
     pub spotted_torpedo_details: Vec<SpottedTorpedoView>,
     pub smoke_cells: Vec<(Hex, CoverDensity)>,

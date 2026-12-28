@@ -635,11 +635,27 @@ mod tests {
         }
         assert_eq!(eng.state.torpedoes.len(), 0);
 
-        // On pulse 4, DD1 broadside torpedo spawns
+        // On pulse 4, DD1 broadside full salvo spawns 1 torpedo entity per ready tube sharing a salvo_id
         eng.step().unwrap();
-        assert_eq!(eng.state.torpedoes.len(), 1);
-        assert_eq!(eng.state.torpedoes[0].source_ship_id, dd1);
-        assert_eq!(eng.state.torpedoes[0].depth_layer, DepthLayer::Shallow);
+        let expected_tubes: usize = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.id == dd1)
+            .unwrap()
+            .torpedo_mounts
+            .iter()
+            .map(|m| m.tubes as usize)
+            .sum();
+        assert_eq!(eng.state.torpedoes.len(), expected_tubes);
+        let salvo_id = eng.state.torpedoes[0].salvo_id;
+        assert!(eng.state.torpedoes.iter().all(|t| {
+            t.source_ship_id == dd1
+                && t.depth_layer == DepthLayer::Shallow
+                && t.salvo_id == salvo_id
+                && t.count == 1
+                && !t.armed
+        }));
     }
 
     #[test]
@@ -1094,5 +1110,268 @@ mod tests {
             .any(|t| t.active && t.owner_side == 0 && t.spotted_by[1]);
         assert_eq!(!v1.spotted_torpedo_details.is_empty(), any_spotted_by_1);
         assert_eq!(v1.spotted_torpedo_details.len(), v1.spotted_enemy_torpedoes.len());
+    }
+
+    #[test]
+    fn submerged_vs_deck_mount_arcs_and_dual_side_salvos() {
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoLaunchOrder, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            101,
+        )
+        .unwrap();
+
+        // Check submerged mounts on BB/BC restrict to pure ±90° beam
+        let bb_mounts = eng.state.ships.iter().find(|s| s.design.hull.id == "bb_nagato" || s.design.hull.id == "bc_hood" || s.design.hull.id == "bc_kongo" || s.design.hull.id == "bc_renown");
+        if let Some(cap) = bb_mounts {
+            let f = cap.facing;
+            let stbd_beam = Dir12::from_facing(f).rotate(3);
+            let stbd_oblique = Dir12::from_facing(f).rotate(2);
+            assert!(cap.torpedo_mounts.iter().any(|m| m.kind.is_submerged()));
+            assert!(cap.torpedo_mounts.iter().any(|m| m.kind.can_fire_dir(f, stbd_beam)));
+            assert!(!cap.torpedo_mounts.iter().any(|m| m.kind.can_fire_dir(f, stbd_oblique)));
+        }
+
+        // DD can schedule dual-side SingleMount orders on Port and Starboard in the same turn
+        let dd = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == 0 && s.design.hull.ship_class == crate::data::ShipClass::DD)
+            .unwrap();
+        let dd_id = dd.id;
+        let dd_facing = dd.facing;
+        let initial_mounts = dd.torpedo_mounts.len();
+        assert!(initial_mounts >= 2);
+        let mut ord = ShipOrder::hold(dd_id);
+        ord.launch_torpedoes = vec![
+            TorpedoLaunchOrder {
+                dir: Dir12::from_facing(dd_facing).rotate(3),
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::HighSpeed,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                pulse: 1,
+            },
+            TorpedoLaunchOrder {
+                dir: Dir12::from_facing(dd_facing).rotate(-3),
+                mode: TorpedoSpreadMode::Wide,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                salvo_mode: TorpedoSalvoMode::SingleMount,
+                pulse: 2,
+            },
+        ];
+        eng.submit_orders(0, TurnOrders { ship_orders: vec![ord], coordinated_actions: vec![] }).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        eng.step().unwrap(); // pulse 1
+        eng.step().unwrap(); // pulse 2
+        let dd_after = eng.state.ships.iter().find(|s| s.id == dd_id).unwrap();
+        assert_eq!(
+            dd_after.torpedo_mounts.iter().filter(|m| !m.loaded).count(),
+            2
+        );
+        let salvo_ids: std::collections::BTreeSet<u32> = eng
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.source_ship_id == dd_id)
+            .map(|t| t.salvo_id)
+            .collect();
+        assert_eq!(salvo_ids.len(), 2);
+    }
+
+    #[test]
+    fn arming_distance_protects_adjacent_ship_and_allows_friendly_fire_beyond_1_hex() {
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            202,
+        )
+        .unwrap();
+
+        let target_id = eng.state.ships[0].id;
+        let target_pos = eng.state.ships[0].pos;
+        let owner_side = eng.state.ships[0].side;
+        eng.state.ships[0].telegraph = Telegraph::Stop;
+        eng.state.ships[0].sync_speed();
+        // Place 20 unarmed torpedoes on friendly ship hex (distance_traveled = 1) -> ZERO hits
+        for i in 0..20 {
+            eng.state.torpedoes.push(TorpedoSpread {
+                id: 9000 + i,
+                salvo_id: 8000,
+                owner_side,
+                source_ship_id: 999,
+                pos: target_pos,
+                dir: Dir12(3),
+                step_parity: 0,
+                depth_layer: DepthLayer::Shallow,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                speed_hex_per_turn: 4,
+                range_remaining: 5,
+                distance_traveled: 1,
+                armed: false,
+                count: 1,
+                damage_structure: 200.0,
+                damage_buoyancy: 300.0,
+                crit_chance: 0.0,
+                is_wall: false,
+                spotted_by: [true, false],
+                active: true,
+                trail: vec![target_pos],
+                tested_ships: vec![],
+            });
+        }
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        let before_hp = eng.state.ships[0].structure;
+        // Manually clear torps movement & run collision via step on pulse 1? Even simpler:
+        // Replace with armed friendly torpedoes after confirming unarmed doesn't fire during pulse 1?
+        // Pulse 1 moves speed-4 torpedoes away; use speed 0? Check directly via step on speed 1 (moves pulse 4).
+        for t in &mut eng.state.torpedoes {
+            t.speed_hex_per_turn = 1;
+        }
+        eng.step().unwrap(); // pulse 1 runs check_torpedo_collisions
+        assert_eq!(eng.state.ships[0].structure, before_hp);
+
+        // Now arm them (distance_traveled = 2) on the same friendly ship -> friendly fire must land at least once!
+        for t in &mut eng.state.torpedoes {
+            t.distance_traveled = 2;
+            t.armed = true;
+            t.tested_ships.clear();
+        }
+        eng.step().unwrap(); // pulse 2 runs check_torpedo_collisions again
+        assert!(
+            eng.state.ships[0].structure < before_hp,
+            "expected armed friendly torpedoes to cause friendly fire"
+        );
+        // Every surviving tested torpedo must record target_id in tested_ships (no double-roll)
+        assert!(eng
+            .state
+            .torpedoes
+            .iter()
+            .filter(|t| t.active)
+            .all(|t| t.tested_ships.contains(&target_id)));
+    }
+
+    #[test]
+    fn salvo_id_deduplicates_torpedo_wake_spotted_interrupt_and_cp() {
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            303,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::DenseFog;
+        let obs_pos = eng.state.ships.iter().find(|s| s.side == 1).unwrap().pos;
+        let cp_before = eng.state.sides[1].cp;
+
+        // Place 3 enemy torpedoes (side 0) sharing salvo_id = 7777 within 1 hex of side 1 ship
+        for i in 0..3 {
+            eng.state.torpedoes.push(TorpedoSpread {
+                id: 7800 + i,
+                salvo_id: 7777,
+                owner_side: 0,
+                source_ship_id: 1,
+                pos: obs_pos.step(Facing::new(0)),
+                dir: Dir12(6),
+                step_parity: 0,
+                depth_layer: DepthLayer::Shallow,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                speed_hex_per_turn: 1,
+                range_remaining: 5,
+                distance_traveled: 2,
+                armed: true,
+                count: 1,
+                damage_structure: 100.0,
+                damage_buoyancy: 100.0,
+                crit_chance: 0.0,
+                is_wall: false,
+                spotted_by: [true, false],
+                active: true,
+                trail: vec![obs_pos.step(Facing::new(0))],
+                tested_ships: vec![],
+            });
+        }
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        eng.step().unwrap();
+        assert_eq!(eng.state.sides[1].spotted_torpedoes_ever.len(), 1);
+        assert!(eng.state.sides[1].spotted_torpedoes_ever.contains_key(&7777));
+        assert_eq!(eng.state.sides[1].cp, cp_before + 1);
+        let wake_triggers = eng.state.last_interrupt_triggers[1]
+            .iter()
+            .filter(|tr| matches!(tr, InterruptTrigger::TorpedoWakeSpotted { .. }))
+            .count();
+        assert_eq!(wake_triggers, 1);
+    }
+
+    #[test]
+    fn gun_salvo_event_masks_unspotted_attacker_pos() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            404,
+        )
+        .unwrap();
+        let att_id = eng.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+        let att_pos = eng.state.ships.iter().find(|s| s.side == 0).unwrap().pos;
+        let tgt_id = eng.state.ships.iter().find(|s| s.side == 1).unwrap().id;
+        let tgt_pos = eng.state.ships.iter().find(|s| s.side == 1).unwrap().pos;
+
+        // Ensure side 1 has NOT spotted attacker (side 0)
+        eng.state.intel[1].insert(att_id, crate::spotting::DetectionTier::Undetected);
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 3,
+            kind: "gun_salvo".into(),
+            message: "test".into(),
+            ship_id: Some(att_id),
+            target_id: Some(tgt_id),
+            detail: "main".into(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::GunSalvo {
+                attacker_id: att_id,
+                target_id: tgt_id,
+                attacker_pos: Some(att_pos),
+                target_pos: tgt_pos,
+                shots: 4,
+                hits: 1,
+                is_secondary: false,
+                caliber_mm: 381,
+            }),
+        });
+
+        let v0 = eng.view_for(0);
+        let v1 = eng.view_for(1);
+        match v0.events.last().unwrap().payload.as_ref().unwrap() {
+            LogEventPayload::GunSalvo { attacker_pos, .. } => assert_eq!(attacker_pos, &Some(att_pos)),
+            other => panic!("unexpected payload: {other:?}"),
+        }
+        match v1.events.last().unwrap().payload.as_ref().unwrap() {
+            LogEventPayload::GunSalvo { attacker_pos, .. } => assert_eq!(attacker_pos, &None),
+            other => panic!("unexpected payload: {other:?}"),
+        }
     }
 }

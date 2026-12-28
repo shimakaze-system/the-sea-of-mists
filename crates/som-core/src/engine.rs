@@ -11,12 +11,15 @@ use crate::combat::{
     DcPriority, ShellPreference, ShotContext,
 };
 use crate::data::{DataRegistry, ScenarioMode, ShipClass, WeatherKind};
-use crate::hex::{DepthLayer, Facing, FiringArc, Hex};
+use crate::hex::{DepthLayer, Dir12, Facing, FiringArc, Hex};
 use crate::model::*;
 use crate::refit::{validate_fleet, RefitError, ShipBlueprintConfig, ValidatedShipDesign};
 use crate::rng::DeterministicRng;
 use crate::spotting::{detect_from_aircraft, detect_from_ship, DetectionTier, SpotTargetInfo};
-use crate::torpedo::{movement_pulses, TorpedoSpread, TorpedoSpreadMode};
+use crate::torpedo::{
+    broadside_side_for_dir12, movement_pulses, spread_launch_plan, TorpedoSalvoMode,
+    TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode,
+};
 use crate::weather::{
     forecast_for_side, weather_at_turn, weather_modifiers, weather_trend_for_side, CoverDensity,
     MistField,
@@ -431,6 +434,23 @@ impl BattleEngine {
                 .unwrap_or(DetectionTier::Undetected);
             match tier {
                 DetectionTier::Tier2Spotted => {
+                    let visible_attack_target = if enemy.fired_recently {
+                        enemy.last_fired_target.filter(|tid| {
+                            self.state.ships.iter().any(|s| {
+                                s.id == *tid
+                                    && s.alive
+                                    && !s.disengaged
+                                    && (s.side == side
+                                        || self.state.intel[side]
+                                            .get(tid)
+                                            .copied()
+                                            .unwrap_or(DetectionTier::Undetected)
+                                            == DetectionTier::Tier2Spotted)
+                            })
+                        })
+                    } else {
+                        None
+                    };
                     spotted_enemies.push(SpottedEnemyView {
                         id: enemy.id,
                         ship_class: enemy.design.hull.ship_class,
@@ -438,6 +458,7 @@ impl BattleEngine {
                         facing: enemy.facing,
                         approx_speed_hex: enemy.speed_hex,
                         visible_fire: enemy.fire_stacks > 0,
+                        visible_attack_target,
                     });
                 }
                 DetectionTier::Tier1Cue => {
@@ -492,10 +513,14 @@ impl BattleEngine {
             .filter(|t| t.active && t.owner_side == enemy_side && t.spotted_by[side])
             .map(|t| SpottedTorpedoView {
                 id: t.id,
+                salvo_id: t.salvo_id,
                 pos: t.pos,
                 dir: t.dir,
+                step_parity: t.step_parity,
                 mode: t.mode,
+                speed_setting: t.speed_setting,
                 speed_hex_per_turn: t.speed_hex_per_turn,
+                armed: t.armed,
                 count: t.count,
                 trail: t.trail.clone(),
             })
@@ -522,7 +547,48 @@ impl BattleEngine {
             .events
             .iter()
             .filter(|e| e.visible_to_side.is_none() || e.visible_to_side == Some(side))
-            .cloned()
+            .map(|e| {
+                if let Some(LogEventPayload::GunSalvo {
+                    attacker_id,
+                    target_id,
+                    attacker_pos,
+                    target_pos,
+                    shots,
+                    hits,
+                    is_secondary,
+                    caliber_mm,
+                }) = &e.payload
+                {
+                    let attacker_is_enemy = self
+                        .state
+                        .ships
+                        .iter()
+                        .find(|s| s.id == *attacker_id)
+                        .map(|s| s.side == enemy_side)
+                        .unwrap_or(false);
+                    let attacker_spotted = !attacker_is_enemy
+                        || self.state.intel[side]
+                            .get(attacker_id)
+                            .copied()
+                            .unwrap_or(DetectionTier::Undetected)
+                            == DetectionTier::Tier2Spotted;
+                    if !attacker_spotted && attacker_pos.is_some() {
+                        let mut sanitized = e.clone();
+                        sanitized.payload = Some(LogEventPayload::GunSalvo {
+                            attacker_id: *attacker_id,
+                            target_id: *target_id,
+                            attacker_pos: None,
+                            target_pos: *target_pos,
+                            shots: *shots,
+                            hits: *hits,
+                            is_secondary: *is_secondary,
+                            caliber_mm: *caliber_mm,
+                        });
+                        return sanitized;
+                    }
+                }
+                e.clone()
+            })
             .collect();
 
         let (phase_label, interrupt_pending_for_me) = match &self.state.phase {
@@ -713,13 +779,19 @@ impl BattleEngine {
                                 self.state.sides[side].cp -= cost;
                                 let launch_pulse = pulse.clamp(1, 6);
                                 for (idx, id) in valid.iter().enumerate() {
-                                    let ship_pos = self
+                                    let (ship_pos, ship_facing, has_deck_mount) = self
                                         .state
                                         .ships
                                         .iter()
                                         .find(|s| s.id == *id)
-                                        .unwrap()
-                                        .pos;
+                                        .map(|s| {
+                                            let deck = s
+                                                .torpedo_mounts
+                                                .iter()
+                                                .any(|m| m.loaded && !m.kind.is_submerged());
+                                            (s.pos, s.facing, deck)
+                                        })
+                                        .unwrap();
                                     // Velocity-vector lead intercept calculation (Ch. 06 L25)
                                     let dist = ship_pos.distance(tp);
                                     let travel_turns = (dist as f64 / 4.5).clamp(0.5, 2.0);
@@ -742,12 +814,23 @@ impl BattleEngine {
                                             aim_hex = next;
                                         }
                                     }
-                                    let dir = ship_pos.bearing_to(aim_hex);
+                                    let mut dir = Dir12::from_bearing(ship_pos, aim_hex);
+                                    // If raw lead falls outside broadside arc, snap to nearest valid beam
+                                    if broadside_side_for_dir12(ship_facing, dir, !has_deck_mount)
+                                        .is_none()
+                                    {
+                                        let rel = dir.relative_to_ship(ship_facing);
+                                        let beam_offset = if rel <= 6 { 3 } else { 9 };
+                                        dir = Dir12::from_facing(ship_facing).rotate(beam_offset);
+                                    }
                                     self.state.scheduled_torpedoes.push(ScheduledTorpedo {
                                         source_ship_id: *id,
                                         dir,
                                         mode: TorpedoSpreadMode::Wide,
+                                        speed_setting: TorpedoSpeedSetting::Standard,
+                                        salvo_mode: TorpedoSalvoMode::FullBroadside,
                                         launch_pulse,
+                                        is_wall: true,
                                     });
                                 }
                             }
@@ -839,19 +922,68 @@ impl BattleEngine {
                         }
                         ship.follow_leader_id = None;
                     }
-                    if let Some((dir, mode, pulse)) = so.launch_torpedo {
-                        let already_scheduled = self
-                            .state
-                            .scheduled_torpedoes
-                            .iter()
-                            .any(|st| st.source_ship_id == ship.id);
-                        if !already_scheduled {
-                            self.state.scheduled_torpedoes.push(ScheduledTorpedo {
-                                source_ship_id: ship.id,
-                                dir,
+                    let torpedo_orders: Vec<crate::torpedo::TorpedoLaunchOrder> =
+                        if !so.launch_torpedoes.is_empty() {
+                            so.launch_torpedoes.clone()
+                        } else if let Some((dir, mode, pulse)) = so.launch_torpedo {
+                            vec![crate::torpedo::TorpedoLaunchOrder {
+                                dir: Dir12::from_facing(dir),
                                 mode,
-                                launch_pulse: pulse.clamp(1, 6),
-                            });
+                                speed_setting: TorpedoSpeedSetting::Standard,
+                                salvo_mode: TorpedoSalvoMode::FullBroadside,
+                                pulse,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                    if !torpedo_orders.is_empty() {
+                        let mut port_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
+                            st.source_ship_id == ship.id
+                                && matches!(
+                                    broadside_side_for_dir12(ship.facing, st.dir, false),
+                                    Some(crate::torpedo::TorpedoSide::Port)
+                                )
+                        });
+                        let mut stbd_scheduled = self.state.scheduled_torpedoes.iter().any(|st| {
+                            st.source_ship_id == ship.id
+                                && matches!(
+                                    broadside_side_for_dir12(ship.facing, st.dir, false),
+                                    Some(crate::torpedo::TorpedoSide::Starboard)
+                                )
+                        });
+                        for tord in torpedo_orders.into_iter().take(2) {
+                            let side_opt = broadside_side_for_dir12(ship.facing, tord.dir, false);
+                            let allow = match side_opt {
+                                Some(crate::torpedo::TorpedoSide::Port) => {
+                                    if port_scheduled {
+                                        false
+                                    } else {
+                                        port_scheduled = true;
+                                        true
+                                    }
+                                }
+                                Some(crate::torpedo::TorpedoSide::Starboard) => {
+                                    if stbd_scheduled {
+                                        false
+                                    } else {
+                                        stbd_scheduled = true;
+                                        true
+                                    }
+                                }
+                                // Allow scheduling in case ship turns before launch_pulse
+                                None => !port_scheduled || !stbd_scheduled,
+                            };
+                            if allow {
+                                self.state.scheduled_torpedoes.push(ScheduledTorpedo {
+                                    source_ship_id: ship.id,
+                                    dir: tord.dir,
+                                    mode: tord.mode,
+                                    speed_setting: tord.speed_setting,
+                                    salvo_mode: tord.salvo_mode,
+                                    launch_pulse: tord.pulse.clamp(1, 6),
+                                    is_wall: false,
+                                });
+                            }
                         }
                     }
                     if let Some(hex) = so.fire_star_shell {
@@ -968,7 +1100,8 @@ impl BattleEngine {
                 if self.state.sides[side].cp < cost {
                     continue;
                 }
-                let mut torp_spawn: Option<(u32, Facing, TorpedoSpreadMode)> = None;
+                let mut torp_spawn: Option<(u32, Dir12, TorpedoSpreadMode, TorpedoSpeedSetting)> =
+                    None;
                 let mut charged = false;
 
                 if let Some(ship) = self.state.ships.iter_mut().find(|s| {
@@ -1033,15 +1166,17 @@ impl BattleEngine {
                             ship.emergency_used_pulse = Some(pulse);
                             charged = true;
                         }
-                        EmergencyAction::EmergencyTorpedo { dir, mode } => {
-                            let arc = FiringArc::from_relative(ship.facing, dir);
-                            let valid_arc =
-                                matches!(arc, FiringArc::Port | FiringArc::Starboard);
-                            if valid_arc
-                                && ship.torpedo_salvos_left > 0
-                                && !ship.design.hull.torpedo_id.is_empty()
-                            {
-                                torp_spawn = Some((ship.id, dir, mode));
+                        EmergencyAction::EmergencyTorpedo {
+                            dir,
+                            mode,
+                            speed_setting,
+                        } => {
+                            let has_ready_mount = ship
+                                .torpedo_mounts
+                                .iter()
+                                .any(|m| m.loaded && m.kind.can_fire_dir(ship.facing, dir));
+                            if has_ready_mount && !ship.design.hull.torpedo_id.is_empty() {
+                                torp_spawn = Some((ship.id, dir, mode, speed_setting));
                                 ship.emergency_used_pulse = Some(pulse);
                                 charged = true;
                             }
@@ -1069,8 +1204,17 @@ impl BattleEngine {
                         }),
                     );
                 }
-                if let Some((sid, dir, mode)) = torp_spawn {
-                    self.spawn_torpedo_spread(sid, dir, mode, pulse, false);
+                if let Some((sid, dir, mode, speed_setting)) = torp_spawn {
+                    self.spawn_torpedo_spread(
+                        sid,
+                        dir,
+                        mode,
+                        speed_setting,
+                        TorpedoSalvoMode::SingleMount,
+                        pulse,
+                        false,
+                        true,
+                    );
                 }
             }
         }
@@ -1133,6 +1277,9 @@ impl BattleEngine {
         // 2. Movement & full same-pulse collision checks (moving, stationary, head-on, 3+ pileups)
         self.move_ships_on_pulse(pulse);
 
+        // 2b. Two-way torpedo collision: ships stepping onto armed torpedo hexes trigger resolution
+        self.check_torpedo_collisions(pulse);
+
         // 3. Execute scheduled planning-phase torpedo launches for this exact sub-pulse
         let due_torps: Vec<ScheduledTorpedo> = self
             .state
@@ -1145,7 +1292,16 @@ impl BattleEngine {
             .scheduled_torpedoes
             .retain(|st| st.launch_pulse != pulse);
         for st in due_torps {
-            self.spawn_torpedo_spread(st.source_ship_id, st.dir, st.mode, pulse, true);
+            self.spawn_torpedo_spread(
+                st.source_ship_id,
+                st.dir,
+                st.mode,
+                st.speed_setting,
+                st.salvo_mode,
+                pulse,
+                st.is_wall,
+                true,
+            );
         }
 
         // 4. Move torpedoes & check hits
@@ -1573,12 +1729,16 @@ impl BattleEngine {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn_torpedo_spread(
         &mut self,
         source_ship_id: u32,
-        dir: Facing,
+        dir: Dir12,
         mode: TorpedoSpreadMode,
+        speed_setting: TorpedoSpeedSetting,
+        salvo_mode: TorpedoSalvoMode,
         pulse: u8,
+        is_wall: bool,
         enforce_broadside_arc: bool,
     ) {
         let info = self
@@ -1593,64 +1753,109 @@ impl BattleEngine {
                     s.facing,
                     s.fire_stacks,
                     s.design.hull.torpedo_id.clone(),
-                    s.design.hull.torpedo_tubes,
-                    s.torpedo_salvos_left,
+                    s.torpedo_mounts.clone(),
                 )
             });
-        let Some((side, pos, facing, fires, tid, tubes, salvos)) = info else {
+        let Some((side, pos, facing, fires, tid, mounts)) = info else {
             return;
         };
-        if salvos == 0 || tid.is_empty() || is_severe_fire_shutdown(fires) {
-            return;
-        }
-        // Ch. 06 L19: forbid pure bow/aft torpedo launches
-        let arc = FiringArc::from_relative(facing, dir);
-        if enforce_broadside_arc && !matches!(arc, FiringArc::Port | FiringArc::Starboard) {
+        if tid.is_empty() || is_severe_fire_shutdown(fires) {
             return;
         }
         let Ok(tdef) = self.reg.torpedo(&tid).cloned() else {
             return;
         };
+
+        // Select ready mounts able to bear on `dir`: prefer fixed wing mounts matching side first,
+        // then rotatable centerline mounts (so wing arcs aren't wasted before centerline reserves).
+        let mut eligible: Vec<usize> = mounts
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                m.loaded
+                    && (!enforce_broadside_arc || m.kind.can_fire_dir(facing, dir))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        if eligible.is_empty() {
+            return;
+        }
+        eligible.sort_by_key(|&idx| if mounts[idx].kind.is_centerline() { 1 } else { 0 });
+
+        let chosen_indices: Vec<usize> = match salvo_mode {
+            TorpedoSalvoMode::SingleMount => vec![eligible[0]],
+            TorpedoSalvoMode::FullBroadside => eligible,
+        };
+        let total_tubes: usize = chosen_indices
+            .iter()
+            .map(|&idx| mounts[idx].tubes as usize)
+            .sum();
+        if total_tubes == 0 {
+            return;
+        }
+
         if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == source_ship_id) {
-            s.torpedo_salvos_left -= 1;
+            for &idx in &chosen_indices {
+                if let Some(m) = s.torpedo_mounts.get_mut(idx) {
+                    m.loaded = false;
+                    m.reload_progress = 0;
+                }
+            }
+            s.torpedo_salvos_left = s.torpedo_mounts.iter().filter(|m| m.loaded).count() as u8;
             s.torpedo_reload_progress = 0;
         }
 
-        let id = self.state.next_entity_id;
+        let salvo_id = self.state.next_entity_id;
         self.state.next_entity_id += 1;
-        let mut spotted_by = [false; 2];
-        spotted_by[side] = true;
+        let (speed_hex, range_hex) = speed_setting.apply(tdef.speed_hex_per_turn, tdef.range_hex);
+        let plan = spread_launch_plan(dir, mode, total_tubes);
 
-        self.state.torpedoes.push(TorpedoSpread {
-            id,
-            owner_side: side,
-            source_ship_id,
-            pos,
-            dir,
-            depth_layer: DepthLayer::Shallow,
-            mode,
-            speed_hex_per_turn: tdef.speed_hex_per_turn,
-            range_remaining: tdef.range_hex,
-            count: tubes.clamp(1, 8) as u8,
-            damage_structure: tdef.damage_structure,
-            damage_buoyancy: tdef.damage_buoyancy,
-            crit_chance: tdef.crit_chance,
-            spotted_by,
-            active: true,
-            trail: vec![pos],
-        });
-        self.state.stats.torpedoes_launched += 1;
+        for (tdir, init_parity) in plan {
+            let id = self.state.next_entity_id;
+            self.state.next_entity_id += 1;
+            let mut spotted_by = [false; 2];
+            spotted_by[side] = true;
+
+            self.state.torpedoes.push(TorpedoSpread {
+                id,
+                salvo_id,
+                owner_side: side,
+                source_ship_id,
+                pos,
+                dir: tdir,
+                step_parity: init_parity,
+                depth_layer: DepthLayer::Shallow,
+                mode,
+                speed_setting,
+                speed_hex_per_turn: speed_hex,
+                range_remaining: range_hex,
+                distance_traveled: 0,
+                armed: false,
+                count: 1,
+                damage_structure: tdef.damage_structure,
+                damage_buoyancy: tdef.damage_buoyancy,
+                crit_chance: tdef.crit_chance,
+                is_wall,
+                spotted_by,
+                active: true,
+                trail: vec![pos],
+                tested_ships: Vec::new(),
+            });
+        }
+        self.state.stats.torpedoes_launched += total_tubes as u64;
         self.log_event(
             pulse,
             "torpedo_launch",
-            format!("Ship #{source_ship_id} launched torpedo spread #{id}"),
+            format!("Ship #{source_ship_id} launched torpedo salvo #{salvo_id} ({total_tubes}x)"),
             Some(source_ship_id),
             None,
             "",
             Some(side),
             Some(LogEventPayload::TorpedoLaunch {
                 ship_id: source_ship_id,
-                spread_id: id,
+                spread_id: salvo_id,
+                count: total_tubes as u8,
+                speed_setting,
             }),
         );
     }
@@ -1661,53 +1866,70 @@ impl BattleEngine {
         source_flight_id: u32,
         pos: Hex,
         dir: Facing,
+        flight_strength: u8,
         pulse: u8,
     ) {
         let Ok(tdef) = self.reg.torpedo("torp_450_air").cloned() else {
             return;
         };
-        let id = self.state.next_entity_id;
+        let count: usize = if flight_strength >= 2 { 3 } else { 2 };
+        let mode = if count >= 3 {
+            TorpedoSpreadMode::Wide
+        } else {
+            TorpedoSpreadMode::Narrow
+        };
+        let salvo_id = self.state.next_entity_id;
         self.state.next_entity_id += 1;
-        let mut spotted_by = [false; 2];
-        spotted_by[owner_side] = true;
-        self.state.torpedoes.push(TorpedoSpread {
-            id,
-            owner_side,
-            source_ship_id: source_flight_id,
-            pos,
-            dir,
-            depth_layer: DepthLayer::Shallow,
-            mode: TorpedoSpreadMode::Narrow,
-            speed_hex_per_turn: tdef.speed_hex_per_turn,
-            range_remaining: tdef.range_hex,
-            count: 1,
-            damage_structure: tdef.damage_structure,
-            damage_buoyancy: tdef.damage_buoyancy,
-            crit_chance: tdef.crit_chance,
-            spotted_by,
-            active: true,
-            trail: vec![pos],
-        });
-        self.state.stats.torpedoes_launched += 1;
+        let plan = spread_launch_plan(Dir12::from_facing(dir), mode, count);
+        for (tdir, init_parity) in plan {
+            let id = self.state.next_entity_id;
+            self.state.next_entity_id += 1;
+            let mut spotted_by = [false; 2];
+            spotted_by[owner_side] = true;
+            self.state.torpedoes.push(TorpedoSpread {
+                id,
+                salvo_id,
+                owner_side,
+                source_ship_id: source_flight_id,
+                pos,
+                dir: tdir,
+                step_parity: init_parity,
+                depth_layer: DepthLayer::Shallow,
+                mode,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                speed_hex_per_turn: tdef.speed_hex_per_turn,
+                range_remaining: tdef.range_hex,
+                distance_traveled: 0,
+                armed: false,
+                count: 1,
+                damage_structure: tdef.damage_structure,
+                damage_buoyancy: tdef.damage_buoyancy,
+                crit_chance: tdef.crit_chance,
+                is_wall: false,
+                spotted_by,
+                active: true,
+                trail: vec![pos],
+                tested_ships: Vec::new(),
+            });
+        }
+        self.state.stats.torpedoes_launched += count as u64;
         self.log_event(
             pulse,
             "aerial_torpedo_drop",
-            format!("Torpedo flight #{source_flight_id} dropped light torpedo #{id}"),
+            format!("Torpedo flight #{source_flight_id} dropped {count}x light torpedoes (#{salvo_id})"),
             Some(source_flight_id),
             None,
             "",
             None,
             Some(LogEventPayload::AerialTorpedoDrop {
                 flight_id: source_flight_id,
-                spread_id: id,
+                spread_id: salvo_id,
+                count: count as u8,
             }),
         );
     }
 
     fn move_torpedoes_on_pulse(&mut self, pulse: u8) {
-        let wm = weather_modifiers(self.state.weather);
-        // (spread_id, target_id, hits_count, sdmg, bdmg, crit_p, was_unseen)
-        let mut hits: Vec<(u32, u32, u8, f64, f64, f64, bool)> = Vec::new();
         for t in &mut self.state.torpedoes {
             if !t.active || !t.moves_on_pulse(pulse) {
                 continue;
@@ -1716,8 +1938,12 @@ impl BattleEngine {
                 t.active = false;
                 continue;
             }
-            t.pos = t.pos.step(t.dir);
+            t.pos = t.dir.step_hex(t.pos, t.step_parity);
+            t.step_parity ^= 1;
             t.range_remaining -= 1;
+            t.distance_traveled += 1;
+            // 1-hex minimum arming distance: unarmed on distance 1, armed from distance >= 2
+            t.armed = t.distance_traveled >= 2;
             if !t.pos.in_bounds(self.state.map_width, self.state.map_height) {
                 t.active = false;
                 continue;
@@ -1727,134 +1953,227 @@ impl BattleEngine {
                 let overflow = t.trail.len() - 6;
                 t.trail.drain(0..overflow);
             }
-            let fp = t.footprint();
-            if let Some(target) = self.state.ships.iter().find(|s| {
-                s.alive && !s.disengaged && s.side != t.owner_side && fp.contains(&s.pos)
-            }) {
-                // Base per-torpedo / spread hit chance scaled by tube count, target speed & rough sea
-                let speed_mod = match target.speed_hex {
-                    0 => 0.14,
-                    1..=2 => 0.04,
-                    3 => -0.04,
-                    _ => -0.10,
-                };
-                let size_mod = (target.design.hull.size_spot_mod - 1.0) * 0.25;
-                let rough_mod = if wm.torpedo_rough_deviation { -0.12 } else { 0.0 };
-                let base_prob = match t.mode {
-                    TorpedoSpreadMode::Narrow => 0.56,
-                    TorpedoSpreadMode::Wide => 0.34,
-                };
-                // Number of individual impact trials scales with spread tube count
-                let max_hits = match t.mode {
-                    TorpedoSpreadMode::Narrow => ((t.count + 1) / 3).clamp(1, 3),
-                    TorpedoSpreadMode::Wide => (t.count / 4).clamp(1, 2),
-                };
-                let per_trial = (base_prob + speed_mod + size_mod + rough_mod).clamp(0.12, 0.85);
-                let mut landed = 0u8;
-                for _ in 0..max_hits {
-                    if self.rng.chance(per_trial) && !self.rng.chance(0.08) {
-                        // 8% interwar torpedo dud rate
-                        landed += 1;
-                    }
-                }
-                if landed > 0 {
-                    hits.push((
-                        t.id,
-                        target.id,
-                        landed,
-                        t.damage_structure,
-                        t.damage_buoyancy,
-                        t.crit_chance,
-                        !t.spotted_by[target.side],
-                    ));
-                    t.active = false;
-                    continue;
-                }
-            }
-            // Deactivate immediately upon exhausting fuel so zero-fuel ghost wakes never persist!
-            if t.range_remaining == 0 {
+        }
+
+        // Resolve hits & friendly fire after advancing all moving torpedoes on this pulse
+        self.check_torpedo_collisions(pulse);
+
+        // Deactivate immediately upon exhausting fuel so zero-fuel ghost wakes never persist
+        for t in &mut self.state.torpedoes {
+            if t.active && t.range_remaining == 0 {
                 t.active = false;
             }
         }
+    }
 
-        for (spread_id, tid, landed, sdmg, bdmg, crit_p, unseen) in hits {
-            self.state.stats.torpedo_hits += landed as u64;
-            let mut sunk_side: Option<usize> = None;
-            let mut sunk_merchant = false;
-            if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == tid && s.alive) {
-                let mit = 1.0 - s.design.torpedo_defense;
-                let mult = landed as f64;
-                s.structure = (s.structure - sdmg * mult * mit).max(0.0);
-                s.buoyancy = (s.buoyancy - bdmg * mult * mit).max(0.0);
-                // Torpedo hits induce active flooding (Ch. 06 L30-31)
-                s.flooding_severity = s.flooding_severity.saturating_add(landed).min(3);
-                s.sync_speed();
+    /// Two-way per-tube torpedo collision check (called both after ship movement and after torpedo movement).
+    /// Supports aspect-angle hit probability, real friendly fire after 1-hex arming distance,
+    /// 8% dud rate (torpedo removed & logged), and pass-through on miss.
+    fn check_torpedo_collisions(&mut self, pulse: u8) {
+        let wm = weather_modifiers(self.state.weather);
+        enum TorpOutcome {
+            Hit {
+                salvo_id: u32,
+                target_id: u32,
+                sdmg: f64,
+                bdmg: f64,
+                crit_p: f64,
+                unseen: bool,
+                friendly_fire: bool,
+            },
+            Dud {
+                salvo_id: u32,
+                target_id: u32,
+                friendly_fire: bool,
+            },
+        }
+        let mut outcomes: Vec<TorpOutcome> = Vec::new();
 
-                if self.rng.chance(crit_p) {
-                    // Ch. 06 L31: Torpedo crits hit either rudder or propulsion/boiler
-                    if self.rng.chance(0.5) {
-                        let jam_turns = 1 + self.rng.range_u32(0, 1) as u8;
-                        s.rudder_jam_turns = s.rudder_jam_turns.max(jam_turns);
-                        s.rudder_jam_dir = if self.rng.chance(0.5) {
-                            TurnCmd::Left
-                        } else {
-                            TurnCmd::Right
-                        };
-                        push_trigger_dedup(
-                            &mut self.state.last_interrupt_triggers[s.side],
-                            InterruptTrigger::CriticalModuleHit {
-                                ship_id: tid,
-                                crit: CritKind::RudderJam,
-                            },
-                        );
-                    } else {
-                        s.boiler_damage_turns = s.boiler_damage_turns.max(2);
-                        if s.telegraph > Telegraph::Slow {
-                            s.telegraph = s.telegraph.step_toward(Telegraph::Slow, 1);
-                        }
-                        s.sync_speed();
-                        push_trigger_dedup(
-                            &mut self.state.last_interrupt_triggers[s.side],
-                            InterruptTrigger::CriticalModuleHit {
-                                ship_id: tid,
-                                crit: CritKind::BoilerRupture,
-                            },
-                        );
-                    }
+        for t in &mut self.state.torpedoes {
+            if !t.active || !t.armed {
+                continue;
+            }
+            let candidates: Vec<(u32, usize, Facing, u8, f64)> = self
+                .state
+                .ships
+                .iter()
+                .filter(|s| s.alive && !s.disengaged && s.pos == t.pos)
+                .map(|s| {
+                    (
+                        s.id,
+                        s.side,
+                        s.facing,
+                        s.speed_hex,
+                        s.design.hull.size_spot_mod,
+                    )
+                })
+                .collect();
+
+            for (sid, sside, sfacing, sspeed, size_spot_mod) in candidates {
+                if t.tested_ships.contains(&sid) {
+                    continue;
                 }
-                if unseen {
-                    push_trigger_dedup(
-                        &mut self.state.last_interrupt_triggers[s.side],
-                        InterruptTrigger::AmbushedByUnseen { victim_ship_id: tid },
+                t.tested_ships.push(sid);
+                let friendly_fire = sside == t.owner_side;
+                let aspect_base = match t.dir.impact_aspect_deg(sfacing) {
+                    90 => 0.38,
+                    60 => 0.32,
+                    30 => 0.18,
+                    _ => 0.07,
+                };
+                let speed_mod = match sspeed {
+                    0 => 0.10,
+                    1..=2 => 0.03,
+                    3 => -0.03,
+                    _ => -0.08,
+                };
+                let size_mod = (size_spot_mod - 1.0) * 0.18;
+                let rough_mod = if wm.torpedo_rough_deviation { -0.08 } else { 0.0 };
+                let wall_mod = if t.is_wall { 0.08 } else { 0.0 };
+                let hit_prob = (aspect_base + speed_mod + size_mod + rough_mod + wall_mod)
+                    .clamp(0.04, 0.72);
+
+                if self.rng.chance(hit_prob) {
+                    // 8% interwar torpedo dud rate: torpedo fails on impact and is removed
+                    if self.rng.chance(0.08) {
+                        outcomes.push(TorpOutcome::Dud {
+                            salvo_id: t.salvo_id,
+                            target_id: sid,
+                            friendly_fire,
+                        });
+                    } else {
+                        outcomes.push(TorpOutcome::Hit {
+                            salvo_id: t.salvo_id,
+                            target_id: sid,
+                            sdmg: t.damage_structure,
+                            bdmg: t.damage_buoyancy,
+                            crit_p: t.crit_chance,
+                            unseen: !friendly_fire && !t.spotted_by[sside],
+                            friendly_fire,
+                        });
+                    }
+                    t.active = false;
+                    break;
+                }
+            }
+        }
+
+        for outcome in outcomes {
+            match outcome {
+                TorpOutcome::Dud {
+                    salvo_id,
+                    target_id,
+                    friendly_fire,
+                } => {
+                    self.log_event(
+                        pulse,
+                        "torpedo_dud",
+                        format!("Torpedo from salvo #{salvo_id} struck ship #{target_id} (DUD)"),
+                        Some(salvo_id),
+                        Some(target_id),
+                        if friendly_fire { "friendly_fire" } else { "" },
+                        None,
+                        Some(LogEventPayload::TorpedoDud {
+                            spread_id: salvo_id,
+                            target_ship_id: target_id,
+                            friendly_fire,
+                        }),
                     );
                 }
-                if s.structure <= 0.0 || s.buoyancy <= 0.0 {
-                    s.alive = false;
-                    sunk_side = Some(s.side);
-                    sunk_merchant = s.is_merchant;
+                TorpOutcome::Hit {
+                    salvo_id,
+                    target_id,
+                    sdmg,
+                    bdmg,
+                    crit_p,
+                    unseen,
+                    friendly_fire,
+                } => {
+                    self.state.stats.torpedo_hits += 1;
+                    let mut sunk_side: Option<usize> = None;
+                    let mut sunk_merchant = false;
+                    if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == target_id && s.alive) {
+                        let mit = 1.0 - s.design.torpedo_defense;
+                        s.structure = (s.structure - sdmg * mit).max(0.0);
+                        s.buoyancy = (s.buoyancy - bdmg * mit).max(0.0);
+                        // Torpedo hits induce active flooding (Ch. 06 L30-31)
+                        s.flooding_severity = s.flooding_severity.saturating_add(1).min(3);
+                        s.sync_speed();
+
+                        if self.rng.chance(crit_p) {
+                            // Ch. 06 L31: Torpedo crits hit either rudder or propulsion/boiler
+                            if self.rng.chance(0.5) {
+                                let jam_turns = 1 + self.rng.range_u32(0, 1) as u8;
+                                s.rudder_jam_turns = s.rudder_jam_turns.max(jam_turns);
+                                s.rudder_jam_dir = if self.rng.chance(0.5) {
+                                    TurnCmd::Left
+                                } else {
+                                    TurnCmd::Right
+                                };
+                                push_trigger_dedup(
+                                    &mut self.state.last_interrupt_triggers[s.side],
+                                    InterruptTrigger::CriticalModuleHit {
+                                        ship_id: target_id,
+                                        crit: CritKind::RudderJam,
+                                    },
+                                );
+                            } else {
+                                s.boiler_damage_turns = s.boiler_damage_turns.max(2);
+                                if s.telegraph > Telegraph::Slow {
+                                    s.telegraph = s.telegraph.step_toward(Telegraph::Slow, 1);
+                                }
+                                s.sync_speed();
+                                push_trigger_dedup(
+                                    &mut self.state.last_interrupt_triggers[s.side],
+                                    InterruptTrigger::CriticalModuleHit {
+                                        ship_id: target_id,
+                                        crit: CritKind::BoilerRupture,
+                                    },
+                                );
+                            }
+                        }
+                        if unseen {
+                            push_trigger_dedup(
+                                &mut self.state.last_interrupt_triggers[s.side],
+                                InterruptTrigger::AmbushedByUnseen {
+                                    victim_ship_id: target_id,
+                                },
+                            );
+                        }
+                        if s.structure <= 0.0 || s.buoyancy <= 0.0 {
+                            s.alive = false;
+                            sunk_side = Some(s.side);
+                            sunk_merchant = s.is_merchant;
+                        }
+                    }
+                    if let Some(side) = sunk_side {
+                        self.state.stats.ships_sunk[side] += 1;
+                    }
+                    if sunk_merchant {
+                        self.state.convoy_sunk_count += 1;
+                        self.state.sides[1].vp += 150;
+                    }
+                    self.log_event(
+                        pulse,
+                        "torpedo_hit",
+                        if friendly_fire {
+                            format!("FRIENDLY FIRE: Torpedo from salvo #{salvo_id} hit ship #{target_id}")
+                        } else {
+                            format!("Torpedo from salvo #{salvo_id} hit ship #{target_id}")
+                        },
+                        Some(salvo_id),
+                        Some(target_id),
+                        if friendly_fire { "friendly_fire" } else { "" },
+                        None,
+                        Some(LogEventPayload::TorpedoHit {
+                            spread_id: salvo_id,
+                            target_ship_id: target_id,
+                            hits: 1,
+                            friendly_fire,
+                        }),
+                    );
                 }
             }
-            if let Some(side) = sunk_side {
-                self.state.stats.ships_sunk[side] += 1;
-            }
-            if sunk_merchant {
-                self.state.convoy_sunk_count += 1;
-                self.state.sides[1].vp += 150;
-            }
-            self.log_event(
-                pulse,
-                "torpedo_hit",
-                format!("Torpedo spread #{spread_id} hit ship #{tid} ({landed}x)"),
-                Some(spread_id),
-                Some(tid),
-                "",
-                None,
-                Some(LogEventPayload::TorpedoHit {
-                    spread_id,
-                    target_ship_id: tid,
-                    hits: landed,
-                }),
-            );
         }
     }
 
@@ -2006,7 +2325,7 @@ impl BattleEngine {
             payload: LogEventPayload,
         }
         let mut recovered_flights: Vec<(u32, AirKind)> = Vec::new();
-        let mut torp_drops: Vec<(usize, u32, Hex, Facing)> = Vec::new();
+        let mut torp_drops: Vec<(usize, u32, Hex, Facing, u8)> = Vec::new();
         let mut air_logs: Vec<AirLogEntry> = Vec::new();
 
         for f in &mut self.state.flights {
@@ -2113,7 +2432,7 @@ impl BattleEngine {
                                     });
                                 } else {
                                     let drop_dir = f.pos.bearing_to(tpos);
-                                    torp_drops.push((f.owner_side, f.id, f.pos, drop_dir));
+                                    torp_drops.push((f.owner_side, f.id, f.pos, drop_dir, f.strength));
                                     f.torpedo_loaded = false;
                                     f.mission = AirMission::ReturnToCarrier;
                                 }
@@ -2189,8 +2508,8 @@ impl BattleEngine {
         }
 
         // Spawn aerial torpedoes
-        for (side, fid, pos, dir) in torp_drops {
-            self.spawn_aerial_torpedo(side, fid, pos, dir, pulse);
+        for (side, fid, pos, dir, strength) in torp_drops {
+            self.spawn_aerial_torpedo(side, fid, pos, dir, strength, pulse);
         }
 
         for entry in air_logs {
@@ -2346,8 +2665,8 @@ impl BattleEngine {
                 }
             }
 
-            // Torpedo wake detection across full spread footprint
-            let mut newly_spotted_torps: Vec<(u32, bool)> = Vec::new();
+            // Torpedo wake detection (interrupts & CP bonuses deduplicated per salvo_id)
+            let mut newly_spotted_torps: Vec<(u32, u32, bool)> = Vec::new();
             for t in &mut self.state.torpedoes {
                 if !t.active || t.owner_side == obs_side || t.spotted_by[obs_side] {
                     continue;
@@ -2368,13 +2687,14 @@ impl BattleEngine {
                     let near_friendly = obs_positions
                         .iter()
                         .any(|op| fp.iter().any(|fh| op.distance(*fh) <= 3));
-                    newly_spotted_torps.push((t.id, near_friendly));
+                    newly_spotted_torps.push((t.id, t.salvo_id, near_friendly));
                 }
             }
             if emit_interrupts {
-                for (tid, near_friendly) in newly_spotted_torps {
+                for (tid, salvo_id, near_friendly) in newly_spotted_torps {
+                    let key = if salvo_id != 0 { salvo_id } else { tid };
                     if let std::collections::btree_map::Entry::Vacant(e) =
-                        self.state.sides[obs_side].spotted_torpedoes_ever.entry(tid)
+                        self.state.sides[obs_side].spotted_torpedoes_ever.entry(key)
                     {
                         e.insert(true);
                         self.grant_cp(obs_side, 1);
@@ -2480,6 +2800,7 @@ impl BattleEngine {
 
         let mut damage_queue: Vec<(u32, u32, usize, crate::combat::ShellHitResult)> = Vec::new();
         let mut shooters_fired: Vec<(u32, u32, bool, bool, u8)> = Vec::new(); // (sid, tid, air_spotted, tgt_in_light_smoke, reload_turns)
+        let mut salvo_events: Vec<(u32, u32, Hex, Hex, u8, u8, bool, u32)> = Vec::new();
 
         // Resolve main battery salvos
         for (idx, tid, range, barrels, air_spotted) in planned_main_shots {
@@ -2545,12 +2866,26 @@ impl BattleEngine {
             };
 
             shooters_fired.push((att.id, tid, air_spotted, tgt_in_light_smoke, gun.reload_turns));
+            let mut volley_hits: u8 = 0;
             for _ in 0..barrels {
                 self.state.stats.shots_fired += 1;
                 let res = resolve_shell(&mut self.rng, gun, &ctx);
                 if res.hit {
+                    volley_hits = volley_hits.saturating_add(1);
                     damage_queue.push((att.id, tid, att.side, res));
                 }
+            }
+            if barrels > 0 {
+                salvo_events.push((
+                    att.id,
+                    tid,
+                    att.pos,
+                    tgt.pos,
+                    barrels.min(255) as u8,
+                    volley_hits,
+                    false,
+                    gun.caliber_mm.round() as u32,
+                ));
             }
         }
 
@@ -2629,13 +2964,52 @@ impl BattleEngine {
                 shell_pref: ShellPreference::Auto,
             };
             secondary_shooters.push(att.id);
+            let mut sec_hits: u8 = 0;
             for _ in 0..broadside_barrels {
                 self.state.stats.shots_fired += 1;
                 let res = resolve_shell(&mut self.rng, sec_gun, &ctx);
                 if res.hit {
+                    sec_hits = sec_hits.saturating_add(1);
                     damage_queue.push((att.id, tgt.id, att.side, res));
                 }
             }
+            if broadside_barrels > 0 {
+                salvo_events.push((
+                    att.id,
+                    tgt.id,
+                    att.pos,
+                    tgt.pos,
+                    broadside_barrels.min(255) as u8,
+                    sec_hits,
+                    true,
+                    sec_gun.caliber_mm.round() as u32,
+                ));
+            }
+        }
+
+        // Emit structured GunSalvo events for VFX (sanitized per side in view_for)
+        for (att_id, tgt_id, att_pos, tgt_pos, shots, hits, is_secondary, caliber_mm) in
+            salvo_events
+        {
+            self.log_event(
+                pulse,
+                "gun_salvo",
+                format!("Ship #{att_id} fired at #{tgt_id} ({hits}/{shots})"),
+                Some(att_id),
+                Some(tgt_id),
+                if is_secondary { "secondary" } else { "main" },
+                None,
+                Some(LogEventPayload::GunSalvo {
+                    attacker_id: att_id,
+                    target_id: tgt_id,
+                    attacker_pos: Some(att_pos),
+                    target_pos: tgt_pos,
+                    shots,
+                    hits,
+                    is_secondary,
+                    caliber_mm,
+                }),
+            );
         }
 
         // Update straddle bonuses (once per turn!) & firing flash (lasts current + next pulse)
@@ -2644,6 +3018,7 @@ impl BattleEngine {
             if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == sid) {
                 s.fired_flash_pulses = 2;
                 s.fired_recently = true;
+                s.last_fired_target = Some(tid);
                 if reload_turns > 1 {
                     s.gun_reload_cooldown = reload_turns - 1;
                 }
@@ -3045,22 +3420,41 @@ impl BattleEngine {
             }
             s.rearming_flights = still_rearming;
 
-            // Optional single-use slow deck torpedo reload (Ch. 06 L20 & Ch. 07 L51)
-            if s.design.has_deck_reload
-                && !s.deck_reload_used
-                && s.torpedo_salvos_left == 0
-                && s.telegraph.as_u8() <= Telegraph::Half.as_u8()
-                && !s.turned_sharply_this_turn
-                && s.fire_stacks < 4
-            {
-                s.torpedo_reload_progress += 1;
-                if s.torpedo_reload_progress >= 4 {
-                    s.torpedo_salvos_left = 1;
+            // Optional per-mount single-use slow deck torpedo reload (Ch. 06 L20 & Ch. 07 L51)
+            if s.design.has_deck_reload && !is_severe_fire_shutdown(s.fire_stacks) {
+                let slow_steady =
+                    s.telegraph.as_u8() <= Telegraph::Slow.as_u8() && !s.turned_sharply_this_turn;
+                if let Some(m) = s
+                    .torpedo_mounts
+                    .iter_mut()
+                    .find(|m| !m.loaded && !m.reload_used)
+                {
+                    if slow_steady {
+                        m.reload_progress = m.reload_progress.saturating_add(1);
+                        if m.reload_progress >= 4 {
+                            m.loaded = true;
+                            m.reload_used = true;
+                            m.reload_progress = 0;
+                        }
+                    } else {
+                        m.reload_progress = 0;
+                    }
+                    s.torpedo_reload_progress = m.reload_progress;
+                } else {
                     s.torpedo_reload_progress = 0;
-                    s.deck_reload_used = true;
                 }
-            } else if s.turned_sharply_this_turn || s.telegraph.as_u8() > Telegraph::Half.as_u8() {
+                s.torpedo_salvos_left = s.torpedo_mounts.iter().filter(|m| m.loaded).count() as u8;
+                s.deck_reload_used = s
+                    .torpedo_mounts
+                    .iter()
+                    .all(|m| m.loaded || m.reload_used);
+            } else {
                 s.torpedo_reload_progress = 0;
+                for m in &mut s.torpedo_mounts {
+                    if !m.loaded {
+                        m.reload_progress = 0;
+                    }
+                }
             }
 
             // Ch. 05 L29: Decay straddle bonus by -6%/turn when target LOS is blocked without air spotting

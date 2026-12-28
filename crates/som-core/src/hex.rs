@@ -251,6 +251,109 @@ impl FiringArc {
     }
 }
 
+/// Twelve discrete flat-top headings (clockwise 30° steps from North):
+/// Even `2*k` matches `Facing(k)`: `0=N, 2=NE, 4=SE, 6=S, 8=SW, 10=NW`.
+/// Odd `2*k+1` bisects `Facing(k)` and `Facing((k+1)%6)`: `1=NNE, 3=E, 5=SSE, 7=SSW, 9=W, 11=NNW`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Dir12(pub u8);
+
+impl Dir12 {
+    pub const ALL: [Dir12; 12] = [
+        Dir12(0),
+        Dir12(1),
+        Dir12(2),
+        Dir12(3),
+        Dir12(4),
+        Dir12(5),
+        Dir12(6),
+        Dir12(7),
+        Dir12(8),
+        Dir12(9),
+        Dir12(10),
+        Dir12(11),
+    ];
+
+    pub const fn new(dir: u8) -> Self {
+        Dir12(dir % 12)
+    }
+
+    pub const fn index(self) -> u8 {
+        self.0 % 12
+    }
+
+    pub const fn from_facing(f: Facing) -> Self {
+        Dir12((f.index() * 2) % 12)
+    }
+
+    pub const fn rotate(self, delta: i8) -> Self {
+        let idx = ((self.index() as i8 + delta).rem_euclid(12)) as u8;
+        Dir12(idx)
+    }
+
+    pub const fn opposite(self) -> Self {
+        Dir12((self.index() + 6) % 12)
+    }
+
+    pub const fn is_diagonal(self) -> bool {
+        self.index() % 2 == 1
+    }
+
+    /// Nearest 6-sector facing (for legacy UI/API display).
+    pub const fn to_nearest_facing(self) -> Facing {
+        Facing((self.index() / 2) % 6)
+    }
+
+    /// Advances 1 hex without skipping cells. Odd headings alternate between their two bracketing
+    /// edge facings based on `step_parity % 2` (e.g. `3=E` alternates `NE -> SE -> NE -> SE`).
+    pub const fn step_hex(self, pos: Hex, step_parity: u8) -> Hex {
+        let d = self.index();
+        let face = if d % 2 == 0 {
+            Facing(d / 2)
+        } else {
+            let k = d / 2;
+            if step_parity % 2 == 0 {
+                Facing(k)
+            } else {
+                Facing((k + 1) % 6)
+            }
+        };
+        let v = face.unit_vec();
+        Hex::new(pos.q + v.q, pos.r + v.r)
+    }
+
+    /// Nearest 12-direction bearing from `from` toward `to`.
+    pub fn from_bearing(from: Hex, to: Hex) -> Dir12 {
+        if from == to {
+            return Dir12(0);
+        }
+        let (x1, y1) = from.to_pixel();
+        let (x2, y2) = to.to_pixel();
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        // Convert so North (0, -1) => 0°, clockwise positive
+        let mut deg = dx.atan2(-dy).to_degrees();
+        if deg < 0.0 {
+            deg += 360.0;
+        }
+        let sector = ((deg + 15.0) / 30.0).floor() as u8 % 12;
+        Dir12(sector)
+    }
+
+    /// Relative sector `0..=11` clockwise from `ship_facing`'s bow (`0=bow, 3=stbd beam, 6=aft, 9=port beam`).
+    pub const fn relative_to_ship(self, ship_facing: Facing) -> u8 {
+        (self.index() + 12 - Dir12::from_facing(ship_facing).index()) % 12
+    }
+
+    /// Acute angle (`0, 30, 60, 90`) between torpedo heading and target ship longitudinal axis.
+    /// `90` = pure broadside impact (highest hit chance); `0` = bow/stern comb-the-wake (lowest).
+    pub const fn impact_aspect_deg(self, target_facing: Facing) -> u32 {
+        let rel = self.relative_to_ship(target_facing);
+        let d = if rel <= 6 { rel } else { 12 - rel };
+        let folded = if d <= 3 { d } else { 6 - d };
+        (folded as u32) * 30
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +382,39 @@ mod tests {
         let red = Hex::new(0, 10); // facing North (0) directly toward blue
         assert!(FiringArc::is_crossing_t(blue, Facing(2), red, Facing(0)));
         assert!(!FiringArc::is_crossing_t(red, Facing(0), blue, Facing(2)));
+    }
+
+    #[test]
+    fn dir12_alternating_steps_never_skip() {
+        let start = Hex::new(5, 5);
+        // Dir12(3) = East alternates NE (1,-1) and SE (1,0)
+        let s1 = Dir12(3).step_hex(start, 0);
+        let s2 = Dir12(3).step_hex(s1, 1);
+        let s3 = Dir12(3).step_hex(s2, 2);
+        let s4 = Dir12(3).step_hex(s3, 3);
+        assert_eq!(start.distance(s1), 1);
+        assert_eq!(s1.distance(s2), 1);
+        assert_eq!(s2.distance(s3), 1);
+        assert_eq!(s3.distance(s4), 1);
+        assert_eq!(s2, Hex::new(7, 4));
+        assert_eq!(s4, Hex::new(9, 3));
+        assert_eq!(Dir12::from_bearing(start, s4), Dir12(3));
+    }
+
+    #[test]
+    fn dir12_all_bearings_and_aspect_angles() {
+        let origin = Hex::new(10, 10);
+        assert_eq!(Dir12::from_bearing(origin, Hex::new(10, 4)), Dir12(0)); // N
+        assert_eq!(Dir12::from_bearing(origin, Hex::new(12, 9)), Dir12(3)); // E
+        assert_eq!(Dir12::from_bearing(origin, Hex::new(10, 16)), Dir12(6)); // S
+        assert_eq!(Dir12::from_bearing(origin, Hex::new(8, 11)), Dir12(9)); // W
+
+        // Ship facing North (Facing 0): East/West torpedo hits broadside (90°), N/S hits end-on (0°)
+        assert_eq!(Dir12(3).impact_aspect_deg(Facing(0)), 90);
+        assert_eq!(Dir12(9).impact_aspect_deg(Facing(0)), 90);
+        assert_eq!(Dir12(2).impact_aspect_deg(Facing(0)), 60);
+        assert_eq!(Dir12(1).impact_aspect_deg(Facing(0)), 30);
+        assert_eq!(Dir12(0).impact_aspect_deg(Facing(0)), 0);
+        assert_eq!(Dir12(6).impact_aspect_deg(Facing(0)), 0);
     }
 }

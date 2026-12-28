@@ -6,12 +6,14 @@ use crate::aviation::AirMission;
 use crate::combat::DcPriority;
 use crate::data::ShipClass;
 use crate::engine::BattleEngine;
-use crate::hex::{FiringArc, Hex};
+use crate::hex::{Dir12, Hex};
 use crate::model::{
     CoordinatedAction, EmergencyAction, EmergencyOrder, InterruptTrigger, ShipOrder, Telegraph,
     TurnCmd, TurnOrders,
 };
-use crate::torpedo::TorpedoSpreadMode;
+use crate::torpedo::{
+    TorpedoLaunchOrder, TorpedoSalvoMode, TorpedoSpeedSetting, TorpedoSpreadMode,
+};
 
 pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     let view = engine.view_for(side);
@@ -123,10 +125,19 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                 && ship.pos.distance(epos) <= 7
                 && ship.design.hull.ship_class == ShipClass::DD
             {
-                let bear = ship.pos.bearing_to(epos);
-                let arc = FiringArc::from_relative(ship.facing, bear);
-                if matches!(arc, FiringArc::Port | FiringArc::Starboard) {
-                    ord.launch_torpedo = Some((bear, TorpedoSpreadMode::Narrow, 2));
+                let bear = Dir12::from_bearing(ship.pos, epos);
+                let has_mount = ship
+                    .torpedo_mounts
+                    .iter()
+                    .any(|m| m.loaded && m.kind.can_fire_dir(ship.facing, bear));
+                if has_mount {
+                    ord.launch_torpedoes.push(TorpedoLaunchOrder {
+                        dir: bear,
+                        mode: TorpedoSpreadMode::Narrow,
+                        speed_setting: TorpedoSpeedSetting::Standard,
+                        salvo_mode: TorpedoSalvoMode::FullBroadside,
+                        pulse: 2,
+                    });
                 }
             }
         }

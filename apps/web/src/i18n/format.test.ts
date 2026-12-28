@@ -29,9 +29,23 @@ const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "breakthrough_escaped", ship_id: 1, ship_name: "HMS Warspite" },
   { type: "disengaged", ship_id: 1, ship_name: "HMS Warspite" },
   { type: "collision", ship_a_id: 1, ship_b_id: 12 },
-  { type: "torpedo_launch", ship_id: 1, spread_id: 13 },
-  { type: "aerial_torpedo_drop", flight_id: 21, spread_id: 22 },
-  { type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 2 },
+  { type: "torpedo_launch", ship_id: 1, spread_id: 13, count: 6 },
+  { type: "aerial_torpedo_drop", flight_id: 21, spread_id: 22, count: 3 },
+  { type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 2, friendly_fire: false },
+  { type: "torpedo_hit", spread_id: 13, target_ship_id: 1, hits: 1, friendly_fire: true },
+  { type: "torpedo_dud", spread_id: 13, target_ship_id: 99, friendly_fire: false },
+  { type: "torpedo_dud", spread_id: 13, target_ship_id: 1, friendly_fire: true },
+  {
+    type: "gun_salvo",
+    attacker_id: 1,
+    attacker_pos: { q: 3, r: 4 },
+    target_id: 12,
+    target_pos: { q: 5, r: 5 },
+    shots: 8,
+    hits: 2,
+    is_secondary: false,
+    caliber_mm: 381,
+  },
   { type: "air_shot_down_by_aa", flight_id: 21, target_ship_id: 12 },
   { type: "air_repelled_by_aa", flight_id: 21, target_ship_id: 12 },
   { type: "fighter_shot_down_flight", fighter_id: 30, target_flight_id: 21 },
@@ -81,11 +95,43 @@ describe("formatPulseEvent structured combat logs", () => {
 
     const unseenHit = formatPulseEvent(
       zh,
-      wrap({ type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 1 }),
+      wrap({ type: "torpedo_hit", spread_id: 13, target_ship_id: 99, hits: 1, friendly_fire: false }),
       FRIENDLY,
       ENEMIES,
     );
-    expect(unseenHit).toBe("魚雷齊射 #13 命中 艦艇 #99（1 發）");
+    expect(unseenHit).toBe("魚雷齊射 #13 命中 艦艇 #99");
+
+    const ffHit = formatPulseEvent(
+      zh,
+      wrap({ type: "torpedo_hit", spread_id: 13, target_ship_id: 1, hits: 1, friendly_fire: true }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(ffHit).toBe("⚠ 友軍誤傷！魚雷齊射 #13 命中 HMS Warspite");
+
+    const dud = formatPulseEvent(
+      zh,
+      wrap({ type: "torpedo_dud", spread_id: 13, target_ship_id: 99, friendly_fire: false }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(dud).toBe("魚雷齊射 #13 撞擊 艦艇 #99 但為啞彈");
+
+    const gunSalvo = formatPulseEvent(
+      zh,
+      wrap({
+        type: "gun_salvo",
+        attacker_id: 1,
+        attacker_pos: { q: 3, r: 4 },
+        target_id: 12,
+        target_pos: { q: 5, r: 5 },
+        shots: 8,
+        hits: 2,
+      }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(gunSalvo).toBe("HMS Warspite 射擊 輕巡洋艦 #12（2/8 發命中）");
 
     const emerg = formatPulseEvent(
       zh,
@@ -112,7 +158,8 @@ describe("formatPulseEvent structured combat logs", () => {
 
   it("assigns semantic tones to combat log events", () => {
     expect(getPulseEventTone(wrap({ type: "collision", ship_a_id: 1, ship_b_id: 2 }))).toBe("danger");
-    expect(getPulseEventTone(wrap({ type: "torpedo_launch", ship_id: 1, spread_id: 5 }))).toBe("torpedo");
+    expect(getPulseEventTone(wrap({ type: "torpedo_launch", ship_id: 1, spread_id: 5, count: 3 }))).toBe("torpedo");
+    expect(getPulseEventTone(wrap({ type: "torpedo_dud", spread_id: 5, target_ship_id: 2, friendly_fire: false }))).toBe("torpedo");
     expect(
       getPulseEventTone(
         wrap({ type: "emergency_order", side: 0, ship_id: 1, action: "PopSmoke", cp_cost: 1 }),

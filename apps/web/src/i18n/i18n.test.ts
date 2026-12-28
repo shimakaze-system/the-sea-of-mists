@@ -108,6 +108,10 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
         expect(dict.presets[id], `${lang}.presets.${id}`).toBeTruthy();
       for (const b of ["0", "1", "2", "3", "4", "5"])
         expect(dict.bearings[b], `${lang}.bearings.${b}`).toBeTruthy();
+      for (let d = 0; d < 12; d++)
+        expect(dict.bearings12[String(d)], `${lang}.bearings12.${d}`).toBeTruthy();
+      for (const mk of ["Centerline", "Port", "Starboard", "SubmergedPort", "SubmergedStarboard"])
+        expect(dict.torpMountKinds[mk], `${lang}.torpMountKinds.${mk}`).toBeTruthy();
       for (const cls of ["BB", "BC", "CA", "CL", "DD", "CV", "Merchant"])
         expect(dict.shipClasses[cls], `${lang}.shipClasses.${cls}`).toBeTruthy();
     }

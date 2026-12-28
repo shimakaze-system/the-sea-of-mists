@@ -82,9 +82,11 @@ export function formatEmergencyActionLabel(dict: TranslationDict, action: Emerge
       : `${dict.emergencyShiftFire} #${action.ShiftFire}`;
   }
   if ("EmergencyTorpedo" in action) {
-    const bearing = dict.bearings[String(action.EmergencyTorpedo.dir)] ?? String(action.EmergencyTorpedo.dir);
+    const bearing = dict.bearings12[String(action.EmergencyTorpedo.dir)] ?? String(action.EmergencyTorpedo.dir);
     const mode = dict.torpMode[action.EmergencyTorpedo.mode] ?? action.EmergencyTorpedo.mode;
-    return `${dict.emergencyTorpedo} (${bearing}·${mode})`;
+    const speedKey = action.EmergencyTorpedo.speed_setting ?? "Standard";
+    const speed = dict.torpSpeed[speedKey] ?? speedKey;
+    return `${dict.emergencyTorpedo} (${bearing}·${mode}·${speed})`;
   }
   return dict.emergencyOrderLabel;
 }
@@ -102,6 +104,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
       return "danger";
     case "torpedo_launch":
     case "aerial_torpedo_drop":
+    case "torpedo_dud":
     case "star_shell":
       return "torpedo";
     case "emergency_order":
@@ -162,17 +165,37 @@ export function formatPulseEvent(
       return interpolate(dict.logEvents.torpedo_launch, {
         ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
         spread: p.spread_id,
+        count: p.count ?? 1,
       });
     case "aerial_torpedo_drop":
       return interpolate(dict.logEvents.aerial_torpedo_drop, {
         flight: p.flight_id,
         spread: p.spread_id,
+        count: p.count ?? 1,
       });
     case "torpedo_hit":
-      return interpolate(dict.logEvents.torpedo_hit, {
-        spread: p.spread_id,
-        target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
+      return interpolate(
+        p.friendly_fire ? dict.logEvents.torpedo_hit_ff : dict.logEvents.torpedo_hit,
+        {
+          spread: p.spread_id,
+          target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
+          hits: p.hits,
+        },
+      );
+    case "torpedo_dud":
+      return interpolate(
+        p.friendly_fire ? dict.logEvents.torpedo_dud_ff : dict.logEvents.torpedo_dud,
+        {
+          spread: p.spread_id,
+          target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
+        },
+      );
+    case "gun_salvo":
+      return interpolate(dict.logEvents.gun_salvo, {
+        attacker: resolveShipLabel(dict, p.attacker_id, friendlyShips, spottedEnemies),
+        target: resolveShipLabel(dict, p.target_id, friendlyShips, spottedEnemies),
         hits: p.hits,
+        shots: p.shots,
       });
     case "air_shot_down_by_aa":
       return interpolate(dict.logEvents.air_shot_down_by_aa, {

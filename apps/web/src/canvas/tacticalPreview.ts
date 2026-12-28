@@ -12,21 +12,30 @@ import type {
   SpottedEnemyView,
   Telegraph,
   TorpedoDef,
+  TorpedoMountKind,
+  TorpedoMountState,
+  TorpedoSalvoMode,
+  TorpedoSpeedSetting,
   TorpedoSpread,
   TorpedoSpreadMode,
   TurnCmd,
   WeatherKind,
 } from "@som/protocol";
 import {
+  applyTorpedoSpeedSetting,
+  broadsideSideForDir12,
   hexBearingTo,
   hexDistance,
   hexLineTo,
   hexToWorld,
   inMapBounds,
   isCrossingT,
+  normalizeDir12,
   normalizeFacing,
   relativeArc,
+  spreadDir12Plan,
   stepHex,
+  stepHexDir12,
   turnFacing,
   type FiringArcKind,
 } from "./hexMath";
@@ -382,79 +391,314 @@ export function getPredictedLaunchPose(
   return sim.pulseStates.get(clampedPulse) ?? { pos: ship.pos, facing: ship.facing };
 }
 
+export function isMountSubmerged(kind: TorpedoMountKind): boolean {
+  return kind === "SubmergedPort" || kind === "SubmergedStarboard";
+}
+
+export function canMountFireDir12(
+  kind: TorpedoMountKind,
+  shipFacing: number,
+  dir12: number,
+): boolean {
+  const side = broadsideSideForDir12(shipFacing, dir12, isMountSubmerged(kind));
+  if (!side) return false;
+  if (kind === "Centerline") return true;
+  if (kind === "Port" || kind === "SubmergedPort") return side === "Port";
+  return side === "Starboard";
+}
+
+export function getShipTorpedoMounts(ship: ShipState): TorpedoMountState[] {
+  if (ship.torpedo_mounts && ship.torpedo_mounts.length > 0) {
+    return ship.torpedo_mounts;
+  }
+  const spec = ship.design.hull.torpedo_mounts;
+  if (spec && spec.length > 0) {
+    return spec.map((m, idx) => ({
+      id: idx,
+      kind: m.kind,
+      tubes: m.tubes,
+      loaded: ship.torpedo_salvos_left > 0,
+      reload_progress: 0,
+      reload_used: false,
+    }));
+  }
+  return [];
+}
+
+export function getEligibleMountsForDir12(
+  mounts: ReadonlyArray<TorpedoMountState>,
+  shipFacing: number,
+  dir12: number,
+  salvoMode: TorpedoSalvoMode = "FullBroadside",
+): TorpedoMountState[] {
+  const ready = mounts.filter((m) => m.loaded && canMountFireDir12(m.kind, shipFacing, dir12));
+  ready.sort((a, b) => (a.kind === "Centerline" ? 1 : 0) - (b.kind === "Centerline" ? 1 : 0));
+  if (salvoMode === "SingleMount") {
+    return ready.length > 0 ? [ready[0]] : [];
+  }
+  return ready;
+}
+
+export interface PredictedTrack {
+  shipId: number;
+  label: string;
+  isFriendly: boolean;
+  startPos: Hex;
+  steps: Hex[];
+}
+
+export function computePredictedTracks(
+  friendlyShips: ReadonlyArray<ShipState>,
+  enemyShips: ReadonlyArray<ShipState | SpottedEnemyView>,
+  excludeShipId: number | null,
+  mapWidth: number,
+  mapHeight: number,
+  plannedMovePaths?: ReadonlyMap<number, Hex[]>,
+  stepsAhead = 8,
+): { enemyTracks: PredictedTrack[]; friendlyTracks: PredictedTrack[] } {
+  const enemyTracks: PredictedTrack[] = [];
+  const friendlyTracks: PredictedTrack[] = [];
+
+  for (const s of friendlyShips) {
+    if (!s.alive || s.disengaged || s.id === excludeShipId) continue;
+    const planned = plannedMovePaths?.get(s.id);
+    const steps: Hex[] = [];
+    if (planned && planned.length > 1) {
+      for (let i = 1; i < planned.length && steps.length < stepsAhead; i++) {
+        steps.push({ q: planned[i].q, r: planned[i].r });
+      }
+      const last = steps[steps.length - 1] ?? s.pos;
+      let cur = { q: last.q, r: last.r };
+      while (steps.length < stepsAhead && s.speed_hex > 0) {
+        const next = stepHex(cur, s.facing);
+        if (!inMapBounds(next, mapWidth, mapHeight)) break;
+        cur = next;
+        steps.push({ q: cur.q, r: cur.r });
+      }
+    } else if (s.speed_hex > 0) {
+      let cur = { q: s.pos.q, r: s.pos.r };
+      const maxSteps = Math.min(stepsAhead, Math.max(2, s.speed_hex * 2));
+      for (let i = 0; i < maxSteps; i++) {
+        const next = stepHex(cur, s.facing);
+        if (!inMapBounds(next, mapWidth, mapHeight)) break;
+        cur = next;
+        steps.push({ q: cur.q, r: cur.r });
+      }
+    }
+    friendlyTracks.push({
+      shipId: s.id,
+      label: s.design.name,
+      isFriendly: true,
+      startPos: { q: s.pos.q, r: s.pos.r },
+      steps,
+    });
+  }
+
+  for (const e of enemyShips) {
+    const isFull = isFullShipState(e);
+    if (isFull && (!e.alive || e.disengaged)) continue;
+    const speed = isFull ? e.speed_hex : e.approx_speed_hex;
+    const steps: Hex[] = [];
+    if (speed > 0) {
+      let cur = { q: e.pos.q, r: e.pos.r };
+      const maxSteps = Math.min(stepsAhead, Math.max(2, speed * 2));
+      for (let i = 0; i < maxSteps; i++) {
+        const next = stepHex(cur, e.facing);
+        if (!inMapBounds(next, mapWidth, mapHeight)) break;
+        cur = next;
+        steps.push({ q: cur.q, r: cur.r });
+      }
+    }
+    enemyTracks.push({
+      shipId: e.id,
+      label: isFull ? e.design.name : `${e.ship_class}#${e.id}`,
+      isFriendly: false,
+      startPos: { q: e.pos.q, r: e.pos.r },
+      steps,
+    });
+  }
+
+  return { enemyTracks, friendlyTracks };
+}
+
+export interface TorpedoPreviewLane {
+  dir12: number;
+  unarmedHex: Hex | null;
+  armedHexes: Hex[];
+}
+
+export interface TorpedoHazard {
+  hex: Hex;
+  shipId: number;
+  label: string;
+  isFriendly: boolean;
+}
+
 export interface TorpedoPreview {
   origin: Hex;
-  dir: number;
+  dir: number; // Dir12 (0..11)
   mode: TorpedoSpreadMode;
+  speedSetting: TorpedoSpeedSetting;
+  salvoMode: TorpedoSalvoMode;
+  side: "Port" | "Starboard" | null;
   arc: FiringArcKind;
   valid: boolean;
+  speedHex: number;
   rangeHex: number;
+  tubeCount: number;
+  mountCount: number;
+  lanes: TorpedoPreviewLane[];
   centerRay: Hex[];
   flankHexes: Hex[];
+  unarmedHexes: Hex[];
+  armedHexes: Hex[];
+  enemyIntercepts: TorpedoHazard[];
+  friendlyHazards: TorpedoHazard[];
   pulse?: number;
 }
 
-// Exact match to broadside arc enforcement & TorpedoSpread::occupied_hexes in som-core.
+// Exact match to 12-direction broadside mount rules, arming distance, and speed/range settings in som-core.
 export function computeTorpedoPreview(
   originPos: Hex,
   originFacing: number,
-  aimDir: number,
+  aimDir12: number,
   mode: TorpedoSpreadMode,
   torpedoDef: TorpedoDef,
   tubes: number,
   mapWidth: number,
   mapHeight: number,
   pulse?: number,
+  options?: {
+    speedSetting?: TorpedoSpeedSetting;
+    salvoMode?: TorpedoSalvoMode;
+    mounts?: ReadonlyArray<TorpedoMountState>;
+    enemyTracks?: ReadonlyArray<PredictedTrack>;
+    friendlyTracks?: ReadonlyArray<PredictedTrack>;
+  },
 ): TorpedoPreview {
-  const dir = normalizeFacing(aimDir);
-  const arc = relativeArc(originFacing, dir);
-  const valid = arc === "Port" || arc === "Starboard";
-  const rangeHex = Math.max(1, torpedoDef.range_hex);
+  const dir = normalizeDir12(aimDir12);
+  const speedSetting = options?.speedSetting ?? "Standard";
+  const salvoMode = options?.salvoMode ?? "FullBroadside";
+  const deckSide = broadsideSideForDir12(originFacing, dir, false);
+  const arc: FiringArcKind =
+    deckSide === "Starboard"
+      ? "Starboard"
+      : deckSide === "Port"
+        ? "Port"
+        : relativeArc(originFacing, Math.floor(dir / 2));
 
+  const mounts = options?.mounts ?? [];
+  const eligible =
+    mounts.length > 0 ? getEligibleMountsForDir12(mounts, originFacing, dir, salvoMode) : [];
+  const valid = mounts.length > 0 ? eligible.length > 0 : deckSide !== null;
+  const tubeCount =
+    mounts.length > 0 ? eligible.reduce((sum, m) => sum + m.tubes, 0) : Math.max(0, tubes);
+  const mountCount = mounts.length > 0 ? eligible.length : valid ? 1 : 0;
+
+  const { speed: speedHex, range: rawRange } = applyTorpedoSpeedSetting(
+    torpedoDef.speed_hex_per_turn,
+    torpedoDef.range_hex,
+    speedSetting,
+  );
+  const rangeHex = Math.max(1, rawRange);
+
+  const plan = spreadDir12Plan(dir, mode, Math.max(1, tubeCount || 1));
+  const laneDirs: number[] = [];
+  const seenDir = new Set<number>();
+  for (const p of plan) {
+    if (!seenDir.has(p.dir)) {
+      seenDir.add(p.dir);
+      laneDirs.push(p.dir);
+    }
+  }
+
+  const lanes: TorpedoPreviewLane[] = [];
   const centerRay: Hex[] = [];
   const flankHexes: Hex[] = [];
-  const flankSeen = new Set<string>();
-  const portFlankDir = normalizeFacing(dir - 2);
-  const stbdFlankDir = normalizeFacing(dir + 2);
+  const unarmedHexes: Hex[] = [];
+  const armedHexes: Hex[] = [];
+  const seenFlank = new Set<string>();
+  const seenUnarmed = new Set<string>();
+  const seenArmed = new Set<string>();
+  const armedSet = new Set<string>();
 
-  let cur: Hex = { q: originPos.q, r: originPos.r };
-  for (let i = 1; i <= rangeHex; i++) {
-    const next = stepHex(cur, dir);
-    if (!inMapBounds(next, mapWidth, mapHeight)) break;
-    cur = next;
-    centerRay.push({ q: cur.q, r: cur.r });
-
-    if (mode === "Wide" && tubes >= 2) {
-      const pf = stepHex(cur, portFlankDir);
-      if (inMapBounds(pf, mapWidth, mapHeight)) {
-        const pk = `${pf.q},${pf.r}`;
-        if (!flankSeen.has(pk)) {
-          flankSeen.add(pk);
-          flankHexes.push(pf);
-        }
+  for (const ld of laneDirs) {
+    let cur: Hex = { q: originPos.q, r: originPos.r };
+    let parity = 0;
+    let unarmedHex: Hex | null = null;
+    const laneArmed: Hex[] = [];
+    for (let i = 1; i <= rangeHex; i++) {
+      const next = stepHexDir12(cur, ld, parity);
+      parity ^= 1;
+      if (!inMapBounds(next, mapWidth, mapHeight)) break;
+      cur = next;
+      const cell = { q: cur.q, r: cur.r };
+      const key = `${cell.q},${cell.r}`;
+      if (ld === dir) {
+        centerRay.push(cell);
+      } else if (!seenFlank.has(key)) {
+        seenFlank.add(key);
+        flankHexes.push(cell);
       }
-      if (tubes >= 4) {
-        const sf = stepHex(cur, stbdFlankDir);
-        if (inMapBounds(sf, mapWidth, mapHeight)) {
-          const sk = `${sf.q},${sf.r}`;
-          if (!flankSeen.has(sk)) {
-            flankSeen.add(sk);
-            flankHexes.push(sf);
-          }
+      if (i === 1) {
+        unarmedHex = cell;
+        if (!seenUnarmed.has(key)) {
+          seenUnarmed.add(key);
+          unarmedHexes.push(cell);
+        }
+      } else {
+        laneArmed.push(cell);
+        armedSet.add(key);
+        if (!seenArmed.has(key)) {
+          seenArmed.add(key);
+          armedHexes.push(cell);
         }
       }
     }
+    lanes.push({ dir12: ld, unarmedHex, armedHexes: laneArmed });
   }
+
+  // Check overlap between armed torpedo lanes and predicted enemy/friendly ship tracks.
+  const enemyIntercepts: TorpedoHazard[] = [];
+  const friendlyHazards: TorpedoHazard[] = [];
+  const checkTracks = (tracks: ReadonlyArray<PredictedTrack> | undefined, out: TorpedoHazard[]) => {
+    if (!tracks) return;
+    for (const tr of tracks) {
+      const allPts = [tr.startPos, ...tr.steps];
+      const hit = allPts.find((p) => armedSet.has(`${p.q},${p.r}`));
+      if (hit) {
+        out.push({
+          hex: { q: hit.q, r: hit.r },
+          shipId: tr.shipId,
+          label: tr.label,
+          isFriendly: tr.isFriendly,
+        });
+      }
+    }
+  };
+  checkTracks(options?.enemyTracks, enemyIntercepts);
+  checkTracks(options?.friendlyTracks, friendlyHazards);
 
   return {
     origin: { q: originPos.q, r: originPos.r },
     dir,
     mode,
+    speedSetting,
+    salvoMode,
+    side: deckSide,
     arc,
     valid,
+    speedHex,
     rangeHex,
+    tubeCount,
+    mountCount,
+    lanes,
     centerRay,
     flankHexes,
+    unarmedHexes,
+    armedHexes,
+    enemyIntercepts,
+    friendlyHazards,
     pulse,
   };
 }
@@ -658,6 +902,12 @@ export function computeEmergencyPreview(
       ship.design.hull.torpedo_tubes,
       mapWidth,
       mapHeight,
+      undefined,
+      {
+        speedSetting: action.EmergencyTorpedo.speed_setting ?? "Standard",
+        salvoMode: "SingleMount",
+        mounts: getShipTorpedoMounts(ship),
+      },
     );
     return {
       shipId: ship.id,
@@ -844,28 +1094,25 @@ export function estimateGunneryHit(
 
 export interface CanvasTorpedo {
   id: number;
+  salvoId: number;
   ownerSide: number;
   isMine: boolean;
   pos: Hex;
-  dir: number;
+  dir: number; // Dir12 (0..11)
+  stepParity: number;
   mode: TorpedoSpreadMode;
+  speedSetting: TorpedoSpeedSetting;
   speedHexPerTurn: number;
+  armed: boolean;
+  distanceTraveled: number;
+  isWall: boolean;
   count: number;
   rangeRemaining: number | null;
   trail: Hex[];
 }
 
-export function torpedoFootprint(pos: Hex, dir: number, mode: TorpedoSpreadMode, count: number): Hex[] {
-  const out: Hex[] = [{ q: pos.q, r: pos.r }];
-  if (mode === "Wide" && count >= 2) {
-    const portFlank = normalizeFacing(dir - 2);
-    const stbdFlank = normalizeFacing(dir + 2);
-    out.push(stepHex(pos, portFlank));
-    if (count >= 4) {
-      out.push(stepHex(pos, stbdFlank));
-    }
-  }
-  return out;
+export function torpedoFootprint(pos: Hex, _dir: number, _mode: TorpedoSpreadMode, _count: number): Hex[] {
+  return [{ q: pos.q, r: pos.r }];
 }
 
 export function normalizeGodTorpedoes(
@@ -876,12 +1123,18 @@ export function normalizeGodTorpedoes(
     .filter((t) => t.active)
     .map((t) => ({
       id: t.id,
+      salvoId: t.salvo_id ?? t.id,
       ownerSide: t.owner_side,
       isMine: t.owner_side === mySide,
       pos: { q: t.pos.q, r: t.pos.r },
-      dir: normalizeFacing(t.dir),
+      dir: normalizeDir12(t.dir),
+      stepParity: t.step_parity ?? 0,
       mode: t.mode,
+      speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
+      armed: t.armed ?? (t.distance_traveled ?? 0) >= 2,
+      distanceTraveled: t.distance_traveled ?? 0,
+      isWall: t.is_wall ?? false,
       count: t.count,
       rangeRemaining: t.range_remaining,
       trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
@@ -897,12 +1150,18 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
     seen.add(t.id);
     out.push({
       id: t.id,
+      salvoId: t.salvo_id ?? t.id,
       ownerSide: t.owner_side,
       isMine: true,
       pos: { q: t.pos.q, r: t.pos.r },
-      dir: normalizeFacing(t.dir),
+      dir: normalizeDir12(t.dir),
+      stepParity: t.step_parity ?? 0,
       mode: t.mode,
+      speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
+      armed: t.armed ?? (t.distance_traveled ?? 0) >= 2,
+      distanceTraveled: t.distance_traveled ?? 0,
+      isWall: t.is_wall ?? false,
       count: t.count,
       rangeRemaining: t.range_remaining,
       trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
@@ -914,12 +1173,18 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
     seen.add(t.id);
     out.push({
       id: t.id,
+      salvoId: t.salvo_id ?? t.id,
       ownerSide: 1 - mySide,
       isMine: false,
       pos: { q: t.pos.q, r: t.pos.r },
-      dir: normalizeFacing(t.dir),
+      dir: normalizeDir12(t.dir),
+      stepParity: t.step_parity ?? 0,
       mode: t.mode,
+      speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
+      armed: t.armed ?? true,
+      distanceTraveled: t.armed === false ? 1 : 2,
+      isWall: false,
       count: t.count,
       rangeRemaining: null,
       trail: t.trail && t.trail.length > 0 ? t.trail : [{ q: t.pos.q, r: t.pos.r }],
@@ -932,13 +1197,19 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
     seen.add(id);
     out.push({
       id,
+      salvoId: id,
       ownerSide: 1 - mySide,
       isMine: false,
       pos: { q: pos.q, r: pos.r },
-      dir: normalizeFacing(dir),
+      dir: normalizeDir12(dir),
+      stepParity: 0,
       mode: "Narrow",
+      speedSetting: "Standard",
       speedHexPerTurn: 4,
-      count: 3,
+      armed: true,
+      distanceTraveled: 2,
+      isWall: false,
+      count: 1,
       rangeRemaining: null,
       trail: [{ q: pos.q, r: pos.r }],
     });
@@ -956,16 +1227,26 @@ export interface PredictedShipFrame {
   label: string;
 }
 
+export interface PredictedTorpUnit {
+  id: number;
+  pos: Hex;
+  dir: number;
+  armed: boolean;
+  active: boolean;
+}
+
 export interface TorpedoPredictionFrame {
   pulse: number;
   pulsesAhead: number;
   torpPos: Hex;
+  torpedoes: PredictedTorpUnit[];
   footprint: Hex[];
   shipPositions: PredictedShipFrame[];
 }
 
 export interface TorpedoPredictionAnim {
   torpedoId: number;
+  salvoId: number;
   isMine: boolean;
   dir: number;
   mode: TorpedoSpreadMode;
@@ -977,11 +1258,12 @@ export interface TorpedoPredictionAnim {
     targetShipId: number;
     targetLabel: string;
     pulsesAhead: number;
+    friendlyFire: boolean;
   } | null;
 }
 
 export function simulateTorpedoInterceptAnimation(
-  torpedo: CanvasTorpedo,
+  torpedoOrSalvo: CanvasTorpedo | ReadonlyArray<CanvasTorpedo>,
   currentPulse: number,
   friendlyShips: ReadonlyArray<ShipState>,
   enemyShips: ReadonlyArray<ShipState | SpottedEnemyView>,
@@ -990,6 +1272,8 @@ export function simulateTorpedoInterceptAnimation(
   maxPulses = 12,
   mySide = 0,
 ): TorpedoPredictionAnim {
+  const salvoUnits = Array.isArray(torpedoOrSalvo) ? torpedoOrSalvo : [torpedoOrSalvo];
+  const lead = salvoUnits[0];
   interface SimShip {
     id: number;
     side: number;
@@ -1058,24 +1342,44 @@ export function simulateTorpedoInterceptAnimation(
     }
   }
 
-  let torpPos: Hex = { q: torpedo.pos.q, r: torpedo.pos.r };
-  let remRange = torpedo.rangeRemaining;
-  const torpMoveSet = new Set(movementPulses(torpedo.speedHexPerTurn));
+  const simTorps = salvoUnits.map((t) => ({
+    id: t.id,
+    ownerSide: t.ownerSide,
+    pos: { q: t.pos.q, r: t.pos.r },
+    dir: normalizeDir12(t.dir),
+    parity: t.stepParity ?? 0,
+    remRange: t.rangeRemaining,
+    dist: t.distanceTraveled ?? (t.armed ? 2 : 1),
+    armed: t.armed,
+    active: true,
+    moveSet: new Set(movementPulses(t.speedHexPerTurn)),
+  }));
 
-  const snapshot = (pulse: number, pulsesAhead: number): TorpedoPredictionFrame => ({
-    pulse,
-    pulsesAhead,
-    torpPos: { q: torpPos.q, r: torpPos.r },
-    footprint: torpedoFootprint(torpPos, torpedo.dir, torpedo.mode, torpedo.count),
-    shipPositions: ships.map((s) => ({
-      id: s.id,
-      pos: { q: s.pos.q, r: s.pos.r },
-      facing: s.facing,
-      shipClass: s.shipClass,
-      faction: s.faction,
-      label: s.label,
-    })),
-  });
+  const snapshot = (pulse: number, pulsesAhead: number): TorpedoPredictionFrame => {
+    const aliveUnits = simTorps.filter((u) => u.active);
+    const primary = aliveUnits[0] ?? simTorps[0];
+    return {
+      pulse,
+      pulsesAhead,
+      torpPos: { q: primary.pos.q, r: primary.pos.r },
+      torpedoes: simTorps.map((u) => ({
+        id: u.id,
+        pos: { q: u.pos.q, r: u.pos.r },
+        dir: u.dir,
+        armed: u.armed,
+        active: u.active,
+      })),
+      footprint: aliveUnits.map((u) => ({ q: u.pos.q, r: u.pos.r })),
+      shipPositions: ships.map((s) => ({
+        id: s.id,
+        pos: { q: s.pos.q, r: s.pos.r },
+        facing: s.facing,
+        shipClass: s.shipClass,
+        faction: s.faction,
+        label: s.label,
+      })),
+    };
+  };
 
   const frames: TorpedoPredictionFrame[] = [snapshot(currentPulse, 0)];
   let impact: TorpedoPredictionAnim["impact"] = null;
@@ -1108,48 +1412,56 @@ export function simulateTorpedoInterceptAnimation(
       }
     }
 
-    // 2. Torpedo advances on its pulse schedule (stops at map edge or known range remaining).
-    if (torpMoveSet.has(pulse)) {
-      if (remRange !== null && remRange <= 0) {
-        frames.push(snapshot(pulse, step));
-        break;
+    // 2. All torpedoes in the salvo advance on their pulse schedule.
+    for (const u of simTorps) {
+      if (!u.active || !u.moveSet.has(pulse)) continue;
+      if (u.remRange !== null && u.remRange <= 0) {
+        u.active = false;
+        continue;
       }
-      const nextTorp = stepHex(torpPos, torpedo.dir);
-      if (remRange !== null) remRange -= 1;
+      const nextTorp = stepHexDir12(u.pos, u.dir, u.parity);
+      u.parity ^= 1;
+      u.dist += 1;
+      u.armed = u.dist >= 2;
+      if (u.remRange !== null) u.remRange -= 1;
       if (!inMapBounds(nextTorp, mapWidth, mapHeight)) {
-        frames.push(snapshot(pulse, step));
-        break;
+        u.active = false;
+        continue;
       }
-      torpPos = nextTorp;
+      u.pos = nextTorp;
     }
 
     const frame = snapshot(pulse, step);
     frames.push(frame);
 
-    // 3. Check guaranteed hit upon footprint overlap with opposing ship.
-    const hitShip = ships.find(
-      (s) =>
-        s.side !== torpedo.ownerSide &&
-        frame.footprint.some((h) => h.q === s.pos.q && h.r === s.pos.r),
-    );
-    if (hitShip) {
-      impact = {
-        frameIndex: frames.length - 1,
-        hex: { q: hitShip.pos.q, r: hitShip.pos.r },
-        targetShipId: hitShip.id,
-        targetLabel: hitShip.label,
-        pulsesAhead: step,
-      };
+    // 3. Check guaranteed overlap with any armed torpedo (both enemy and friendly ships!).
+    for (const u of simTorps) {
+      if (!u.active || !u.armed) continue;
+      const hitShip = ships.find((s) => s.pos.q === u.pos.q && s.pos.r === u.pos.r);
+      if (hitShip) {
+        impact = {
+          frameIndex: frames.length - 1,
+          hex: { q: hitShip.pos.q, r: hitShip.pos.r },
+          targetShipId: hitShip.id,
+          targetLabel: hitShip.label,
+          pulsesAhead: step,
+          friendlyFire: hitShip.side === u.ownerSide,
+        };
+        break;
+      }
+    }
+    if (impact || simTorps.every((u) => !u.active)) {
       break;
     }
   }
 
   return {
-    torpedoId: torpedo.id,
-    isMine: torpedo.isMine,
-    dir: torpedo.dir,
-    mode: torpedo.mode,
-    count: torpedo.count,
+    torpedoId: lead.id,
+    salvoId: lead.salvoId,
+    isMine: lead.isMine,
+    dir: lead.dir,
+    mode: lead.mode,
+    count: salvoUnits.length,
     frames,
     impact,
   };
