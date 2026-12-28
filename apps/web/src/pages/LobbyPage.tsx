@@ -10,6 +10,7 @@ import type {
 import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
 import { formatCountdown, loadLocalBlueprints } from "../lib/storage";
+import { useDraggable } from "../lib/useDraggable";
 
 export interface LocalPveLaunchConfig {
   scenarioId: string;
@@ -53,6 +54,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const [roomRanked, setRoomRanked] = useState(false);
   const [roomPassword, setRoomPassword] = useState("");
   const [roomPublic, setRoomPublic] = useState(true);
+  const createBackdropDownRef = useRef(false);
+  const createModalDrag = useDraggable<HTMLDivElement>({ resetKey: showCreate, margin: 8 });
 
   // Join by invite code
   const [inviteCode, setInviteCode] = useState("");
@@ -492,10 +495,32 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
       </section>
 
       {showCreate && (
-        <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
-          <div className="card modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="card-header">
-              <h3 className="card-title">{dict.createRoomBtn}</h3>
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            createBackdropDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (createBackdropDownRef.current && e.target === e.currentTarget) {
+              setShowCreate(false);
+            }
+            createBackdropDownRef.current = false;
+          }}
+        >
+          <div
+            ref={createModalDrag.elementRef}
+            className="card modal-card"
+            style={createModalDrag.style}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div
+              className={`card-header draggable-handle${createModalDrag.isDragging ? " dragging" : ""}`}
+              {...createModalDrag.handleProps}
+            >
+              <div className="row" style={{ gap: 4 }}>
+                <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+                <h3 className="card-title">{dict.createRoomBtn}</h3>
+              </div>
               <button className="btn btn-sm" onClick={() => setShowCreate(false)}>
                 {dict.close}
               </button>

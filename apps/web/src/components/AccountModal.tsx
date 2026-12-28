@@ -1,10 +1,11 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import type { UserProfile } from "@som/protocol";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatRecord } from "../i18n/format";
 import { api } from "../lib/api";
 import { loginPasskeyFlow, registerPasskeyFlow } from "../lib/passkey";
 import { loadLocalBlueprints } from "../lib/storage";
+import { useDraggable } from "../lib/useDraggable";
 
 interface AccountModalProps {
   dict: TranslationDict;
@@ -27,6 +28,8 @@ export const AccountModal: React.FC<AccountModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const backdropDownRef = useRef(false);
+  const drag = useDraggable<HTMLDivElement>({ margin: 8 });
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -95,10 +98,32 @@ export const AccountModal: React.FC<AccountModalProps> = ({
     });
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="card modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className="card-header">
-          <h3 className="card-title">{dict.accountTitle}</h3>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) {
+          onClose();
+        }
+        backdropDownRef.current = false;
+      }}
+    >
+      <div
+        ref={drag.elementRef}
+        className="card modal-card"
+        style={drag.style}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className={`card-header draggable-handle${drag.isDragging ? " dragging" : ""}`}
+          {...drag.handleProps}
+        >
+          <div className="row" style={{ gap: 4 }}>
+            <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+            <h3 className="card-title">{dict.accountTitle}</h3>
+          </div>
           <button className="btn btn-sm" onClick={onClose}>
             {dict.close}
           </button>
