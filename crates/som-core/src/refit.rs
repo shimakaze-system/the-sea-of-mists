@@ -384,31 +384,48 @@ pub fn validate_fleet(
     Ok(validated)
 }
 
-/// Canonical 1,000 TP "Iron Mist" balanced squadron from docs/rules Appendix A.
+/// Canonical 1,000 TP Royal Navy Home Fleet task force.
+/// 460 (Warspite) + 200 (Kent) + 125 (Emerald) + 80 (Vampire) + 80 (Wessex) + 55 (Whitley) = 1,000 TP.
 pub fn iron_mist_sample_fleet() -> Vec<ShipBlueprintConfig> {
     vec![
-        ShipBlueprintConfig::stock("铁穹号", "BB-01")
+        ShipBlueprintConfig::stock("HMS Warspite", "bb_queen_elizabeth")
             .with_equipment(&["anti_flash", "enhanced_fc", "met_station"])
             .as_flagship(),
-        ShipBlueprintConfig::stock("海隼号", "CA-01").with_equipment(&["floatplane_rig"]),
-        ShipBlueprintConfig::stock("银雾号", "CL-01").with_equipment(&["star_shells"]),
-        ShipBlueprintConfig::stock("利齿-1", "DD-01").with_equipment(&["heavy_smoke"]),
-        ShipBlueprintConfig::stock("利齿-2", "DD-01").with_equipment(&["heavy_smoke"]),
-        ShipBlueprintConfig::stock("利齿-3", "DD-01"),
+        ShipBlueprintConfig::stock("HMS Kent", "ca_county").with_equipment(&["floatplane_rig"]),
+        ShipBlueprintConfig::stock("HMS Emerald", "cl_emerald").with_equipment(&["star_shells"]),
+        ShipBlueprintConfig::stock("HMS Vampire", "dd_v_and_w").with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("HMS Wessex", "dd_v_and_w").with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("HMS Whitley", "dd_v_and_w"),
     ]
 }
 
-/// Rival 1,000 TP "Swift Shadow" high-speed battlecruiser & early carrier squadron.
-/// 335 (BC+anti_flash) + 225 (CV+met) + 165 (CA) + 130 (CL+smoke) + 80 (DD+smoke) + 55 (DD) = 990 TP.
+/// Canonical 1,000 TP IJN Combined Fleet task force.
+/// 335 (Kongo) + 210 (Hosho) + 185 (Myoko) + 120 (Sendai) + 75 (Fubuki) + 75 (Shirayuki) = 1,000 TP.
 pub fn swift_shadow_sample_fleet() -> Vec<ShipBlueprintConfig> {
     vec![
-        ShipBlueprintConfig::stock("疾影号", "BC-01")
+        ShipBlueprintConfig::stock("IJN Kongō", "bc_kongo")
             .with_equipment(&["anti_flash"])
             .as_flagship(),
-        ShipBlueprintConfig::stock("百眼号", "CV-01").with_equipment(&["met_station"]),
-        ShipBlueprintConfig::stock("海隼-2", "CA-01"),
-        ShipBlueprintConfig::stock("银雾-2", "CL-01").with_equipment(&["heavy_smoke"]),
-        ShipBlueprintConfig::stock("利齿-A", "DD-01").with_equipment(&["heavy_smoke"]),
-        ShipBlueprintConfig::stock("利齿-B", "DD-01"),
+        ShipBlueprintConfig::stock("IJN Hōshō", "cv_hosho").with_equipment(&["met_station"]),
+        ShipBlueprintConfig::stock("IJN Myōkō", "ca_myoko"),
+        ShipBlueprintConfig::stock("IJN Sendai", "cl_sendai").with_equipment(&["star_shells"]),
+        ShipBlueprintConfig::stock("IJN Fubuki", "dd_fubuki"),
+        ShipBlueprintConfig::stock("IJN Shirayuki", "dd_fubuki"),
+    ]
+}
+
+/// Canonical 995 TP USN Battle Fleet task force.
+/// 450 (Colorado) + 210 (Northampton) + 135 (Omaha) + 75 (Clemson) + 75 (Barker) + 50 (Edsall) = 995 TP.
+pub fn usn_battle_fleet() -> Vec<ShipBlueprintConfig> {
+    vec![
+        ShipBlueprintConfig::stock("USS Colorado", "bb_colorado")
+            .with_equipment(&["enhanced_fc", "met_station"])
+            .as_flagship(),
+        ShipBlueprintConfig::stock("USS Northampton", "ca_northampton")
+            .with_equipment(&["floatplane_rig"]),
+        ShipBlueprintConfig::stock("USS Omaha", "cl_omaha").with_equipment(&["star_shells"]),
+        ShipBlueprintConfig::stock("USS Clemson", "dd_clemson").with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("USS Barker", "dd_clemson").with_equipment(&["heavy_smoke"]),
+        ShipBlueprintConfig::stock("USS Edsall", "dd_clemson"),
     ]
 }

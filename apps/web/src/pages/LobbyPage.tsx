@@ -42,8 +42,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   // Local PvE setup
   const [pveScenario, setPveScenario] = useState(catalog.scenarios[0]?.id ?? "meeting");
   const [pveTp, setPveTp] = useState(1000);
-  const [pveBlueId, setPveBlueId] = useState("preset:iron_mist");
-  const [pveRedId, setPveRedId] = useState("preset:swift_shadow");
+  const [pveBlueId, setPveBlueId] = useState("preset:rn_home_fleet");
+  const [pveRedId, setPveRedId] = useState("preset:ijn_combined_fleet");
 
   // Create Room modal
   const [showCreate, setShowCreate] = useState(false);
@@ -320,7 +320,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               />
               <input
                 className="input"
-                style={{ width: 130 }}
+                style={{ width: 170 }}
                 type="password"
                 placeholder={dict.roomPasswordLabel}
                 value={joinPassword}

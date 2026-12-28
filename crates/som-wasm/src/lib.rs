@@ -11,8 +11,8 @@ use som_core::data::{ClassRedline, EquipmentDef, GunDef, HullDef, ScenarioDef, T
 use som_core::engine::{BattleEngine, EngineSnapshot};
 use som_core::model::{EmergencyOrder, Phase, TurnOrders};
 use som_core::refit::{
-    iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
-    ShipBlueprintConfig,
+    iron_mist_sample_fleet, swift_shadow_sample_fleet, usn_battle_fleet, validate_fleet,
+    validate_ship_design, ShipBlueprintConfig,
 };
 use som_core::DataRegistry;
 use wasm_bindgen::prelude::*;
@@ -55,14 +55,19 @@ pub fn get_catalog_json() -> Result<String, JsValue> {
         scenarios: reg.scenarios.into_values().collect(),
         presets: vec![
             PresetFleet {
-                id: "iron_mist",
+                id: "rn_home_fleet",
                 tp_budget: 1000,
                 ships: iron_mist_sample_fleet(),
             },
             PresetFleet {
-                id: "swift_shadow",
+                id: "ijn_combined_fleet",
                 tp_budget: 1000,
                 ships: swift_shadow_sample_fleet(),
+            },
+            PresetFleet {
+                id: "usn_battle_fleet",
+                tp_budget: 1000,
+                ships: usn_battle_fleet(),
             },
         ],
     };

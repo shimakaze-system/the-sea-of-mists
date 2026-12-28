@@ -79,7 +79,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [inviteCode, setInviteCode] = useState("");
   const [members, setMembers] = useState<RoomMemberState[]>([]);
   const [oppConnected, setOppConnected] = useState(true);
-  const [selectedFleetKey, setSelectedFleetKey] = useState("preset:iron_mist");
+  const [selectedFleetKey, setSelectedFleetKey] = useState("preset:rn_home_fleet");
   const [matchResult, setMatchResult] = useState<{
     matchId: string | null;
     winner: number | null;

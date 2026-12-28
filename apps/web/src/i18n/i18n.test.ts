@@ -25,10 +25,53 @@ describe("i18n 4-language parity", () => {
     }
   });
 
-  it("covers all TOML hulls, guns, torpedoes, equipment, and scenarios", () => {
-    const expectedHulls = ["BB-01", "BC-01", "CA-01", "CL-01", "DD-01", "CV-01", "MC-01"];
-    const expectedGuns = ["gun_381", "gun_356", "gun_203", "gun_152", "gun_120", "gun_102"];
-    const expectedTorps = ["torp_533_std", "torp_533_sub", "torp_450_air"];
+  it("covers all TOML hulls, guns, torpedoes, equipment, scenarios, and presets", () => {
+    const expectedHulls = [
+      "bb_queen_elizabeth",
+      "bb_nagato",
+      "bb_colorado",
+      "bc_renown",
+      "bc_hood",
+      "bc_kongo",
+      "ca_county",
+      "ca_myoko",
+      "ca_northampton",
+      "cl_emerald",
+      "cl_sendai",
+      "cl_omaha",
+      "dd_v_and_w",
+      "dd_fubuki",
+      "dd_clemson",
+      "cv_argus",
+      "cv_hosho",
+      "cv_langley",
+      "mc_hog_islander",
+    ];
+    const expectedGuns = [
+      "gun_410_ijn",
+      "gun_406_usn",
+      "gun_381_rn",
+      "gun_356_ijn",
+      "gun_283_km",
+      "gun_203_rn",
+      "gun_203_ijn",
+      "gun_203_usn",
+      "gun_152_rn",
+      "gun_152_usn",
+      "gun_140_ijn",
+      "gun_127_ijn",
+      "gun_127_usn",
+      "gun_120_rn",
+      "gun_102_usn",
+      "gun_102_rn",
+    ];
+    const expectedTorps = [
+      "torp_533_rn",
+      "torp_533_usn",
+      "torp_610_ijn",
+      "torp_533_sub",
+      "torp_450_air",
+    ];
     const expectedEquip = [
       "met_station",
       "anti_flash",
@@ -40,6 +83,7 @@ describe("i18n 4-language parity", () => {
       "torp_bulge",
     ];
     const expectedScenarios = ["meeting", "convoy", "breakthrough", "sea_control"];
+    const expectedPresets = ["rn_home_fleet", "ijn_combined_fleet", "usn_battle_fleet"];
 
     for (const [lang, dict] of Object.entries(DICTS)) {
       for (const id of expectedHulls) expect(dict.hulls[id], `${lang}.hulls.${id}`).toBeTruthy();
@@ -50,6 +94,8 @@ describe("i18n 4-language parity", () => {
         expect(dict.equipment[id], `${lang}.equipment.${id}`).toBeTruthy();
       for (const id of expectedScenarios)
         expect(dict.scenarios[id], `${lang}.scenarios.${id}`).toBeTruthy();
+      for (const id of expectedPresets)
+        expect(dict.presets[id], `${lang}.presets.${id}`).toBeTruthy();
     }
   });
 });

@@ -222,6 +222,7 @@ pub struct ClassRedline {
 pub struct HullDef {
     pub id: String,
     pub name: String,
+    pub nation: String,
     pub ship_class: ShipClass,
     pub base_tp: u32,
     pub tonnage: u32,
@@ -396,6 +397,7 @@ impl DataRegistry {
             let h = HullDef {
                 id: req_str(t, "id")?,
                 name: req_str(t, "name")?,
+                nation: opt_str(t, "nation")?.unwrap_or_default(),
                 ship_class: ShipClass::parse(&req_str(t, "ship_class")?)?,
                 base_tp: req_u32(t, "base_tp")?,
                 tonnage: req_u32(t, "tonnage")?,

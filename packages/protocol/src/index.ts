@@ -70,6 +70,7 @@ export interface ClassRedline {
 export interface HullDef {
   id: string;
   name: string;
+  nation?: string;
   ship_class: ShipClass;
   base_tp: number;
   tonnage: number;
