@@ -1,90 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import type { EmergencyOrder, GodView, PlayerView, ReplayArchive, TurnOrders } from "@som/protocol";
+import type { GodView, PlayerView, ReplayArchive } from "@som/protocol";
 import { HexCanvas, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
 import type { TranslationDict } from "../i18n";
 import { api } from "../lib/api";
-import { WasmBattleEngine } from "../wasm/engine";
-
-interface ReplayFrame {
-  label: string;
-  god: GodView;
-  blue: PlayerView;
-  red: PlayerView;
-}
+import { buildReplayFrames, type ReplayFrame } from "../lib/replayBuilder";
 
 interface ReplayPageProps {
   dict: TranslationDict;
   initialMatchId?: string;
-}
-
-function buildReplayFrames(archive: ReplayArchive, dict: TranslationDict): ReplayFrame[] {
-  const engine = new WasmBattleEngine(
-    archive.scenario_id,
-    JSON.stringify(archive.blue_fleet),
-    JSON.stringify(archive.red_fleet),
-    archive.tp_budget,
-    archive.seed,
-  );
-  const frames: ReplayFrame[] = [];
-  const push = (label: string) => {
-    frames.push({
-      label,
-      god: JSON.parse(engine.god_view()) as GodView,
-      blue: JSON.parse(engine.view_for(0)) as PlayerView,
-      red: JSON.parse(engine.view_for(1)) as PlayerView,
-    });
-  };
-  push(dict.replayStartLabel);
-
-  try {
-    let idx = 0;
-    for (let guard = 0; guard < 120; guard++) {
-      const info = JSON.parse(engine.phase_json()) as { phase: unknown; turn: number; pulse: number | null };
-      if (typeof info.phase === "object" && info.phase !== null && "Finished" in info.phase) {
-        push(dict.replayFinishedLabel);
-        break;
-      }
-      if (info.phase === "Planning") {
-        // Apply next pair of turn_orders / timeout_auto
-        const pending: Array<{ side: number; payload: unknown }> = [];
-        while (idx < archive.commands.length && pending.length < 2) {
-          const c = archive.commands[idx];
-          if (c.kind === "turn_orders" || (c.kind === "timeout_auto" && c.pulse === 0)) {
-            pending.push({ side: c.side, payload: c.payload });
-            idx++;
-          } else {
-            break;
-          }
-        }
-        if (pending.length === 0) break;
-        for (const p of pending) {
-          engine.submit_orders(p.side, JSON.stringify(p.payload as TurnOrders));
-        }
-        continue;
-      }
-      if (typeof info.phase === "object" && info.phase !== null && "InterruptPause" in info.phase) {
-        const ip = (info.phase as { InterruptPause: { pending_sides: [boolean, boolean] } }).InterruptPause;
-        for (const side of [0, 1] as const) {
-          if (!ip.pending_sides[side]) continue;
-          const cmd = archive.commands[idx];
-          if (cmd && cmd.side === side && (cmd.kind === "interrupt_orders" || cmd.kind === "timeout_auto")) {
-            engine.submit_interrupt_orders(side, JSON.stringify(cmd.payload as EmergencyOrder[]));
-            idx++;
-          } else {
-            engine.submit_interrupt_orders(side, "[]");
-          }
-        }
-        push(`T${info.turn}·P${info.pulse ?? 0} ${dict.replayInterruptTag}`);
-        continue;
-      }
-      engine.step();
-      push(`T${info.turn}·P${info.pulse ?? 0}`);
-    }
-  } finally {
-    engine.free();
-  }
-  return frames;
 }
 
 export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) => {

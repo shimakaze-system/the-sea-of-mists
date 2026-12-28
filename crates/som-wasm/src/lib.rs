@@ -11,8 +11,9 @@ use som_core::data::{ClassRedline, EquipmentDef, GunDef, HullDef, ScenarioDef, T
 use som_core::engine::{BattleEngine, EngineSnapshot};
 use som_core::model::{EmergencyOrder, Phase, TurnOrders};
 use som_core::refit::{
-    iron_mist_sample_fleet, swift_shadow_sample_fleet, usn_battle_fleet, validate_fleet,
-    validate_ship_design, ShipBlueprintConfig,
+    iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
+    swift_shadow_sample_fleet, usn_battle_fleet, validate_fleet, validate_ship_design,
+    ShipBlueprintConfig,
 };
 use som_core::DataRegistry;
 use wasm_bindgen::prelude::*;
@@ -68,6 +69,16 @@ pub fn get_catalog_json() -> Result<String, JsValue> {
                 id: "usn_battle_fleet",
                 tp_budget: 1000,
                 ships: usn_battle_fleet(),
+            },
+            PresetFleet {
+                id: "km_raider_squadron",
+                tp_budget: 600,
+                ships: km_raider_squadron_fleet(),
+            },
+            PresetFleet {
+                id: "mn_force_de_raid",
+                tp_budget: 600,
+                ships: mn_force_de_raid_fleet(),
             },
         ],
     };

@@ -482,6 +482,21 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           setRoomTitle(msg.title);
           setRoomScenario(msg.scenario_id);
           setRoomTp(msg.tp_budget);
+          setSelectedFleetKey((prev) => {
+            if (prev.startsWith("local:")) {
+              const bp = localBps.find((b) => b.id === prev.slice(6));
+              if (bp && bp.tp_budget <= msg.tp_budget) return prev;
+            } else {
+              const pid = prev.startsWith("preset:") ? prev.slice(7) : prev;
+              const p = catalog.presets.find((x) => x.id === pid);
+              if (p && p.tp_budget <= msg.tp_budget) return prev;
+            }
+            const fitting = catalog.presets.filter((p) => p.tp_budget <= msg.tp_budget);
+            if (fitting.length === 0) return prev;
+            const pick =
+              msg.my_side === 1 && fitting.length >= 2 ? fitting[1] : fitting[0];
+            return `preset:${pick.id}`;
+          });
           setInviteCode(msg.invite_code);
           setMembers(msg.members);
           setOppConnected(msg.opponent_connected);
@@ -1395,12 +1410,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 onChange={(e) => setSelectedFleetKey(e.target.value)}
               >
                 {catalog.presets.map((p) => (
-                  <option key={p.id} value={`preset:${p.id}`}>
+                  <option
+                    key={p.id}
+                    value={`preset:${p.id}`}
+                    disabled={p.tp_budget > roomTp}
+                  >
                     {dict.presets[p.id] ?? p.id}
                   </option>
                 ))}
                 {localBps.map((b) => (
-                  <option key={b.id} value={`local:${b.id}`}>
+                  <option
+                    key={b.id}
+                    value={`local:${b.id}`}
+                    disabled={b.tp_budget > roomTp}
+                  >
                     [{dict.localTag}] {b.name} ({b.tp_budget} {dict.tpUnit})
                   </option>
                 ))}

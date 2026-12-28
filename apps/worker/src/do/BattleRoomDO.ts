@@ -407,7 +407,8 @@ export class BattleRoomDO extends DurableObject<Env> {
     this.meta.pending_turn_sides = [true, true];
     this.meta.pending_interrupt_sides = [false, false];
     this.meta.current_pulse = 0;
-    this.saveSnapshot(0);
+    const initInfo = JSON.parse(this.engine.phase_json()) as PhaseInfo;
+    this.saveSnapshot(initInfo.turn);
     this.saveMeta();
     await this.notifyLobby();
     await this.scheduleNextAlarm();
@@ -424,6 +425,7 @@ export class BattleRoomDO extends DurableObject<Env> {
     for (const m of this.meta.members) {
       m.disconnect_deadline_ms = null;
     }
+    await this.ctx.storage.deleteAlarm().catch(() => {});
 
     const blue = this.meta.members.find((m) => m.side === 0)!;
     const red = this.meta.members.find((m) => m.side === 1)!;
@@ -961,8 +963,20 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.meta.pending_turn_sides[member.side] = false;
         this.saveMeta();
         if (!this.meta.pending_turn_sides[0] && !this.meta.pending_turn_sides[1]) {
+          const postInfo = JSON.parse(this.engine.phase_json()) as PhaseInfo;
+          if (postInfo.phase === "Planning") {
+            const emptyOrders = JSON.stringify({ ship_orders: [], coordinated_actions: [] });
+            for (const s of [0, 1] as const) {
+              if (s !== member.side) {
+                this.engine.submit_orders(s, emptyOrders);
+                const after = JSON.parse(this.engine.phase_json()) as PhaseInfo;
+                if (after.phase !== "Planning") break;
+              }
+            }
+          }
           await this.advanceEngine();
         } else {
+          this.saveSnapshot(info.turn);
           this.broadcastRoomState();
         }
       } catch (err) {
@@ -997,6 +1011,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         if (!this.meta.pending_interrupt_sides[0] && !this.meta.pending_interrupt_sides[1]) {
           await this.advanceEngine();
         } else {
+          this.saveSnapshot(info.turn);
           this.broadcastRoomState();
         }
       } catch (err) {
