@@ -146,3 +146,116 @@ export function isCrossingT(
   const tgtArc = relativeArc(tgtFacing, hexBearingTo(tgtPos, attPos));
   return (attArc === "Port" || attArc === "Starboard") && (tgtArc === "Bow" || tgtArc === "Aft");
 }
+
+// --- 12-Direction Torpedo Geometry (matches crates/som-core/src/hex.rs Dir12) ---
+// 0=N, 1=NNE, 2=NE, 3=E, 4=SE, 5=SSE, 6=S, 7=SSW, 8=SW, 9=W, 10=NW, 11=NNW.
+
+export function normalizeDir12(dir: number): number {
+  return ((Math.trunc(dir) % 12) + 12) % 12;
+}
+
+export function dir12FromFacing(facing: number): number {
+  return (normalizeFacing(facing) * 2) % 12;
+}
+
+export function rotateDir12(dir: number, delta: number): number {
+  return (((Math.trunc(dir) + Math.trunc(delta)) % 12) + 12) % 12;
+}
+
+export function dir12ToRadians(dir12: number): number {
+  return -Math.PI / 2 + (normalizeDir12(dir12) * Math.PI) / 6;
+}
+
+export function vectorToDir12(dx: number, dy: number): number {
+  return ((Math.round((Math.atan2(dy, dx) + Math.PI / 2) / (Math.PI / 6)) % 12) + 12) % 12;
+}
+
+export function hexBearingToDir12(from: Hex, to: Hex): number {
+  if (from.q === to.q && from.r === to.r) return 0;
+  const p1 = hexToWorld(from, 1);
+  const p2 = hexToWorld(to, 1);
+  return vectorToDir12(p2.x - p1.x, p2.y - p1.y);
+}
+
+// Alternating neighbor-edge stepping for odd diagonal headings (never skips a hex).
+export function stepHexDir12(pos: Hex, dir12: number, stepParity = 0): Hex {
+  const d = normalizeDir12(dir12);
+  if (d % 2 === 0) {
+    return stepHex(pos, d / 2);
+  }
+  const k = Math.floor(d / 2);
+  const face = stepParity % 2 === 0 ? k : (k + 1) % 6;
+  return stepHex(pos, face);
+}
+
+export function relativeDir12ToShip(shipFacing: number, dir12: number): number {
+  return (normalizeDir12(dir12) + 12 - dir12FromFacing(shipFacing)) % 12;
+}
+
+export function broadsideSideForDir12(
+  shipFacing: number,
+  dir12: number,
+  submerged = false,
+): "Port" | "Starboard" | null {
+  const rel = relativeDir12ToShip(shipFacing, dir12);
+  if (submerged) {
+    if (rel === 3) return "Starboard";
+    if (rel === 9) return "Port";
+    return null;
+  }
+  if (rel >= 2 && rel <= 4) return "Starboard";
+  if (rel >= 8 && rel <= 10) return "Port";
+  return null;
+}
+
+export function dir12ImpactAspectDeg(torpDir12: number, targetFacing: number): number {
+  const rel = relativeDir12ToShip(targetFacing, torpDir12);
+  const d = rel <= 6 ? rel : 12 - rel;
+  const folded = d <= 3 ? d : 6 - d;
+  return folded * 30;
+}
+
+export function spreadDir12Plan(
+  centerDir12: number,
+  mode: "Narrow" | "Wide",
+  totalTubes: number,
+): Array<{ dir: number; initParity: number }> {
+  const c = normalizeDir12(centerDir12);
+  const out: Array<{ dir: number; initParity: number }> = [];
+  if (mode === "Narrow") {
+    for (let i = 0; i < totalTubes; i++) {
+      out.push({ dir: c, initParity: i % 2 });
+    }
+    return out;
+  }
+  const lanes =
+    totalTubes <= 0
+      ? []
+      : totalTubes === 1
+        ? [c]
+        : totalTubes === 2
+          ? [rotateDir12(c, -1), rotateDir12(c, 1)]
+          : [c, rotateDir12(c, -1), rotateDir12(c, 1)];
+  const counts = [0, 0, 0];
+  for (let i = 0; i < totalTubes; i++) {
+    const slot = i % lanes.length;
+    out.push({ dir: lanes[slot], initParity: counts[slot] % 2 });
+    counts[slot]++;
+  }
+  return out;
+}
+
+export function applyTorpedoSpeedSetting(
+  baseSpeed: number,
+  baseRange: number,
+  setting: "Standard" | "HighSpeed",
+): { speed: number; range: number } {
+  if (setting === "Standard") {
+    return { speed: baseSpeed, range: baseRange };
+  }
+  return {
+    speed: Math.min(5, baseSpeed + 1),
+    range: Math.max(3, Math.ceil(baseRange * 0.65)),
+  };
+}
+

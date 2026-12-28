@@ -7,6 +7,37 @@ export type TurnCmd = "None" | "Left" | "Right";
 export type ShellPreference = "Auto" | "PreferAP" | "PreferHE";
 export type DcPriority = "Balanced" | "Flooding" | "Fire" | "PropulsionAndFc";
 export type TorpedoSpreadMode = "Narrow" | "Wide";
+export type TorpedoSide = "Port" | "Starboard";
+export type TorpedoMountKind =
+  | "Centerline"
+  | "Port"
+  | "Starboard"
+  | "SubmergedPort"
+  | "SubmergedStarboard";
+export type TorpedoSpeedSetting = "Standard" | "HighSpeed";
+export type TorpedoSalvoMode = "SingleMount" | "FullBroadside";
+
+export interface TorpedoMountSpec {
+  kind: TorpedoMountKind;
+  tubes: number;
+}
+
+export interface TorpedoMountState {
+  id: number;
+  kind: TorpedoMountKind;
+  tubes: number;
+  loaded: boolean;
+  reload_progress: number;
+  reload_used: boolean;
+}
+
+export interface TorpedoLaunchOrder {
+  dir: number;
+  mode: TorpedoSpreadMode;
+  speed_setting?: TorpedoSpeedSetting;
+  salvo_mode?: TorpedoSalvoMode;
+  pulse: number;
+}
 export type CritKind =
   | "MagazineDetonation"
   | "TurretBurnout"
@@ -92,6 +123,7 @@ export interface HullDef {
   torpedo_id: string;
   torpedo_tubes: number;
   torpedo_salvos: number;
+  torpedo_mounts?: TorpedoMountSpec[];
   aa_rating: number;
   floatplanes: number;
   carrier_recon_flights: number;
@@ -229,21 +261,28 @@ export interface AirFlight {
 
 export interface TorpedoSpread {
   id: number;
+  salvo_id?: number;
   owner_side: number;
   source_ship_id: number;
   pos: Hex;
   dir: number;
+  step_parity?: number;
   depth_layer: string;
   mode: TorpedoSpreadMode;
+  speed_setting?: TorpedoSpeedSetting;
   speed_hex_per_turn: number;
   range_remaining: number;
+  distance_traveled?: number;
+  armed?: boolean;
   count: number;
   damage_structure: number;
   damage_buoyancy: number;
   crit_chance: number;
+  is_wall?: boolean;
   spotted_by: [boolean, boolean];
   active: boolean;
   trail?: Hex[];
+  tested_ships?: number[];
 }
 
 export interface ShipState {
@@ -284,10 +323,12 @@ export interface ShipState {
   straddle_bonus: number;
   shell_pref: ShellPreference;
   fired_recently: boolean;
+  last_fired_target?: number | null;
   follow_leader_id: number | null;
   torpedo_salvos_left: number;
   torpedo_reload_progress: number;
   deck_reload_used: boolean;
+  torpedo_mounts?: TorpedoMountState[];
   smoke_charges_left: number;
   smoke_active: boolean;
   smoke_turns_left: number;
@@ -312,6 +353,7 @@ export interface SpottedEnemyView {
   facing: number;
   approx_speed_hex: number;
   visible_fire: boolean;
+  visible_attack_target?: number | null;
 }
 
 export interface ContactCueView {
@@ -334,9 +376,21 @@ export type LogEventPayload =
   | { type: "breakthrough_escaped"; ship_id: number; ship_name: string }
   | { type: "disengaged"; ship_id: number; ship_name: string }
   | { type: "collision"; ship_a_id: number; ship_b_id: number }
-  | { type: "torpedo_launch"; ship_id: number; spread_id: number }
-  | { type: "aerial_torpedo_drop"; flight_id: number; spread_id: number }
-  | { type: "torpedo_hit"; spread_id: number; target_ship_id: number; hits: number }
+  | { type: "torpedo_launch"; ship_id: number; spread_id: number; count?: number; speed_setting?: TorpedoSpeedSetting }
+  | { type: "aerial_torpedo_drop"; flight_id: number; spread_id: number; count?: number }
+  | { type: "torpedo_hit"; spread_id: number; target_ship_id: number; hits: number; friendly_fire?: boolean }
+  | { type: "torpedo_dud"; spread_id: number; target_ship_id: number; friendly_fire?: boolean }
+  | {
+      type: "gun_salvo";
+      attacker_id: number;
+      target_id: number;
+      attacker_pos?: Hex | null;
+      target_pos: Hex;
+      shots: number;
+      hits: number;
+      is_secondary?: boolean;
+      caliber_mm?: number;
+    }
   | { type: "air_shot_down_by_aa"; flight_id: number; target_ship_id: number }
   | { type: "air_repelled_by_aa"; flight_id: number; target_ship_id: number }
   | { type: "fighter_shot_down_flight"; fighter_id: number; target_flight_id: number }
@@ -383,10 +437,14 @@ export type PhaseValue =
 
 export interface SpottedTorpedoView {
   id: number;
+  salvo_id?: number;
   pos: Hex;
   dir: number;
+  step_parity?: number;
   mode: TorpedoSpreadMode;
+  speed_setting?: TorpedoSpeedSetting;
   speed_hex_per_turn: number;
+  armed?: boolean;
   count: number;
   trail?: Hex[];
 }
@@ -451,6 +509,7 @@ export interface ShipOrder {
   secondary_target?: number | null;
   shell_pref?: ShellPreference | null;
   launch_torpedo?: [number, TorpedoSpreadMode, number] | null;
+  launch_torpedoes?: TorpedoLaunchOrder[];
   emit_smoke?: boolean | null;
   follow_leader_id?: number | null | undefined;
   dc_priority?: DcPriority | null;
@@ -473,7 +532,7 @@ export type EmergencyAction =
   | { ChangeTelegraph: Telegraph }
   | "PopSmoke"
   | { ShiftFire: number | null }
-  | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode } };
+  | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode; speed_setting?: TorpedoSpeedSetting } };
 
 export interface EmergencyOrder {
   ship_id: number;

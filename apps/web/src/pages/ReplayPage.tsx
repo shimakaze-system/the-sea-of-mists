@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { EmergencyOrder, GodView, PlayerView, ReplayArchive, TurnOrders } from "@som/protocol";
-import { HexCanvas } from "../canvas/HexCanvas";
+import { HexCanvas, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
 import type { TranslationDict } from "../i18n";
 import { api } from "../lib/api";
@@ -94,6 +94,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
   const [perspective, setPerspective] = useState<"god" | "blue" | "red">("god");
   const [playing, setPlaying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedShipId, setSelectedShipId] = useState<number | null>(null);
+  const [inspectedEnemyId, setInspectedEnemyId] = useState<number | null>(null);
+  const [salvoVfx, setSalvoVfx] = useState<GunSalvoVfx[]>([]);
+  const prevIdxRef = useRef(-1);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const loadArchive = (data: ReplayArchive) => {
@@ -102,6 +106,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
       setArchive(data);
       setFrames(built);
       setFrameIdx(0);
+      prevIdxRef.current = -1;
+      setSalvoVfx([]);
+      setSelectedShipId(null);
+      setInspectedEnemyId(null);
       setPlaying(false);
       setError(null);
     } catch (err) {
@@ -132,6 +140,52 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
   }, [playing, frames.length]);
 
   const frame = frames[frameIdx] ?? null;
+
+  useEffect(() => {
+    if (!frame || frameIdx <= 0 || frameIdx <= prevIdxRef.current) {
+      prevIdxRef.current = frameIdx;
+      return;
+    }
+    const prevFrame = frames[prevIdxRef.current >= 0 ? prevIdxRef.current : frameIdx - 1];
+    prevIdxRef.current = frameIdx;
+    const events =
+      perspective === "god"
+        ? frame.god.events
+        : perspective === "blue"
+          ? frame.blue.events
+          : frame.red.events;
+    const prevCount =
+      perspective === "god"
+        ? prevFrame?.god.events.length ?? 0
+        : perspective === "blue"
+          ? prevFrame?.blue.events.length ?? 0
+          : prevFrame?.red.events.length ?? 0;
+    if (events.length <= prevCount) return;
+    const now = performance.now();
+    const added: GunSalvoVfx[] = [];
+    for (let i = prevCount; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.payload?.type === "gun_salvo") {
+        const p = ev.payload;
+        added.push({
+          id: `r-${frameIdx}-${i}-${p.attacker_id}`,
+          attackerId: p.attacker_id,
+          targetId: p.target_id,
+          attackerPos: p.attacker_pos ?? null,
+          targetPos: p.target_pos,
+          shots: p.shots,
+          hits: p.hits,
+          isSecondary: Boolean(p.is_secondary),
+          caliberMm: p.caliber_mm ?? 203,
+          attackerIsMine: perspective !== "red",
+          spawnTimeMs: now,
+        });
+      }
+    }
+    if (added.length > 0) {
+      setSalvoVfx((prev) => [...prev.filter((x) => now - x.spawnTimeMs < 1100), ...added]);
+    }
+  }, [frameIdx, frame, frames, perspective]);
 
   return (
     <div className="page-container">
@@ -223,7 +277,18 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               visibleTorpedoes={normalizeGodTorpedoes(frame.god.torpedoes, 0)}
               flights={frame.god.flights}
               smokeCells={frame.god.smoke_cells}
-              selectedShipId={null}
+              selectedShipId={selectedShipId}
+              inspectedEnemyId={inspectedEnemyId}
+              targetLockLabel={dict.targetLockLabel}
+              salvoVfx={salvoVfx}
+              onSelectShip={(sid) => {
+                setInspectedEnemyId(null);
+                setSelectedShipId((prev) => (prev === sid ? null : sid));
+              }}
+              onSelectEnemy={(eid) => {
+                setSelectedShipId(null);
+                setInspectedEnemyId((prev) => (prev === eid ? null : eid));
+              }}
               weather={frame.god.weather}
               windDir={frame.god.wind_dir}
               zoomResetLabel={dict.zoomResetBtn}
@@ -244,7 +309,18 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               )}
               flights={(perspective === "blue" ? frame.blue : frame.red).friendly_flights}
               smokeCells={(perspective === "blue" ? frame.blue : frame.red).smoke_cells}
-              selectedShipId={null}
+              selectedShipId={selectedShipId}
+              inspectedEnemyId={inspectedEnemyId}
+              targetLockLabel={dict.targetLockLabel}
+              salvoVfx={salvoVfx}
+              onSelectShip={(sid) => {
+                setInspectedEnemyId(null);
+                setSelectedShipId((prev) => (prev === sid ? null : sid));
+              }}
+              onSelectEnemy={(eid) => {
+                setSelectedShipId(null);
+                setInspectedEnemyId((prev) => (prev === eid ? null : eid));
+              }}
               weather={(perspective === "blue" ? frame.blue : frame.red).weather}
               windDir={(perspective === "blue" ? frame.blue : frame.red).wind_dir}
               zoomResetLabel={dict.zoomResetBtn}
@@ -255,3 +331,4 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
     </div>
   );
 };
+

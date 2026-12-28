@@ -9,6 +9,7 @@ use crate::toml_lite::{
     opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str, req_str_array,
     req_u32, req_u8,
 };
+use crate::torpedo::{parse_mount_layout, TorpedoMountSpec};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ShipClass {
@@ -244,6 +245,8 @@ pub struct HullDef {
     pub torpedo_id: String,
     pub torpedo_tubes: u32,
     pub torpedo_salvos: u8,
+    #[serde(default)]
+    pub torpedo_mounts: Vec<TorpedoMountSpec>,
     pub aa_rating: f64,
     pub floatplanes: u8,
     pub carrier_recon_flights: u8,
@@ -419,6 +422,10 @@ impl DataRegistry {
                 torpedo_id: req_str(t, "torpedo_id")?,
                 torpedo_tubes: req_u32(t, "torpedo_tubes")?,
                 torpedo_salvos: req_u8(t, "torpedo_salvos")?,
+                torpedo_mounts: parse_mount_layout(
+                    &opt_str(t, "torpedo_mount_layout")?.unwrap_or_default(),
+                    req_u32(t, "torpedo_tubes")?,
+                )?,
                 aa_rating: req_f64(t, "aa_rating")?,
                 floatplanes: req_u8(t, "floatplanes")?,
                 carrier_recon_flights: req_u8(t, "carrier_recon_flights")?,
@@ -618,6 +625,13 @@ impl DataRegistry {
                 return Err(format!(
                     "hull '{}' has torpedo_tubes > 0 without torpedo_id",
                     h.id
+                ));
+            }
+            let mount_tubes_sum: u32 = h.torpedo_mounts.iter().map(|m| m.tubes as u32).sum();
+            if mount_tubes_sum != h.torpedo_tubes {
+                return Err(format!(
+                    "hull '{}' torpedo_mounts sum ({mount_tubes_sum}) != torpedo_tubes ({})",
+                    h.id, h.torpedo_tubes
                 ));
             }
         }

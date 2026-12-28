@@ -266,9 +266,9 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
     return out;
   }
 
-  getTorpedoSprite(facing: number, tint: TorpedoTint): HTMLCanvasElement {
-    const f = ((facing % 6) + 6) % 6;
-    const key = `${f}_${tint}`;
+  getTorpedoSprite(dir12: number, tint: TorpedoTint): HTMLCanvasElement {
+    const d = ((Math.trunc(dir12) % 12) + 12) % 12;
+    const key = `${d}_${tint}`;
     const hit = this.torpedoCache.get(key);
     if (hit) return hit;
 
@@ -285,9 +285,9 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
     const octx = out.getContext("2d")!;
     octx.imageSmoothingEnabled = false;
     octx.translate(SIZE / 2, SIZE / 2);
-    // Base silhouette faces East (0 rad). som-core flat-top Facing:
-    // 0=N (-90deg), 1=NE (-30deg), 2=SE (+30deg), 3=S (+90deg), 4=SW (+150deg), 5=NW (-150deg)
-    const angle = -Math.PI / 2 + (f * Math.PI) / 3;
+    // Base silhouette faces East (0 rad). 12-direction heading (clockwise 30° steps from North):
+    // 0=N (-90deg), 1=NNE (-60deg), 2=NE (-30deg), 3=E (0deg), ..., 11=NNW (-120deg)
+    const angle = -Math.PI / 2 + (d * Math.PI) / 6;
     octx.rotate(angle);
     octx.drawImage(base, -SIZE / 2, -SIZE / 2);
 
