@@ -1,0 +1,15 @@
+{
+  "name": "the-sea-of-mists",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@9.15.4",
+  "scripts": {
+    "build:wasm": "wasm-pack build crates/som-wasm --target web --out-dir ../../packages/som-wasm-pkg --release",
+    "build:web": "pnpm --filter @som/web build",
+    "build": "pnpm run build:wasm && pnpm run build:web",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "dev:worker": "pnpm --filter @som/worker dev",
+    "dev:web": "pnpm --filter @som/web dev"
+  }
+}

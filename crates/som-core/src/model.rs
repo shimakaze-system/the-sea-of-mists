@@ -1,6 +1,7 @@
 //! Authoritative simulation state, orders, interrupt triggers, structured event log,
 //! and strictly isolated PvP Fog-of-War projection (`PlayerView`).
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
@@ -17,7 +18,7 @@ pub const CP_INITIAL: u32 = 3;
 pub const CP_PER_TURN: u32 = 2;
 pub const CP_CAP: u32 = 5;
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Telegraph {
     Stop,
     Slow,
@@ -71,14 +72,14 @@ impl Telegraph {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnCmd {
     None,
     Left,
     Right,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ScheduledTorpedo {
     pub source_ship_id: u32,
     pub dir: Facing,
@@ -86,7 +87,7 @@ pub struct ScheduledTorpedo {
     pub launch_pulse: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShipState {
     pub id: u32,
     pub side: usize,
@@ -331,24 +332,40 @@ impl ShipState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShipOrder {
     pub ship_id: u32,
+    #[serde(default)]
     pub telegraph: Option<Telegraph>,
+    #[serde(default = "default_turn_none")]
     pub turn: TurnCmd,
+    #[serde(default)]
     pub primary_target: Option<u32>,
     /// Explicitly hold fire / clear `primary_target` during Planning (Ch. 05 L14).
+    #[serde(default)]
     pub cease_fire: bool,
     /// Optional secondary target fallback if `primary_target` is dead/unspotted/out of range.
+    #[serde(default)]
     pub secondary_target: Option<u32>,
+    #[serde(default)]
     pub shell_pref: Option<ShellPreference>,
+    #[serde(default)]
     pub launch_torpedo: Option<(Facing, TorpedoSpreadMode, u8)>, // (dir, mode, pulse 1..=6)
+    #[serde(default)]
     pub emit_smoke: Option<bool>,
+    #[serde(default)]
     pub follow_leader_id: Option<Option<u32>>,
+    #[serde(default)]
     pub dc_priority: Option<DcPriority>,
+    #[serde(default)]
     pub launch_air: Option<AirMission>,
     /// Optional night star-shell illumination target hex (Ch. 03 L73).
+    #[serde(default)]
     pub fire_star_shell: Option<Hex>,
+}
+
+fn default_turn_none() -> TurnCmd {
+    TurnCmd::None
 }
 
 impl ShipOrder {
@@ -371,7 +388,7 @@ impl ShipOrder {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum CoordinatedAction {
     TorpedoWall {
         ship_ids: Vec<u32>,
@@ -393,13 +410,15 @@ impl CoordinatedAction {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TurnOrders {
+    #[serde(default)]
     pub ship_orders: Vec<ShipOrder>,
+    #[serde(default)]
     pub coordinated_actions: Vec<CoordinatedAction>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmergencyAction {
     Turn(TurnCmd),
     ChangeTelegraph(Telegraph),
@@ -417,13 +436,13 @@ impl EmergencyAction {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 pub struct EmergencyOrder {
     pub ship_id: u32,
     pub action: EmergencyAction,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InterruptTrigger {
     NewEnemySpotted { enemy_ship_id: u32, class: ShipClass },
     TorpedoWakeSpotted { spread_id: u32 },
@@ -462,7 +481,7 @@ impl ToJson for InterruptTrigger {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     Planning,
     Resolving { pulse: u8 },
@@ -477,7 +496,7 @@ pub enum Phase {
     },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PulseEvent {
     pub turn: u32,
     pub pulse: u8,
@@ -505,7 +524,7 @@ impl ToJson for PulseEvent {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SideState {
     pub cp: u32,
     pub vp: u32,
@@ -521,7 +540,7 @@ pub struct SideState {
     pub cue_cp_used_turn: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BattleStats {
     pub shots_fired: u64,
     pub hits: u64,
@@ -535,7 +554,7 @@ pub struct BattleStats {
     pub ships_disengaged: [u32; 2],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BattleState {
     pub scenario_id: String,
     pub scenario_mode: ScenarioMode,
@@ -572,7 +591,7 @@ pub struct BattleState {
 }
 
 /// Publicly visible view of an enemy ship at Tier 2 (no internal DC/ammo/hidden refits!).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpottedEnemyView {
     pub id: u32,
     pub ship_class: ShipClass,
@@ -583,20 +602,24 @@ pub struct SpottedEnemyView {
 }
 
 /// Fuzzy Tier 1 Contact Cue (no exact hex or ship class!).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ContactCueView {
     pub cue_center: Hex,
     pub radius_hex: u32,
 }
 
 /// Strictly isolated Fog-of-War projection for one side (`engine.view_for(side)`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerView {
     pub side: usize,
     pub turn: u32,
+    pub turn_limit: u32,
+    pub map_width: i32,
+    pub map_height: i32,
     pub phase_label: String,
     pub cp: u32,
     pub vp: u32,
+    pub enemy_vp: u32,
     pub weather: WeatherKind,
     pub wind_dir: Facing,
     pub objective_hex: Hex,
@@ -612,6 +635,30 @@ pub struct PlayerView {
     pub interrupt_pending_for_me: bool,
     pub my_interrupt_triggers: Vec<InterruptTrigger>,
     pub events: Vec<PulseEvent>,
+    pub finished: Option<(Option<usize>, String)>,
+}
+
+/// Unfiltered omniscient view strictly for post-match replay players.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GodView {
+    pub scenario_id: String,
+    pub turn: u32,
+    pub turn_limit: u32,
+    pub map_width: i32,
+    pub map_height: i32,
+    pub phase: Phase,
+    pub weather: WeatherKind,
+    pub wind_dir: Facing,
+    pub objective_hex: Hex,
+    pub objective_hexes: Vec<Hex>,
+    pub cp: [u32; 2],
+    pub vp: [u32; 2],
+    pub ships: Vec<ShipState>,
+    pub torpedoes: Vec<TorpedoSpread>,
+    pub flights: Vec<AirFlight>,
+    pub smoke_cells: Vec<(Hex, CoverDensity)>,
+    pub events: Vec<PulseEvent>,
+    pub stats: BattleStats,
 }
 
 impl ToJson for PlayerView {

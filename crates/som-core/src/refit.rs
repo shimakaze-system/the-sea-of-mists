@@ -1,23 +1,29 @@
 //! Treaty Points (TP) fleet builder and strict historical class redline validator.
 //! Guarantees ahistorical builds (e.g., 420mm gun on a DD) are rejected at compile/load time.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crate::data::{DataRegistry, EquipmentEffect, HullDef, ShipClass};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShipBlueprintConfig {
     pub name: String,
     pub hull_id: String,
     /// Optional main gun override (still strictly bounded by class caliber redlines).
+    #[serde(default)]
     pub main_gun_override: Option<String>,
     /// Belt armor delta in mm (bounded by class redlines).
+    #[serde(default)]
     pub belt_delta_mm: f64,
     /// Deck armor delta in mm (bounded by class redlines).
+    #[serde(default)]
     pub deck_delta_mm: f64,
     /// Installed special equipment IDs (duplicates forbidden).
+    #[serde(default)]
     pub equipment_ids: Vec<String>,
     /// Optional flagship designation (+10% VP if sunk).
+    #[serde(default)]
     pub flagship: bool,
 }
 
@@ -50,7 +56,7 @@ impl ShipBlueprintConfig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ValidatedShipDesign {
     pub name: String,
     pub hull: HullDef,
@@ -75,7 +81,7 @@ pub struct ValidatedShipDesign {
     pub total_tp: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefitError {
     UnknownHull(String),
     UnknownGun(String),

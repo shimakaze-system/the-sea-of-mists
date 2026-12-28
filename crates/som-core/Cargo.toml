@@ -6,3 +6,7 @@ license.workspace = true
 description = "Headless deterministic WEGO naval tactical wargame rules engine for The Sea of Mists"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

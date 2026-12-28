@@ -1,0 +1,72 @@
+name = "the-sea-of-mists-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-15"
+
+routes = [
+  { pattern = "mists-api.fubuki.me", custom_domain = true }
+]
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "LobbyDO"
+
+[[durable_objects.bindings]]
+name = "MATCHMAKER"
+class_name = "MatchmakerDO"
+
+[[durable_objects.bindings]]
+name = "BATTLE_ROOM"
+class_name = "BattleRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LobbyDO", "MatchmakerDO", "BattleRoomDO"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "the-sea-of-mists-db"
+database_id = "4785c732-f8aa-4312-b465-478a022fc1e3"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "REPLAY_BUCKET"
+bucket_name = "the-sea-of-mists-replays"
+
+[vars]
+RP_ID = "mists.fubuki.me"
+ORIGIN = "https://mists.fubuki.me"
+RP_NAME = "The Sea of Mists"
+COOKIE_DOMAIN = ""
+COOKIE_SECURE = "true"
+REPLAY_STORE = "r2"
+ALLOWED_ORIGINS = "https://mists.fubuki.me"
+
+[env.dev]
+name = "the-sea-of-mists-api-dev"
+
+[env.dev.vars]
+RP_ID = "localhost"
+ORIGIN = "http://localhost:5173"
+RP_NAME = "The Sea of Mists (Dev)"
+COOKIE_DOMAIN = ""
+COOKIE_SECURE = "false"
+REPLAY_STORE = "d1"
+ALLOWED_ORIGINS = "http://localhost:5173"
+
+[[env.dev.durable_objects.bindings]]
+name = "LOBBY"
+class_name = "LobbyDO"
+
+[[env.dev.durable_objects.bindings]]
+name = "MATCHMAKER"
+class_name = "MatchmakerDO"
+
+[[env.dev.durable_objects.bindings]]
+name = "BATTLE_ROOM"
+class_name = "BattleRoomDO"
+
+[[env.dev.d1_databases]]
+binding = "DB"
+database_name = "the-sea-of-mists-db"
+database_id = "4785c732-f8aa-4312-b465-478a022fc1e3"
+migrations_dir = "migrations"

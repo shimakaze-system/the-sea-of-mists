@@ -2,6 +2,8 @@
 //! (including rare HMS Hood-style magazine detonation), 3-track survival,
 //! 4-stack Severe Fire full-ship shutdown, and automatic damage control.
 
+use serde::{Deserialize, Serialize};
+
 use crate::ballistics::{
     base_range_accuracy, compute_ballistics, evaluate_armor_zone, ArmorZoneResult, PenOutcome,
 };
@@ -9,7 +11,7 @@ use crate::data::{GunDef, ShipClass, WeatherKind};
 use crate::rng::DeterministicRng;
 use crate::weather::weather_modifiers;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellType {
     AP,
     HE,
@@ -24,7 +26,7 @@ impl ShellType {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellPreference {
     #[default]
     Auto,
@@ -32,7 +34,7 @@ pub enum ShellPreference {
     PreferHE,
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DcPriority {
     #[default]
     Balanced,
@@ -41,7 +43,7 @@ pub enum DcPriority {
     PropulsionAndFc,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CritKind {
     MagazineDetonation,
     TurretBurnout,

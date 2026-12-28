@@ -1,0 +1,627 @@
+export type ShipClass = "BB" | "BC" | "CA" | "CL" | "DD" | "CV" | "Merchant";
+export type ScenarioMode = "meeting" | "convoy" | "breakthrough" | "sea_control";
+export type WeatherKind = "Clear" | "LightMist" | "DenseFog" | "Rain" | "Rough" | "Night";
+export type CoverDensity = "Dense" | "Light";
+export type Telegraph = "Stop" | "Slow" | "Half" | "Full" | "Flank";
+export type TurnCmd = "None" | "Left" | "Right";
+export type ShellPreference = "Auto" | "PreferAP" | "PreferHE";
+export type DcPriority = "Balanced" | "Flooding" | "Fire" | "PropulsionAndFc";
+export type TorpedoSpreadMode = "Narrow" | "Wide";
+export type CritKind =
+  | "MagazineDetonation"
+  | "TurretBurnout"
+  | "RudderJam"
+  | "BoilerRupture"
+  | "BridgeFcHit"
+  | "WaterlineBreach"
+  | "StandardCitadel";
+
+export interface Hex {
+  q: number;
+  r: number;
+}
+
+export interface GunDef {
+  id: string;
+  name: string;
+  caliber_mm: number;
+  shell_mass_kg: number;
+  muzzle_vel_mps: number;
+  drag_coeff: number;
+  krupp_factor: number;
+  max_range_hex: number;
+  base_acc_near: number;
+  base_acc_mid: number;
+  base_acc_far: number;
+  ap_damage: number;
+  he_damage: number;
+  he_fire_chance: number;
+  reload_turns: number;
+  shots_per_barrel: number;
+  is_heavy: boolean;
+}
+
+export interface TorpedoDef {
+  id: string;
+  name: string;
+  speed_hex_per_turn: number;
+  range_hex: number;
+  damage_structure: number;
+  damage_buoyancy: number;
+  crit_chance: number;
+}
+
+export interface ClassRedline {
+  ship_class: ShipClass;
+  caliber_min_mm: number;
+  caliber_max_mm: number;
+  belt_min_mm: number;
+  belt_max_mm: number;
+  deck_min_mm: number;
+  deck_max_mm: number;
+  min_speed_hex: number;
+  max_speed_hex: number;
+  equipment_slots: number;
+  min_turn_interval_pulses: number;
+  rudder_lag_pulses: number;
+  severe_turn_penalty_pulses: number;
+}
+
+export interface HullDef {
+  id: string;
+  name: string;
+  ship_class: ShipClass;
+  base_tp: number;
+  tonnage: number;
+  max_speed_hex: number;
+  cruise_knots: number;
+  turn_interval_pulses: number;
+  rudder_lag_pulses: number;
+  structure: number;
+  buoyancy: number;
+  belt_armor_mm: number;
+  deck_armor_mm: number;
+  torpedo_defense: number;
+  main_gun_id: string;
+  fore_turrets: number;
+  aft_turrets: number;
+  barrels_per_turret: number;
+  secondary_gun_id: string;
+  secondary_barrels: number;
+  torpedo_id: string;
+  torpedo_tubes: number;
+  torpedo_salvos: number;
+  aa_rating: number;
+  floatplanes: number;
+  carrier_recon_flights: number;
+  carrier_torpedo_flights: number;
+  carrier_fighter_flights: number;
+  smoke_charges: number;
+  default_flash_protection: boolean;
+  size_spot_mod: number;
+  equipment_slots: number;
+  max_refit_points: number;
+}
+
+export interface EquipmentDef {
+  id: string;
+  name: string;
+  tp_cost: number;
+  allowed_classes: ShipClass[];
+  effect: string;
+}
+
+export interface WeatherKeyframe {
+  turn: number;
+  weather: WeatherKind;
+}
+
+export interface ScenarioDef {
+  id: string;
+  name: string;
+  mode: ScenarioMode;
+  map_width: number;
+  map_height: number;
+  turn_limit: number;
+  tp_budget: number;
+  blue_tp_budget: number;
+  red_tp_budget: number;
+  convoy_merchants: number;
+  wind_dir: number;
+  wind_strength: number;
+  objective_vp_per_turn: number;
+  weather_schedule: WeatherKeyframe[];
+}
+
+export interface ShipBlueprintConfig {
+  name: string;
+  hull_id: string;
+  main_gun_override: string | null;
+  belt_delta_mm: number;
+  deck_delta_mm: number;
+  equipment_ids: string[];
+  flagship: boolean;
+}
+
+export interface ValidatedShipDesign {
+  name: string;
+  hull: HullDef;
+  main_gun_id: string;
+  belt_armor_mm: number;
+  deck_armor_mm: number;
+  max_speed_hex: number;
+  cruise_knots: number;
+  severe_turn_penalty_pulses: number;
+  torpedo_defense: number;
+  flash_protection: boolean;
+  has_anti_flash_upgrade: boolean;
+  has_torpedo_bulge: boolean;
+  floatplanes: number;
+  smoke_charges: number;
+  extra_smoke_duration: number;
+  has_met_station: boolean;
+  has_enhanced_fc: boolean;
+  has_deck_reload: boolean;
+  has_enhanced_illum: boolean;
+  is_flagship: boolean;
+  total_tp: number;
+}
+
+export interface PresetFleet {
+  id: string;
+  tp_budget: number;
+  ships: ShipBlueprintConfig[];
+}
+
+export interface CatalogData {
+  guns: GunDef[];
+  torpedoes: TorpedoDef[];
+  redlines: ClassRedline[];
+  hulls: HullDef[];
+  equipment: EquipmentDef[];
+  scenarios: ScenarioDef[];
+  presets: PresetFleet[];
+}
+
+export interface BallisticRow {
+  range_hex: number;
+  striking_vel_mps: number;
+  angle_of_fall_deg: number;
+  belt_pen_mm: number;
+  deck_pen_mm: number;
+  base_acc: number;
+  zone: "belt_pen" | "deck_pen" | "immune";
+}
+
+export interface BallisticsResult {
+  gun_id: string;
+  belt_mm: number;
+  deck_mm: number;
+  immunity_zone: [number, number] | null;
+  rows: BallisticRow[];
+}
+
+export type AirKind = "Recon" | "Fighter" | "Torpedo";
+export type AirMission =
+  | { SectorRecon: { center: Hex } }
+  | { ArtillerySpotting: { target_ship_id: number } }
+  | { FighterIntercept: { center: Hex } }
+  | { TorpedoHarassment: { target_ship_id: number } }
+  | "ReturnToCarrier";
+
+export interface AirFlight {
+  id: number;
+  owner_side: number;
+  home_ship_id: number;
+  is_floatplane: boolean;
+  kind: AirKind;
+  pos: Hex;
+  last_known_dest: Hex;
+  speed_hex_per_turn: number;
+  recon_radius: number;
+  endurance_turns: number;
+  mission: AirMission;
+  strength: number;
+  torpedo_loaded: boolean;
+  active: boolean;
+}
+
+export interface TorpedoSpread {
+  id: number;
+  owner_side: number;
+  source_ship_id: number;
+  pos: Hex;
+  dir: number;
+  depth_layer: string;
+  mode: TorpedoSpreadMode;
+  speed_hex_per_turn: number;
+  range_remaining: number;
+  count: number;
+  damage_structure: number;
+  damage_buoyancy: number;
+  crit_chance: number;
+  spotted_by: [boolean, boolean];
+  active: boolean;
+}
+
+export interface ShipState {
+  id: number;
+  side: number;
+  design: ValidatedShipDesign;
+  pos: Hex;
+  facing: number;
+  depth_layer: string;
+  is_flagship: boolean;
+  is_merchant: boolean;
+  telegraph: Telegraph;
+  speed_hex: number;
+  last_positions: Hex[];
+  structure: number;
+  max_structure: number;
+  buoyancy: number;
+  max_buoyancy: number;
+  flooding_severity: number;
+  fire_stacks: number;
+  alive: boolean;
+  disengaged: boolean;
+  magazine_detonated: boolean;
+  fore_turrets_ok: number;
+  aft_turrets_ok: number;
+  rudder_jam_turns: number;
+  rudder_jam_dir: TurnCmd;
+  rudder_damaged_turns: number;
+  boiler_damage_turns: number;
+  fc_damage_turns: number;
+  flight_deck_damaged_turns: number;
+  pulses_since_turn: number;
+  pending_turn: [TurnCmd, number] | null;
+  turning_cooldown_pulses: number;
+  primary_target: number | null;
+  secondary_target: number | null;
+  straddle_target: number | null;
+  straddle_bonus: number;
+  shell_pref: ShellPreference;
+  fired_recently: boolean;
+  follow_leader_id: number | null;
+  torpedo_salvos_left: number;
+  torpedo_reload_progress: number;
+  deck_reload_used: boolean;
+  smoke_charges_left: number;
+  smoke_active: boolean;
+  smoke_turns_left: number;
+  star_shells_left: number;
+  illuminated_turns: number;
+  floatplanes_left: number;
+  recon_flights_left: number;
+  torpedo_flights_left: number;
+  fighter_flights_left: number;
+  rearming_flights: [AirKind, number][];
+  dc_priority: DcPriority;
+  dc_boost_this_turn: boolean;
+  concentrated_fire_this_turn: boolean;
+}
+
+export interface SpottedEnemyView {
+  id: number;
+  ship_class: ShipClass;
+  pos: Hex;
+  facing: number;
+  approx_speed_hex: number;
+  visible_fire: boolean;
+}
+
+export interface ContactCueView {
+  cue_center: Hex;
+  radius_hex: number;
+}
+
+export type InterruptTrigger =
+  | { NewEnemySpotted: { enemy_ship_id: number; class: ShipClass } }
+  | { TorpedoWakeSpotted: { spread_id: number } }
+  | { AmbushedByUnseen: { victim_ship_id: number } }
+  | { CriticalModuleHit: { ship_id: number; crit: CritKind } }
+  | { FireDangerWarning: { ship_id: number; fire_stacks: number } };
+
+export interface PulseEvent {
+  turn: number;
+  pulse: number;
+  kind: string;
+  message: string;
+  ship_id: number | null;
+  target_id: number | null;
+  detail: string;
+  visible_to_side: number | null;
+}
+
+export interface BattleStats {
+  shots_fired: number;
+  hits: number;
+  citadels: number;
+  magazine_detonations: number;
+  torpedoes_launched: number;
+  torpedo_hits: number;
+  collisions: number;
+  interrupts_triggered: number;
+  ships_sunk: [number, number];
+  ships_disengaged: [number, number];
+}
+
+export type PhaseValue =
+  | "Planning"
+  | "EndOfTurn"
+  | { Resolving: { pulse: number } }
+  | { InterruptPause: { pulse: number; pending_sides: [boolean, boolean] } }
+  | { Finished: { winner: number | null; reason: string } };
+
+export interface PlayerView {
+  side: number;
+  turn: number;
+  turn_limit: number;
+  map_width: number;
+  map_height: number;
+  phase_label: string;
+  cp: number;
+  vp: number;
+  enemy_vp: number;
+  weather: WeatherKind;
+  wind_dir: number;
+  objective_hex: Hex;
+  objective_hexes: Hex[];
+  forecast: [number, WeatherKind][];
+  forecast_trend: string | null;
+  friendly_ships: ShipState[];
+  friendly_flights: AirFlight[];
+  spotted_enemies: SpottedEnemyView[];
+  contact_cues: ContactCueView[];
+  spotted_enemy_torpedoes: [number, Hex, number][];
+  smoke_cells: [Hex, CoverDensity][];
+  interrupt_pending_for_me: boolean;
+  my_interrupt_triggers: InterruptTrigger[];
+  events: PulseEvent[];
+  finished: [number | null, string] | null;
+}
+
+export interface GodView {
+  scenario_id: string;
+  turn: number;
+  turn_limit: number;
+  map_width: number;
+  map_height: number;
+  phase: PhaseValue;
+  weather: WeatherKind;
+  wind_dir: number;
+  objective_hex: Hex;
+  objective_hexes: Hex[];
+  cp: [number, number];
+  vp: [number, number];
+  ships: ShipState[];
+  torpedoes: TorpedoSpread[];
+  flights: AirFlight[];
+  smoke_cells: [Hex, CoverDensity][];
+  events: PulseEvent[];
+  stats: BattleStats;
+}
+
+export interface ShipOrder {
+  ship_id: number;
+  telegraph?: Telegraph | null;
+  turn?: TurnCmd;
+  primary_target?: number | null;
+  cease_fire?: boolean;
+  secondary_target?: number | null;
+  shell_pref?: ShellPreference | null;
+  launch_torpedo?: [number, TorpedoSpreadMode, number] | null;
+  emit_smoke?: boolean | null;
+  follow_leader_id?: number | null | undefined;
+  dc_priority?: DcPriority | null;
+  launch_air?: AirMission | null;
+  fire_star_shell?: Hex | null;
+}
+
+export type CoordinatedAction =
+  | { TorpedoWall: { ship_ids: number[]; target_ship_id: number; pulse: number } }
+  | { ConcentratedFire: { ship_ids: number[]; target_ship_id: number } }
+  | { EmergencyDcPush: { ship_id: number } };
+
+export interface TurnOrders {
+  ship_orders: ShipOrder[];
+  coordinated_actions: CoordinatedAction[];
+}
+
+export type EmergencyAction =
+  | { Turn: TurnCmd }
+  | { ChangeTelegraph: Telegraph }
+  | "PopSmoke"
+  | { ShiftFire: number | null }
+  | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode } };
+
+export interface EmergencyOrder {
+  ship_id: number;
+  action: EmergencyAction;
+}
+
+// --- Auth, Lobby, Matchmaking, Replay & Room Protocol ---
+
+export interface PasskeySummary {
+  id: string;
+  device_name: string;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface UserProfile {
+  id: string;
+  display_name: string;
+  is_guest: boolean;
+  elo: number;
+  wins: number;
+  losses: number;
+  draws: number;
+  passkeys?: PasskeySummary[];
+}
+
+export interface BlueprintRecord {
+  id: string;
+  share_code: string;
+  owner_id: string;
+  owner_name?: string;
+  name: string;
+  tp_budget: number;
+  total_tp: number;
+  config_json: ShipBlueprintConfig[];
+  is_public: boolean;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RoomSummary {
+  room_id: string;
+  title: string;
+  scenario_id: string;
+  tp_budget: number;
+  is_ranked: boolean;
+  has_password: boolean;
+  invite_code: string;
+  host_name: string;
+  players_count: number;
+  status: "waiting" | "active" | "finished";
+  created_at: number;
+}
+
+export interface MatchSummary {
+  id: string;
+  room_id: string;
+  scenario_id: string;
+  tp_budget: number;
+  is_ranked: boolean;
+  blue_user_id: string;
+  red_user_id: string;
+  blue_name: string;
+  red_name: string;
+  winner_side: number | null;
+  result_reason: string;
+  turns: number;
+  blue_vp: number;
+  red_vp: number;
+  blue_elo_delta: number;
+  red_elo_delta: number;
+  replay_storage: string;
+  finished_at: number;
+}
+
+export interface ReplayCommandEntry {
+  seq: number;
+  turn: number;
+  pulse: number;
+  kind: "turn_orders" | "interrupt_orders" | "timeout_auto";
+  side: number;
+  payload: unknown;
+}
+
+export interface ReplayArchive {
+  version: number;
+  match_id?: string;
+  scenario_id: string;
+  tp_budget: number;
+  seed: string;
+  blue_name: string;
+  red_name: string;
+  blue_fleet: ShipBlueprintConfig[];
+  red_fleet: ShipBlueprintConfig[];
+  commands: ReplayCommandEntry[];
+  result: {
+    winner: number | null;
+    reason: string;
+    turns: number;
+    blue_vp: number;
+    red_vp: number;
+  };
+  created_at: number;
+}
+
+export type ClientToRoomMsg =
+  | { type: "select_fleet"; fleet: ShipBlueprintConfig[] }
+  | { type: "set_ready"; ready: boolean }
+  | { type: "submit_orders"; orders: TurnOrders }
+  | { type: "submit_interrupt"; orders: EmergencyOrder[] }
+  | { type: "forfeit" }
+  | { type: "ping" };
+
+export interface RoomMemberState {
+  user_id: string;
+  display_name: string;
+  side: number;
+  ready: boolean;
+  connected: boolean;
+  fleet_valid: boolean;
+  fleet_tp: number;
+  submitted_this_phase: boolean;
+}
+
+export type RoomToClientMsg =
+  | {
+      type: "room_state";
+      room_id: string;
+      title: string;
+      scenario_id: string;
+      tp_budget: number;
+      is_ranked: boolean;
+      invite_code: string;
+      status: "waiting" | "active" | "finished";
+      my_side: number | null;
+      members: RoomMemberState[];
+      deadline_ms: number | null;
+      match_id: string | null;
+      view: PlayerView | null;
+      sync_mask: boolean;
+      opponent_connected: boolean;
+    }
+  | {
+      type: "pulse_frame";
+      turn: number;
+      pulse: number;
+      view: PlayerView;
+      deadline_ms: number | null;
+      sync_mask: boolean;
+      jitter_ms: number;
+    }
+  | {
+      type: "planning_ready";
+      turn: number;
+      view: PlayerView;
+      deadline_ms: number;
+    }
+  | {
+      type: "match_finished";
+      match_id: string;
+      winner: number | null;
+      reason: string;
+      blue_vp: number;
+      red_vp: number;
+      elo_delta: number;
+      view: PlayerView;
+    }
+  | { type: "error"; message: string }
+  | { type: "pong" };
+
+export type LobbyServerMsg =
+  | { type: "rooms_update"; rooms: RoomSummary[]; online: number }
+  | { type: "pong" };
+
+export type MatchmakerClientMsg =
+  | {
+      type: "enqueue";
+      mode: "casual" | "ranked";
+      tp_budget: number;
+      scenarios: string[];
+      fleet: ShipBlueprintConfig[];
+    }
+  | { type: "cancel" }
+  | { type: "ping" };
+
+export type MatchmakerServerMsg =
+  | { type: "queued"; mode: "casual" | "ranked"; position: number; enqueued_at: number }
+  | { type: "cancelled" }
+  | { type: "match_found"; room_id: string; scenario_id: string; tp_budget: number; is_ranked: boolean }
+  | { type: "error"; message: string }
+  | { type: "pong" };

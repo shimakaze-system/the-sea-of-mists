@@ -70,6 +70,19 @@ if ! command -v jj >/dev/null 2>&1 || ! jj --version | grep -q "^jj ${JJ_VERSION
   install -m 0755 "$TMP_DIR/jj" "$HOME/.local/bin/jj"
 fi
 
+# Install wasm32 target & wasm-pack for Cloudflare Worker / browser Wasm builds.
+if command -v rustup >/dev/null 2>&1; then
+  rustup target list --installed | grep -qx 'wasm32-unknown-unknown' || rustup target add wasm32-unknown-unknown
+fi
+if ! command -v wasm-pack >/dev/null 2>&1; then
+  WP_VERSION="0.15.2"
+  ensure_tmp_dir
+  curl -fsSL "https://github.com/rustwasm/wasm-pack/releases/download/v${WP_VERSION}/wasm-pack-v${WP_VERSION}-${ARCH}-unknown-linux-musl.tar.gz" \
+    -o "$TMP_DIR/wp.tar.gz"
+  tar -xzf "$TMP_DIR/wp.tar.gz" -C "$TMP_DIR"
+  install -m 0755 "$TMP_DIR/wasm-pack-v${WP_VERSION}-${ARCH}-unknown-linux-musl/wasm-pack" "$HOME/.local/bin/wasm-pack"
+fi
+
 # Mirror git user identity into jj config if not already configured.
 if [ -z "$(jj config get user.name 2>/dev/null || true)" ]; then
   GIT_NAME="$(git config user.name 2>/dev/null || true)"

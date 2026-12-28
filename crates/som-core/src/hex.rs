@@ -1,9 +1,10 @@
 //! Flat-top axial hex grid geometry, facings (0..5), line-of-sight, and 4 firing arcs.
 //! Facing 0 = North (0, -1), clockwise 60° steps: 1=NE, 2=SE, 3=S, 4=SW, 5=NW.
 
+use serde::{Deserialize, Serialize};
 use std::ops::{Add, Sub};
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Hex {
     pub q: i32,
     pub r: i32,
@@ -127,7 +128,7 @@ impl Sub for Hex {
 }
 
 /// Reserved depth layer for surface vessels, torpedoes, and future submarine extensions (Appendix B).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DepthLayer {
     #[default]
     Surface,
@@ -137,7 +138,7 @@ pub enum DepthLayer {
 }
 
 /// Six discrete flat-top hex facings (0=N, 1=NE, 2=SE, 3=S, 4=SW, 5=NW).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Facing(pub u8);
 
 impl Facing {
@@ -200,7 +201,7 @@ impl Facing {
 }
 
 /// Four shipboard firing arcs mapped from the 6 hex directions relative to bow.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FiringArc {
     Bow,
     Starboard,

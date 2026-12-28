@@ -2,6 +2,7 @@
 
 pub mod aviation;
 pub mod ballistics;
+pub mod bot;
 pub mod combat;
 pub mod data;
 pub mod engine;
@@ -16,13 +17,13 @@ pub mod torpedo;
 pub mod weather;
 
 pub use data::{DataRegistry, GunDef, HullDef, ScenarioDef, ScenarioMode, ShipClass, WeatherKind};
-pub use engine::BattleEngine;
+pub use engine::{BattleEngine, EngineSnapshot};
 pub use hex::{DepthLayer, Facing, FiringArc, Hex};
 pub use json::ToJson;
 pub use model::{
-    BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, InterruptTrigger, Phase,
-    PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState, Telegraph, TurnCmd, TurnOrders,
-    CP_CAP, CP_INITIAL, CP_PER_TURN,
+    BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, GodView, InterruptTrigger,
+    Phase, PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState, Telegraph, TurnCmd,
+    TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
 };
 pub use refit::{
     iron_mist_sample_fleet, swift_shadow_sample_fleet, validate_fleet, validate_ship_design,
@@ -881,5 +882,78 @@ mod tests {
         // Scientific notation float parses cleanly
         let sci = parse_toml("[[t]]\nf = 1e3\n").unwrap();
         assert!((sci.get_array("t")[0]["f"].as_f64().unwrap() - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn engine_snapshot_roundtrip_preserves_exact_determinism() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg.clone(),
+            "sea_control",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            1000,
+            1000,
+            4242,
+        )
+        .unwrap();
+
+        // Advance 2 turns with bot orders so mist, torpedoes, flights, intel & events are populated
+        for _ in 0..2 {
+            let o0 = bot::plan_orders(&eng, 0);
+            let o1 = bot::plan_orders(&eng, 1);
+            eng.submit_orders(0, o0).unwrap();
+            eng.submit_orders(1, o1).unwrap();
+            while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+                if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            let eo = bot::respond_interrupt(&eng, s);
+                            eng.submit_interrupt_orders(s, eo).unwrap();
+                        }
+                    }
+                } else {
+                    eng.step().unwrap();
+                }
+            }
+        }
+        assert!(!eng.state.mist.cells.is_empty());
+
+        let snap_json = serde_json::to_string(&eng.to_snapshot()).unwrap();
+        let snap: EngineSnapshot = serde_json::from_str(&snap_json).unwrap();
+        let mut restored = BattleEngine::from_snapshot(reg, snap).unwrap();
+
+        assert_eq!(
+            serde_json::to_string(&eng.god_view()).unwrap(),
+            serde_json::to_string(&restored.god_view()).unwrap()
+        );
+
+        // Step 2 more turns and verify identical outputs
+        for _ in 0..2 {
+            for e in [&mut eng, &mut restored] {
+                let o0 = bot::plan_orders(e, 0);
+                let o1 = bot::plan_orders(e, 1);
+                e.submit_orders(0, o0).unwrap();
+                e.submit_orders(1, o1).unwrap();
+                while !matches!(e.phase(), Phase::Planning | Phase::Finished { .. }) {
+                    if let Phase::InterruptPause { pending_sides, .. } = e.phase().clone() {
+                        for (s, &p) in pending_sides.iter().enumerate() {
+                            if p {
+                                let eo = bot::respond_interrupt(e, s);
+                                e.submit_interrupt_orders(s, eo).unwrap();
+                            }
+                        }
+                    } else {
+                        e.step().unwrap();
+                    }
+                }
+            }
+        }
+
+        assert_eq!(eng.view_for(0).to_json(), restored.view_for(0).to_json());
+        assert_eq!(
+            serde_json::to_string(&eng.god_view()).unwrap(),
+            serde_json::to_string(&restored.god_view()).unwrap()
+        );
     }
 }

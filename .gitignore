@@ -9,3 +9,10 @@ docs/rules/*.pdf
 # Rust build artifacts
 target/
 
+# Web / Worker / Wasm build artifacts
+node_modules/
+apps/web/dist/
+apps/worker/.wrangler/
+packages/som-wasm-pkg/
+packages/*/dist/
+.dev.vars

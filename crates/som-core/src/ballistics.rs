@@ -1,9 +1,11 @@
 //! Parametric continuous naval ballistics model (De Marre / Krupp penetration,
 //! continuous angle-of-fall, armor obliquity, and emergent Immunity Zone analysis).
 
+use serde::{Deserialize, Serialize};
+
 use crate::data::GunDef;
 
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BallisticSample {
     pub range_hex: u32,
     pub striking_vel_mps: f64,
@@ -13,7 +15,7 @@ pub struct BallisticSample {
     pub deck_pen_mm: f64,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArmorZoneResult {
     /// Belt penetrated (flat/mid trajectory).
     BeltPenetrated,
@@ -23,7 +25,7 @@ pub enum ArmorZoneResult {
     Immune,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PenOutcome {
     BounceOrShatter,
     Overpenetration,

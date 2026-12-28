@@ -1,18 +1,20 @@
 //! Early 1920s biplane aviation (Argus-class carrier & catapult floatplanes).
 //! Mission-managed physical flights with wind-into-launch/recovery and weather limits.
 
+use serde::{Deserialize, Serialize};
+
 use crate::data::WeatherKind;
 use crate::hex::Hex;
 use crate::weather::weather_modifiers;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AirKind {
     Recon,
     Fighter,
     Torpedo,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AirMission {
     SectorRecon { center: Hex },
     ArtillerySpotting { target_ship_id: u32 },
@@ -21,7 +23,7 @@ pub enum AirMission {
     ReturnToCarrier,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AirFlight {
     pub id: u32,
     pub owner_side: usize,

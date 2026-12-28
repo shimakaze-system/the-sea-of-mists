@@ -2,6 +2,7 @@
 //! rudder lag, sub-pulse turn intervals, two-tier spotting, high-variance combat,
 //! secondary batteries, night illumination, early aviation, scenarios, and auto DC.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
@@ -21,6 +22,15 @@ use crate::weather::{
     MistField,
 };
 
+pub const SNAPSHOT_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EngineSnapshot {
+    pub version: u32,
+    pub state: BattleState,
+    pub rng: DeterministicRng,
+}
+
 pub struct BattleEngine {
     pub reg: DataRegistry,
     pub rng: DeterministicRng,
@@ -36,9 +46,30 @@ impl BattleEngine {
         seed: u64,
     ) -> Result<Self, String> {
         let scenario = reg.scenario(scenario_id)?.clone();
-        let blue_designs = validate_fleet(&reg, fleet_blue, scenario.blue_tp_budget)
+        Self::new_with_budgets(
+            reg,
+            scenario_id,
+            fleet_blue,
+            fleet_red,
+            scenario.blue_tp_budget,
+            scenario.red_tp_budget,
+            seed,
+        )
+    }
+
+    pub fn new_with_budgets(
+        reg: DataRegistry,
+        scenario_id: &str,
+        fleet_blue: &[ShipBlueprintConfig],
+        fleet_red: &[ShipBlueprintConfig],
+        blue_tp_budget: u32,
+        red_tp_budget: u32,
+        seed: u64,
+    ) -> Result<Self, String> {
+        let scenario = reg.scenario(scenario_id)?.clone();
+        let blue_designs = validate_fleet(&reg, fleet_blue, blue_tp_budget)
             .map_err(|e: RefitError| format!("Blue fleet invalid: {e}"))?;
-        let red_designs = validate_fleet(&reg, fleet_red, scenario.red_tp_budget)
+        let red_designs = validate_fleet(&reg, fleet_red, red_tp_budget)
             .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
 
         let mut ships = Vec::new();
@@ -184,6 +215,58 @@ impl BattleEngine {
 
     pub fn phase(&self) -> &Phase {
         &self.state.phase
+    }
+
+    pub fn to_snapshot(&self) -> EngineSnapshot {
+        EngineSnapshot {
+            version: SNAPSHOT_VERSION,
+            state: self.state.clone(),
+            rng: self.rng.clone(),
+        }
+    }
+
+    pub fn from_snapshot(reg: DataRegistry, snap: EngineSnapshot) -> Result<Self, String> {
+        if snap.version != SNAPSHOT_VERSION {
+            return Err(format!(
+                "unsupported snapshot version {} (expected {})",
+                snap.version, SNAPSHOT_VERSION
+            ));
+        }
+        Ok(Self {
+            reg,
+            rng: snap.rng,
+            state: snap.state,
+        })
+    }
+
+    pub fn god_view(&self) -> GodView {
+        let smoke_cells = self
+            .state
+            .mist
+            .cells
+            .values()
+            .map(|c| (c.pos, c.density))
+            .collect();
+        GodView {
+            scenario_id: self.state.scenario_id.clone(),
+            turn: self.state.turn,
+            turn_limit: self.state.turn_limit,
+            map_width: self.state.map_width,
+            map_height: self.state.map_height,
+            phase: self.state.phase.clone(),
+            weather: self.state.weather,
+            wind_dir: self.state.wind_dir,
+            objective_hex: self.state.objective_hex,
+            objective_hexes: self.state.objective_hexes.clone(),
+            cp: [self.state.sides[0].cp, self.state.sides[1].cp],
+            vp: [self.state.sides[0].vp, self.state.sides[1].vp],
+            ships: self.state.ships.clone(),
+            torpedoes: self.state.torpedoes.clone(),
+            flights: self.state.flights.clone(),
+            smoke_cells,
+            events: self.state.events.clone(),
+            stats: self.state.stats.clone(),
+        }
     }
 
     /// Submits secret turn orders for `side` (0 or 1). When both sides submit, transitions to `Resolving { pulse: 1 }`.
@@ -436,12 +519,21 @@ impl BattleEngine {
             Phase::Finished { .. } => ("Finished".into(), false),
         };
 
+        let finished = match &self.state.phase {
+            Phase::Finished { winner, reason } => Some((*winner, reason.clone())),
+            _ => None,
+        };
+
         PlayerView {
             side,
             turn: self.state.turn,
+            turn_limit: self.state.turn_limit,
+            map_width: self.state.map_width,
+            map_height: self.state.map_height,
             phase_label,
             cp: self.state.sides[side].cp,
             vp: self.state.sides[side].vp,
+            enemy_vp: self.state.sides[enemy_side].vp,
             weather: self.state.weather,
             wind_dir: self.state.wind_dir,
             objective_hex: self.state.objective_hex,
@@ -461,6 +553,7 @@ impl BattleEngine {
                 Vec::new()
             },
             events,
+            finished,
         }
     }
 

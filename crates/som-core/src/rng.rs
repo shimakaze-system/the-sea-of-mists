@@ -1,7 +1,9 @@
 //! Deterministic SplitMix64-seeded Xoshiro256** PRNG.
 //! Fully serializable for exact replay and Monte Carlo reproducibility.
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeterministicRng {
     state: [u64; 4],
 }
