@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { GodView, PlayerView, ReplayArchive } from "@som/protocol";
-import { HexCanvas, type GunSalvoVfx } from "../canvas/HexCanvas";
+import { HexCanvas, type CursorTooltipContext, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
 import { translateError, type TranslationDict } from "../i18n";
 import { api } from "../lib/api";
@@ -116,6 +116,59 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
       setSalvoVfx((prev) => [...prev.filter((x) => now - x.spawnTimeMs < 1100), ...added]);
     }
   }, [frameIdx, frame, frames, perspective]);
+
+  const renderReplayCursorTooltip = (ctx: CursorTooltipContext) => {
+    if (ctx.kind === "flight") {
+      const typeKey: "floatplane" | "cv_recon" | "cv_fighter" | "cv_torpedo" = ctx.isFloatplane
+        ? "floatplane"
+        : ctx.aircraftKind === "Fighter"
+          ? "cv_fighter"
+          : ctx.aircraftKind === "Torpedo"
+            ? "cv_torpedo"
+            : "cv_recon";
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 3 }}>
+            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC" }}>
+              ✈ {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
+            </span>
+            <span style={{ fontSize: 9.5, fontWeight: 700, color: ctx.isEnemy ? "#FECACA" : "#BAE6FD" }}>
+              {ctx.isEnemy ? dict.aircraftTooltipMeta.enemySide : dict.aircraftTooltipMeta.friendlySide}
+            </span>
+          </div>
+          <div style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "#E2E8F0", marginBottom: 3 }}>
+            {dict.aircraftTooltipMeta.missionLabel}: {ctx.missionTag} · {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
+            {ctx.enduranceTurns !== undefined ? ` · ${dict.aircraftTooltipMeta.enduranceLabel}: ${ctx.enduranceTurns}T` : ""}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#CBD5E1" }}>{dict.aircraftTypeEffects[typeKey]}</div>
+        </div>
+      );
+    }
+    if (ctx.kind === "terrain") {
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 2 }}>
+            <span style={{ fontWeight: 800, color: "#FFE28A" }}>{dict.terrain[ctx.terrain] ?? ctx.terrain}</span>
+            <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#94A3B8" }}>
+              ({ctx.hex.q}, {ctx.hex.r})
+            </span>
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>{dict.terrainEffects[ctx.terrain]}</div>
+          {ctx.inSquall && (
+            <div style={{ marginTop: 3, fontSize: 10, color: "#7DD3FC" }}>
+              ⛆ {dict.terrainOverlayEffects.squall}
+            </div>
+          )}
+          {ctx.smokeDensity && (
+            <div style={{ marginTop: 2, fontSize: 10, color: "#CBD5E1" }}>
+              ≡ {ctx.smokeDensity === "Dense" ? dict.terrainOverlayEffects.smokeHeavy : dict.terrainOverlayEffects.smokeLight}
+            </div>
+          )}
+        </div>
+      );
+    }
+    return null;
+  };
 
   return (
     <div className="page-container">
@@ -271,6 +324,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               zoomOutHint={dict.uiHints.zoomOut}
               zoomFitHint={dict.uiHints.zoomFit}
               zoomResetLabel={dict.zoomResetBtn}
+              renderCursorTooltip={renderReplayCursorTooltip}
             />
           ) : (
             <HexCanvas
@@ -314,6 +368,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               zoomOutHint={dict.uiHints.zoomOut}
               zoomFitHint={dict.uiHints.zoomFit}
               zoomResetLabel={dict.zoomResetBtn}
+              renderCursorTooltip={renderReplayCursorTooltip}
             />
           )}
         </div>

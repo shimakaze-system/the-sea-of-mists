@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AirFlight,
+  AirKind,
   ContactCueView,
   CoverDensity,
   Hex,
@@ -123,6 +124,25 @@ export type CursorTooltipContext =
       validEnemy: boolean;
       entersInnerAa: boolean;
       entersOuterAa: boolean;
+    }
+  | {
+      kind: "flight";
+      isEnemy: boolean;
+      flightId: number;
+      aircraftKind: AirKind;
+      isFloatplane: boolean;
+      missionTag: string;
+      strength: number;
+      maxStrength: number;
+      enduranceTurns?: number;
+      reconRadius?: number;
+    }
+  | {
+      kind: "terrain";
+      hex: Hex;
+      terrain: TerrainKind;
+      inSquall: boolean;
+      smokeDensity: CoverDensity | null;
     };
 
 export interface CommittedMovePath {
@@ -483,6 +503,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     return s;
   }, [squallCells]);
 
+  const smokeMap = useMemo(() => {
+    const m = new Map<string, CoverDensity>();
+    for (const [h, d] of smokeCells) {
+      const key = `${h.q},${h.r}`;
+      const prev = m.get(key);
+      if (!prev || d === "Dense") {
+        m.set(key, d);
+      }
+    }
+    return m;
+  }, [smokeCells]);
+
   const dragRef = useRef<{
     dragging: boolean;
     sx: number;
@@ -761,6 +793,129 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     );
     return { targetHex: destHex, validEnemy, preview };
   }, [interactionMode, airAimDraft, cursorPos, enemyShips, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
+
+  // Aircraft hover inspection (friendly & spotted enemy flights, matching rendered stacked offsets)
+  const hoveredFlight = useMemo((): Extract<CursorTooltipContext, { kind: "flight" }> | null => {
+    if (!cursorPos || dragRef.current.dragging) return null;
+    if (
+      interactionMode === "torpedo" ||
+      interactionMode === "interrupt_torpedo" ||
+      interactionMode === "air_hex" ||
+      interactionMode === "air_enemy"
+    ) {
+      return null;
+    }
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const hoveredHex = worldToHex(wx, wy, HEX_RADIUS);
+    const hitRadius = Math.max(18, 22 * zoom * 0.85);
+    const labels = airTagLabels ?? {
+      recon: "R",
+      spot: "S",
+      cap: "F",
+      strike: "T",
+      rtb: "RTB",
+    };
+
+    const activeFlights = flights.filter((f) => f.active);
+    const flightCountByHex = new Map<string, number>();
+    const flightIdxByHex = new Map<string, number>();
+    for (const fl of activeFlights) {
+      const key = `${fl.pos.q},${fl.pos.r}`;
+      flightCountByHex.set(key, (flightCountByHex.get(key) ?? 0) + 1);
+    }
+
+    let best: { dist: number; ctx: Extract<CursorTooltipContext, { kind: "flight" }> } | null = null;
+    for (const fl of activeFlights) {
+      const key = `${fl.pos.q},${fl.pos.r}`;
+      const stackIdx = flightIdxByHex.get(key) ?? 0;
+      flightIdxByHex.set(key, stackIdx + 1);
+      const stackTotal = flightCountByHex.get(key) ?? 1;
+      const offsetX = stackTotal > 1 ? (stackIdx - (stackTotal - 1) / 2) * 18 : 0;
+      const offsetY = stackTotal > 1 ? (stackIdx % 2 === 0 ? -5 : 5) : 0;
+      const w = hexToWorld(fl.pos, HEX_RADIUS);
+      const [baseSx, baseSy] = toScreen(w.x, w.y);
+      const dist = Math.hypot(cursorPos.x - (baseSx + offsetX), cursorPos.y - (baseSy + offsetY));
+      const sameHex = fl.pos.q === hoveredHex.q && fl.pos.r === hoveredHex.r;
+      if (dist <= hitRadius || (sameHex && dist <= hitRadius * 1.5)) {
+        const missionTag =
+          fl.mission === "ReturnToCarrier"
+            ? labels.rtb
+            : typeof fl.mission === "object" && "ArtillerySpotting" in fl.mission
+              ? labels.spot
+              : typeof fl.mission === "object" && "FighterIntercept" in fl.mission
+                ? labels.cap
+                : typeof fl.mission === "object" && "TorpedoHarassment" in fl.mission
+                  ? labels.strike
+                  : labels.recon;
+        if (!best || dist < best.dist) {
+          best = {
+            dist,
+            ctx: {
+              kind: "flight",
+              isEnemy: fl.owner_side !== mySide,
+              flightId: fl.id,
+              aircraftKind: fl.kind,
+              isFloatplane: fl.is_floatplane,
+              missionTag,
+              strength: fl.strength,
+              maxStrength: fl.max_strength ?? (fl.is_floatplane ? 2 : 3),
+              enduranceTurns: fl.endurance_turns,
+              reconRadius: fl.recon_radius,
+            },
+          };
+        }
+      }
+    }
+
+    for (const ef of enemyFlights) {
+      const w = hexToWorld(ef.pos, HEX_RADIUS);
+      const [sx, sy] = toScreen(w.x, w.y);
+      const dist = Math.hypot(cursorPos.x - sx, cursorPos.y - sy);
+      const sameHex = ef.pos.q === hoveredHex.q && ef.pos.r === hoveredHex.r;
+      if (dist <= hitRadius || (sameHex && dist <= hitRadius * 1.5)) {
+        if (!best || dist < best.dist) {
+          best = {
+            dist,
+            ctx: {
+              kind: "flight",
+              isEnemy: true,
+              flightId: ef.id,
+              aircraftKind: ef.kind,
+              isFloatplane: ef.is_floatplane,
+              missionTag: ef.mission_tag,
+              strength: ef.strength,
+              maxStrength: Math.max(1, ef.max_strength),
+            },
+          };
+        }
+      }
+    }
+    return best?.ctx ?? null;
+  }, [cursorPos, interactionMode, flights, enemyFlights, airTagLabels, mySide, zoom, pan, size, mapBounds]);
+
+  // Terrain hex hover readout (type + tactical effects + squall/smoke overlays)
+  const hoveredTerrain = useMemo((): Extract<CursorTooltipContext, { kind: "terrain" }> | null => {
+    if (!cursorPos || dragRef.current.dragging) return null;
+    if (
+      interactionMode === "torpedo" ||
+      interactionMode === "interrupt_torpedo" ||
+      interactionMode === "air_hex" ||
+      interactionMode === "air_enemy"
+    ) {
+      return null;
+    }
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const hex = worldToHex(wx, wy, HEX_RADIUS);
+    if (!inMapBounds(hex, mapWidth, mapHeight)) return null;
+    const key = `${hex.q},${hex.r}`;
+    return {
+      kind: "terrain",
+      hex,
+      terrain: terrainMap.get(key) ?? "DeepWater",
+      inSquall: squallSet.has(key),
+      smokeDensity: smokeMap.get(key) ?? null,
+    };
+  }, [cursorPos, interactionMode, mapWidth, mapHeight, terrainMap, squallSet, smokeMap, zoom, pan, size, mapBounds]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -3316,22 +3471,26 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   };
 
   const tooltipCtx: CursorTooltipContext | null =
-    interactionMode === "move" && hoveredMove
-      ? { kind: "move", option: hoveredMove }
-      : (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") && hoveredTorpedo
-        ? { kind: "torpedo", preview: hoveredTorpedo }
-        : (interactionMode === "air_hex" || interactionMode === "air_enemy") &&
-            airAimDraft &&
-            hoveredAirPreview
-          ? {
-              kind: "air",
-              missionLabel: airAimDraft.missionLabel,
-              targetHex: hoveredAirPreview.targetHex,
-              validEnemy: hoveredAirPreview.validEnemy,
-              entersInnerAa: hoveredAirPreview.preview.entersInnerAa,
-              entersOuterAa: hoveredAirPreview.preview.entersOuterAa,
-            }
-          : null;
+    (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") && hoveredTorpedo
+      ? { kind: "torpedo", preview: hoveredTorpedo }
+      : (interactionMode === "air_hex" || interactionMode === "air_enemy") &&
+          airAimDraft &&
+          hoveredAirPreview
+        ? {
+            kind: "air",
+            missionLabel: airAimDraft.missionLabel,
+            targetHex: hoveredAirPreview.targetHex,
+            validEnemy: hoveredAirPreview.validEnemy,
+            entersInnerAa: hoveredAirPreview.preview.entersInnerAa,
+            entersOuterAa: hoveredAirPreview.preview.entersOuterAa,
+          }
+        : hoveredFlight
+          ? hoveredFlight
+          : interactionMode === "move" && hoveredMove
+            ? { kind: "move", option: hoveredMove }
+            : hoveredTerrain
+              ? hoveredTerrain
+              : null;
 
   const popoverStyle = (() => {
     if (!anchoredShipPopover) return null;
@@ -3389,8 +3548,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         </div>
       )}
 
-      {/* Enemy hover distance & hit-rate tooltip (takes priority over move tooltip) */}
-      {hoveredEnemy && cursorPos && renderEnemyHoverTooltip && (
+      {/* Enemy hover distance & hit-rate tooltip (takes priority over move/terrain tooltip) */}
+      {hoveredEnemy && !hoveredFlight && cursorPos && !dragRef.current.dragging && renderEnemyHoverTooltip && (
         <div
           className="cursor-tactical-tooltip enemy-hit-tooltip"
           style={{
@@ -3402,18 +3561,28 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         </div>
       )}
 
-      {/* Floating mouse-edge tooltip for movement / torpedo previews */}
-      {!hoveredEnemy && tooltipCtx && cursorPos && renderCursorTooltip && (
-        <div
-          className="cursor-tactical-tooltip"
-          style={{
-            left: Math.min(size.width - 190, Math.max(8, cursorPos.x + 16)),
-            top: Math.max(8, cursorPos.y - 44),
-          }}
-        >
-          {renderCursorTooltip(tooltipCtx)}
-        </div>
-      )}
+      {/* Floating mouse-edge tooltip for movement / torpedo / aircraft / terrain previews */}
+      {(!hoveredEnemy || Boolean(hoveredFlight)) &&
+        !dragRef.current.dragging &&
+        tooltipCtx &&
+        cursorPos &&
+        renderCursorTooltip && (() => {
+          const isInfoCard = tooltipCtx.kind === "flight" || tooltipCtx.kind === "terrain";
+          const maxW = isInfoCard ? 286 : 190;
+          const topOffset = isInfoCard ? 10 : -44;
+          const maxTop = Math.max(8, size.height - (isInfoCard ? 150 : 60));
+          return (
+            <div
+              className={`cursor-tactical-tooltip${isInfoCard ? " info-card" : ""}`}
+              style={{
+                left: Math.min(Math.max(8, size.width - maxW), Math.max(8, cursorPos.x + 16)),
+                top: Math.min(maxTop, Math.max(8, cursorPos.y + topOffset)),
+              }}
+            >
+              {renderCursorTooltip(tooltipCtx)}
+            </div>
+          );
+        })()}
 
       {/* Ship-anchored emergency command popover */}
       {anchoredShipPopover && popoverStyle && (

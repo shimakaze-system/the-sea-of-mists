@@ -2402,4 +2402,206 @@ export function evaluateCountdownHalfAlert(
   };
 }
 
+export interface CombinedWeatherEffects {
+  effectiveWeather: WeatherKind;
+  effectiveTime: TimeOfDay;
+  baseVisHex: number;
+  gunAccMod: number;
+  ddGunAccMod: number;
+  torpedoSpotShipHex: number;
+  torpedoSpotAirHex: number;
+  airReconMult: number;
+  allowCarrierLaunch: boolean;
+  allowFloatplaneLaunch: boolean;
+  allowTorpedoPlanes: boolean;
+  torpedoRoughDeviation: boolean;
+  smokeDurationDelta: number;
+  fireDcMult: number;
+  fireFlashBonusHex: number;
+  fireBurningBonusHex: number;
+}
+
+/** Mirrors `crates/som-core/src/weather.rs` `weather_modifiers` + `combined_weather_modifiers`. */
+export function computeCombinedWeatherEffects(
+  weather: WeatherKind,
+  timeOfDay: TimeOfDay = "Day",
+): CombinedWeatherEffects {
+  const effectiveWeather: WeatherKind = weather === "Night" ? "Clear" : weather;
+  const effectiveTime: TimeOfDay = weather === "Night" ? "Night" : timeOfDay;
+
+  let fx: CombinedWeatherEffects;
+  switch (effectiveWeather) {
+    case "LightMist":
+      fx = {
+        effectiveWeather,
+        effectiveTime,
+        baseVisHex: 14,
+        gunAccMod: -0.1,
+        ddGunAccMod: -0.1,
+        torpedoSpotShipHex: 2,
+        torpedoSpotAirHex: 3,
+        airReconMult: 0.75,
+        allowCarrierLaunch: true,
+        allowFloatplaneLaunch: true,
+        allowTorpedoPlanes: true,
+        torpedoRoughDeviation: false,
+        smokeDurationDelta: 0,
+        fireDcMult: 1.0,
+        fireFlashBonusHex: 4,
+        fireBurningBonusHex: 3,
+      };
+      break;
+    case "DenseFog":
+      fx = {
+        effectiveWeather,
+        effectiveTime,
+        baseVisHex: 6,
+        gunAccMod: -0.25,
+        ddGunAccMod: -0.25,
+        torpedoSpotShipHex: 1,
+        torpedoSpotAirHex: 0,
+        airReconMult: 0.0,
+        allowCarrierLaunch: false,
+        allowFloatplaneLaunch: false,
+        allowTorpedoPlanes: false,
+        torpedoRoughDeviation: false,
+        smokeDurationDelta: 0,
+        fireDcMult: 1.0,
+        fireFlashBonusHex: 4,
+        fireBurningBonusHex: 3,
+      };
+      break;
+    case "Rain":
+      fx = {
+        effectiveWeather,
+        effectiveTime,
+        baseVisHex: 11,
+        gunAccMod: -0.15,
+        ddGunAccMod: -0.15,
+        torpedoSpotShipHex: 1,
+        torpedoSpotAirHex: 2,
+        airReconMult: 0.6,
+        allowCarrierLaunch: true,
+        allowFloatplaneLaunch: true,
+        allowTorpedoPlanes: false,
+        torpedoRoughDeviation: false,
+        smokeDurationDelta: -1,
+        fireDcMult: 1.25,
+        fireFlashBonusHex: 4,
+        fireBurningBonusHex: 3,
+      };
+      break;
+    case "Rough":
+      fx = {
+        effectiveWeather,
+        effectiveTime,
+        baseVisHex: 16,
+        gunAccMod: -0.15,
+        ddGunAccMod: -0.25,
+        torpedoSpotShipHex: 1,
+        torpedoSpotAirHex: 3,
+        airReconMult: 0.75,
+        allowCarrierLaunch: false,
+        allowFloatplaneLaunch: true,
+        allowTorpedoPlanes: false,
+        torpedoRoughDeviation: true,
+        smokeDurationDelta: 0,
+        fireDcMult: 1.0,
+        fireFlashBonusHex: 4,
+        fireBurningBonusHex: 3,
+      };
+      break;
+    case "Clear":
+    default:
+      fx = {
+        effectiveWeather: "Clear",
+        effectiveTime,
+        baseVisHex: 24,
+        gunAccMod: 0,
+        ddGunAccMod: 0,
+        torpedoSpotShipHex: 2,
+        torpedoSpotAirHex: 4,
+        airReconMult: 1.0,
+        allowCarrierLaunch: true,
+        allowFloatplaneLaunch: true,
+        allowTorpedoPlanes: true,
+        torpedoRoughDeviation: false,
+        smokeDurationDelta: 0,
+        fireDcMult: 1.0,
+        fireFlashBonusHex: 4,
+        fireBurningBonusHex: 3,
+      };
+      break;
+  }
+
+  if (effectiveTime === "Twilight") {
+    fx.baseVisHex = Math.max(4, Math.round(fx.baseVisHex * 0.65));
+    fx.gunAccMod = +(fx.gunAccMod - 0.08).toFixed(2);
+    fx.ddGunAccMod = +(fx.ddGunAccMod - 0.08).toFixed(2);
+    fx.airReconMult = +(fx.airReconMult * 0.75).toFixed(3);
+    fx.allowTorpedoPlanes = false;
+    fx.torpedoSpotAirHex = Math.max(0, fx.torpedoSpotAirHex - 1);
+    fx.fireFlashBonusHex = Math.max(fx.fireFlashBonusHex, 6);
+    fx.fireBurningBonusHex = Math.max(fx.fireBurningBonusHex, 4);
+  } else if (effectiveTime === "Night") {
+    fx.baseVisHex = Math.max(4, Math.min(7, Math.round(fx.baseVisHex * 0.35)));
+    fx.gunAccMod = Math.max(-0.35, Math.min(-0.2, +(fx.gunAccMod - 0.15).toFixed(2)));
+    fx.ddGunAccMod = Math.max(-0.35, Math.min(-0.2, +(fx.ddGunAccMod - 0.15).toFixed(2)));
+    fx.torpedoSpotShipHex = 1;
+    fx.torpedoSpotAirHex = 0;
+    fx.airReconMult = 0.0;
+    fx.allowCarrierLaunch = false;
+    fx.allowFloatplaneLaunch = false;
+    fx.allowTorpedoPlanes = false;
+    fx.fireFlashBonusHex = 8;
+    fx.fireBurningBonusHex = 6;
+  }
+  return fx;
+}
+
+export interface TurnWeatherSnapshot {
+  turn: number;
+  weather: WeatherKind;
+  timeOfDay: TimeOfDay;
+  windDir: number;
+  windStrength: number;
+}
+
+export interface TurnWeatherTransitionState {
+  prev: TurnWeatherSnapshot | null;
+  curr: TurnWeatherSnapshot;
+  weatherChanged: boolean;
+  timeChanged: boolean;
+  windChanged: boolean;
+  nonce: number;
+}
+
+export function buildTurnWeatherTransition(
+  prev: TurnWeatherSnapshot | null,
+  curr: TurnWeatherSnapshot,
+  nonce: number,
+): TurnWeatherTransitionState {
+  if (!prev) {
+    return {
+      prev: null,
+      curr,
+      weatherChanged: false,
+      timeChanged: false,
+      windChanged: false,
+      nonce,
+    };
+  }
+  const prevNorm = computeCombinedWeatherEffects(prev.weather, prev.timeOfDay);
+  const currNorm = computeCombinedWeatherEffects(curr.weather, curr.timeOfDay);
+  return {
+    prev,
+    curr,
+    weatherChanged: prevNorm.effectiveWeather !== currNorm.effectiveWeather,
+    timeChanged: prevNorm.effectiveTime !== currNorm.effectiveTime,
+    windChanged: prev.windDir !== curr.windDir || prev.windStrength !== curr.windStrength,
+    nonce,
+  };
+}
+
+
 
