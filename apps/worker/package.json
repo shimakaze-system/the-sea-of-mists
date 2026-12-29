@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --env dev",
-    "deploy": "wrangler deploy && node ./scripts/sync-observability.mjs",
+    "deploy": "wrangler deploy && node ./scripts/sync-observability.mjs && node ./scripts/clear-replays.mjs",
     "observability:sync": "node ./scripts/sync-observability.mjs",
+    "replays:clear": "node ./scripts/clear-replays.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply the-sea-of-mists-db --local",
