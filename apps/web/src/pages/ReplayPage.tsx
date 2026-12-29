@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { GodView, PlayerView, ReplayArchive } from "@som/protocol";
 import { HexCanvas, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
-import type { TranslationDict } from "../i18n";
+import { translateError, type TranslationDict } from "../i18n";
 import { api } from "../lib/api";
 import { buildReplayFrames, type ReplayFrame } from "../lib/replayBuilder";
 
@@ -91,6 +91,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
       const ev = events[i];
       if (ev.payload?.type === "gun_salvo") {
         const p = ev.payload;
+        const attackerSide = frame.god.ships.find((s) => s.id === p.attacker_id)?.side;
+        const mySide = perspective === "red" ? 1 : 0;
         added.push({
           id: `r-${frameIdx}-${i}-${p.attacker_id}`,
           attackerId: p.attacker_id,
@@ -105,7 +107,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
           citadels: p.citadels ?? 0,
           bounces: p.bounces ?? 0,
           overpens: p.overpens ?? 0,
-          attackerIsMine: perspective !== "red",
+          attackerIsMine: attackerSide !== undefined ? attackerSide === mySide : perspective !== "red",
           spawnTimeMs: now,
         });
       }
@@ -150,8 +152,15 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
-                const parsed = JSON.parse(await f.text()) as ReplayArchive;
-                loadArchive(parsed);
+                try {
+                  const parsed = JSON.parse(await f.text()) as ReplayArchive;
+                  setError(null);
+                  loadArchive(parsed);
+                } catch (err) {
+                  setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+                } finally {
+                  e.target.value = "";
+                }
               }}
             />
           </div>
@@ -236,6 +245,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
                 perspective === "blue" ? 0 : 1,
               )}
               flights={(perspective === "blue" ? frame.blue : frame.red).friendly_flights}
+              enemyFlights={(perspective === "blue" ? frame.blue : frame.red).spotted_enemy_flights ?? []}
               smokeCells={(perspective === "blue" ? frame.blue : frame.red).smoke_cells}
               selectedShipId={selectedShipId}
               inspectedEnemyId={inspectedEnemyId}

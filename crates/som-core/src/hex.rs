@@ -20,10 +20,10 @@ impl Hex {
     }
 
     pub fn distance(self, other: Hex) -> u32 {
-        let dq = (self.q - other.q).abs();
-        let dr = (self.r - other.r).abs();
-        let ds = (self.s() - other.s()).abs();
-        ((dq + dr + ds) / 2) as u32
+        let dq = (self.q as i64 - other.q as i64).abs();
+        let dr = (self.r as i64 - other.r as i64).abs();
+        let ds = (-(self.q as i64) - (self.r as i64) - (-(other.q as i64) - (other.r as i64))).abs();
+        ((dq + dr + ds) / 2).min(u32::MAX as i64) as u32
     }
 
     pub fn step(self, facing: Facing) -> Hex {
@@ -42,10 +42,12 @@ impl Hex {
     }
 
     pub fn in_bounds(self, width: i32, height: i32) -> bool {
-        // Offset (odd-q) bounds mapped cleanly from axial coordinates
-        let col = self.q;
-        let row = self.r + (self.q - (self.q & 1)) / 2;
-        col >= 0 && col < width && row >= 0 && row < height
+        // Offset (odd-q) bounds mapped cleanly from axial coordinates without i32 overflow
+        if width <= 0 || height <= 0 || self.q < 0 || self.q >= width {
+            return false;
+        }
+        let row = self.r as i64 + ((self.q - (self.q & 1)) / 2) as i64;
+        row >= 0 && row < height as i64
     }
 
     pub fn from_offset(col: i32, row: i32) -> Hex {
@@ -116,14 +118,14 @@ fn cube_round(fq: f64, fr: f64, fs: f64) -> Hex {
 impl Add for Hex {
     type Output = Hex;
     fn add(self, rhs: Hex) -> Hex {
-        Hex::new(self.q + rhs.q, self.r + rhs.r)
+        Hex::new(self.q.saturating_add(rhs.q), self.r.saturating_add(rhs.r))
     }
 }
 
 impl Sub for Hex {
     type Output = Hex;
     fn sub(self, rhs: Hex) -> Hex {
-        Hex::new(self.q - rhs.q, self.r - rhs.r)
+        Hex::new(self.q.saturating_sub(rhs.q), self.r.saturating_sub(rhs.r))
     }
 }
 

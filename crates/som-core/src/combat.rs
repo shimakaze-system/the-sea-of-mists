@@ -374,7 +374,7 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     let turn_mod = if ctx.attacker_turning { -0.10 } else { 0.0 };
     let flank_mod = if ctx.attacker_flank { -0.05 } else { 0.0 };
     let fc_dmg_mod = if ctx.attacker_fc_damaged { -0.15 } else { 0.0 };
-    let fc_eq_mod = if ctx.enhanced_fc {
+    let fc_eq_mod = if !ctx.attacker_fc_damaged && ctx.enhanced_fc {
         0.03
     } else if radar_active {
         0.02
@@ -852,15 +852,17 @@ pub const fn is_severe_fire_shutdown(fire_stacks: u8) -> bool {
 /// ONLY when Fore or Aft turret/magazine fire zones are burning).
 pub fn secondary_fire_detonation_chance(
     fire_stacks: u8,
+    flash_protection: bool,
     anti_flash_upgrade: bool,
     dc_priority_fire: bool,
 ) -> f64 {
-    let base = match fire_stacks {
+    let base: f64 = match fire_stacks {
         3 => 0.03,
         4 => 0.06,
         _ => 0.0,
     };
+    let stock_flash_mult = if flash_protection { 1.0 } else { 2.0 };
     let flash_mult = if anti_flash_upgrade { 0.45 } else { 1.0 };
     let dc_mult = if dc_priority_fire { 0.55 } else { 1.0 };
-    base * flash_mult * dc_mult
+    (base * stock_flash_mult * flash_mult * dc_mult).clamp(0.0, 0.45)
 }

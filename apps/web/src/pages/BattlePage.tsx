@@ -308,6 +308,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const localCmdsRef = useRef<ReplayCommandEntry[]>([]);
   const localSeqRef = useRef(1);
   const wsRef = useRef<WebSocket | null>(null);
+  const jitterTimersRef = useRef<number[]>([]);
+  const clearJitterTimers = () => {
+    for (const id of jitterTimersRef.current) window.clearTimeout(id);
+    jitterTimersRef.current = [];
+  };
 
   const localBps = useMemo(() => loadLocalBlueprints(), []);
 
@@ -408,14 +413,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const advanceLocalEngine = (engine: WasmBattleEngine) => {
     for (let safety = 0; safety < 24; safety++) {
       let info = JSON.parse(engine.phase_json()) as PhaseInfo;
+      const prevPhase = info.phase;
       if (info.phase === "EndOfTurn" || (typeof info.phase === "object" && "Resolving" in info.phase)) {
         info = JSON.parse(engine.step()) as PhaseInfo;
       }
 
-      if (typeof info.phase === "object" && "Resolving" in info.phase) {
-        setPulseNum(info.phase.Resolving.pulse);
+      if (typeof prevPhase === "object" && "Resolving" in prevPhase && !(typeof info.phase === "object" && "InterruptPause" in info.phase)) {
+        setPulseNum(prevPhase.Resolving.pulse);
         setPhaseKind("resolving");
         setView(JSON.parse(engine.view_for(0)) as PlayerView);
+      }
+
+      if (typeof info.phase === "object" && "Resolving" in info.phase) {
         continue;
       }
 
@@ -564,132 +573,184 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       return;
     }
 
-    const ws = new WebSocket(roomWsUrl(roomId, roomPassword));
-    wsRef.current = ws;
+    let cancelled = false;
+    let finished = false;
+    let reconnectTimer: number | null = null;
 
-    ws.onmessage = (evt) => {
-      try {
-        const msg = JSON.parse(String(evt.data)) as RoomToClientMsg;
-        if (msg.type === "error") {
-          setError(translateError(dict, msg.message));
-          return;
-        }
-        if (msg.type === "room_state") {
-          setRoomTitle(msg.title);
-          setRoomScenario(msg.scenario_id);
-          setRoomTp(msg.tp_budget);
-          setSelectedFleetKey((prev) => {
-            if (prev.startsWith("local:")) {
-              const bp = localBps.find((b) => b.id === prev.slice(6));
-              if (bp && bp.tp_budget <= msg.tp_budget) return prev;
-            } else {
-              const pid = prev.startsWith("preset:") ? prev.slice(7) : prev;
-              const p = catalog.presets.find((x) => x.id === pid);
-              if (p && p.tp_budget <= msg.tp_budget) return prev;
-            }
-            const fitting = catalog.presets.filter((p) => p.tp_budget <= msg.tp_budget);
-            if (fitting.length === 0) return prev;
-            const pick =
-              msg.my_side === 1 && fitting.length >= 2 ? fitting[1] : fitting[0];
-            return `preset:${pick.id}`;
-          });
-          setInviteCode(msg.invite_code);
-          setRoomHostId(msg.host_user_id ?? "");
-          setMembers(msg.members);
-          setOppConnected(msg.opponent_connected);
-          setDeadlineMs(msg.deadline_ms);
-          setSyncMask(msg.sync_mask);
-          if (msg.my_side !== null) setMySide(msg.my_side);
-          if (msg.view) {
-            setView(msg.view);
-            setSelectedShipId((prev) => prev ?? msg.view!.friendly_ships[0]?.id ?? null);
+    const connect = () => {
+      if (cancelled || finished) return;
+      const ws = new WebSocket(roomWsUrl(roomId, roomPassword));
+      wsRef.current = ws;
+
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(String(evt.data)) as RoomToClientMsg;
+          if (msg.type === "error") {
+            setError(translateError(dict, msg.message));
+            setSubmittedWait(false);
+            setSyncMask(false);
+            return;
           }
-          if (msg.status === "waiting") {
-            setPhaseKind("waiting");
-          } else if (msg.status === "finished") {
-            setPhaseKind("finished");
-          } else if (msg.sync_mask || msg.view?.interrupt_pending_for_me) {
-            setPhaseKind("interrupt");
-          } else {
-            setPhaseKind("planning");
-            const me = msg.members.find((m) => m.user_id === user.id);
-            setSubmittedWait(Boolean(me?.submitted_this_phase));
-          }
-        } else if (msg.type === "pulse_frame") {
-          const apply = () => {
-            setPulseNum(msg.pulse);
-            setView(msg.view);
+          if (msg.type === "room_state") {
+            clearJitterTimers();
+            setRoomTitle(msg.title);
+            setRoomScenario(msg.scenario_id);
+            setRoomTp(msg.tp_budget);
+            setSelectedFleetKey((prev) => {
+              if (prev.startsWith("local:")) {
+                const bp = localBps.find((b) => b.id === prev.slice(6));
+                if (bp && bp.tp_budget <= msg.tp_budget) return prev;
+              } else {
+                const pid = prev.startsWith("preset:") ? prev.slice(7) : prev;
+                const p = catalog.presets.find((x) => x.id === pid);
+                if (p && p.tp_budget <= msg.tp_budget) return prev;
+              }
+              const fitting = catalog.presets.filter((p) => p.tp_budget <= msg.tp_budget);
+              if (fitting.length === 0) return prev;
+              const pick =
+                msg.my_side === 1 && fitting.length >= 2 ? fitting[1] : fitting[0];
+              return `preset:${pick.id}`;
+            });
+            setInviteCode(msg.invite_code);
+            setRoomHostId(msg.host_user_id ?? "");
+            setMembers(msg.members);
+            setOppConnected(msg.opponent_connected);
             setDeadlineMs(msg.deadline_ms);
             setSyncMask(msg.sync_mask);
-            if (msg.sync_mask || msg.view.interrupt_pending_for_me) {
-              setPhaseKind("interrupt");
-              setEmergencyOrders({});
-              setInterruptMenuShipId(null);
-              setInterruptSubMode("menu");
-              setHoveredEmergencyAction(null);
-              setPlanningAimMode("move");
-            } else {
-              setPhaseKind("resolving");
+            if (msg.my_side !== null) setMySide(msg.my_side);
+            if (msg.view) {
+              setView(msg.view);
+              const firstWarship =
+                msg.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
+                null;
+              setSelectedShipId((prev) => {
+                if (
+                  prev !== null &&
+                  msg.view!.friendly_ships.some(
+                    (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
+                  )
+                ) {
+                  return prev;
+                }
+                return firstWarship;
+              });
             }
-          };
-          if (msg.jitter_ms > 0) {
-            window.setTimeout(apply, msg.jitter_ms);
-          } else {
-            apply();
+            if (msg.status === "waiting") {
+              setPhaseKind("waiting");
+            } else if (msg.status === "finished") {
+              finished = true;
+              setPhaseKind("finished");
+            } else if (msg.sync_mask || msg.view?.interrupt_pending_for_me) {
+              setPhaseKind("interrupt");
+            } else {
+              setPhaseKind("planning");
+              const me = msg.members.find((m) => m.user_id === user.id);
+              setSubmittedWait(Boolean(me?.submitted_this_phase));
+            }
+          } else if (msg.type === "pulse_frame") {
+            const apply = () => {
+              setPulseNum(msg.pulse);
+              setView(msg.view);
+              setDeadlineMs(msg.deadline_ms);
+              setSyncMask(msg.sync_mask);
+              if (msg.sync_mask || msg.view.interrupt_pending_for_me) {
+                setPhaseKind("interrupt");
+                setEmergencyOrders({});
+                setInterruptMenuShipId(null);
+                setInterruptSubMode("menu");
+                setHoveredEmergencyAction(null);
+                setPlanningAimMode("move");
+              } else {
+                setPhaseKind("resolving");
+              }
+            };
+            if (msg.jitter_ms > 0) {
+              const tid = window.setTimeout(() => {
+                jitterTimersRef.current = jitterTimersRef.current.filter((x) => x !== tid);
+                apply();
+              }, msg.jitter_ms);
+              jitterTimersRef.current.push(tid);
+            } else {
+              apply();
+            }
+          } else if (msg.type === "planning_ready") {
+            clearJitterTimers();
+            setView(msg.view);
+            setDeadlineMs(msg.deadline_ms);
+            setSyncMask(false);
+            setSubmittedWait(false);
+            setShipOrders({});
+            setCoordActions([]);
+            setCoordDraft(null);
+            setSelectedTorpMountId(null);
+            setEmergencyOrders({});
+            setInterruptMenuShipId(null);
+            setInterruptSubMode("menu");
+            setHoveredEmergencyAction(null);
+            setPlanningAimMode("move");
+            setPulseNum(0);
+            setPhaseKind("planning");
+          } else if (msg.type === "room_closed") {
+            finished = true;
+            clearJitterTimers();
+            setRoomClosedReason(msg.reason);
+            setDeadlineMs(null);
+            setPhaseKind("finished");
+          } else if (msg.type === "match_finished") {
+            finished = true;
+            clearJitterTimers();
+            setView(msg.view);
+            setPhaseKind("finished");
+            setSyncMask(false);
+            setInterruptMenuShipId(null);
+            setMatchResult({
+              matchId: msg.match_id,
+              winner: msg.winner,
+              reason: msg.reason,
+              blueVp: msg.blue_vp,
+              redVp: msg.red_vp,
+              eloDelta: msg.elo_delta,
+            });
           }
-        } else if (msg.type === "planning_ready") {
-          setView(msg.view);
-          setDeadlineMs(msg.deadline_ms);
-          setSyncMask(false);
-          setSubmittedWait(false);
-          setShipOrders({});
-          setCoordActions([]);
-          setCoordDraft(null);
-          setSelectedTorpMountId(null);
-          setEmergencyOrders({});
-          setInterruptMenuShipId(null);
-          setInterruptSubMode("menu");
-          setHoveredEmergencyAction(null);
-          setPlanningAimMode("move");
-          setPulseNum(0);
-          setPhaseKind("planning");
-        } else if (msg.type === "room_closed") {
-          setRoomClosedReason(msg.reason);
-          setDeadlineMs(null);
-          setPhaseKind("finished");
-        } else if (msg.type === "match_finished") {
-          setView(msg.view);
-          setPhaseKind("finished");
-          setSyncMask(false);
-          setInterruptMenuShipId(null);
-          setMatchResult({
-            matchId: msg.match_id,
-            winner: msg.winner,
-            reason: msg.reason,
-            blueVp: msg.blue_vp,
-            redVp: msg.red_vp,
-            eloDelta: msg.elo_delta,
-          });
+        } catch {
+          // ignore bad frame
         }
-      } catch {
-        // ignore bad frame
-      }
+      };
+
+      ws.onerror = () => {
+        setError(dict.wsConnectionError);
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        if (!cancelled && !finished) {
+          reconnectTimer = window.setTimeout(connect, 1500);
+        }
+      };
     };
 
-    ws.onerror = () => {
-      setError(dict.wsConnectionError);
-    };
+    connect();
 
     return () => {
-      ws.close();
+      cancelled = true;
+      clearJitterTimers();
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+      }
+      wsRef.current?.close();
       wsRef.current = null;
     };
   }, [mode, roomId, roomPassword, user?.id]);
 
-  const sendRoom = (payload: unknown) => {
+  const sendRoom = (payload: unknown): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+      return true;
     }
+    setError(dict.wsConnectionError);
+    return false;
   };
 
   const resolveFleetByKey = (key: string): ShipBlueprintConfig[] => {
@@ -701,7 +762,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return (p ?? catalog.presets[0]).ships;
   };
 
-  const selectedShip = view?.friendly_ships.find((s) => s.id === selectedShipId && s.alive && !s.disengaged) ?? null;
+  const selectedShip =
+    view?.friendly_ships.find(
+      (s) => s.id === selectedShipId && s.alive && !s.disengaged && !s.is_merchant,
+    ) ?? null;
   const inspectedEnemy =
     inspectedEnemyId !== null
       ? (view?.spotted_enemies.find((e) => e.id === inspectedEnemyId) ?? null)
@@ -819,8 +883,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       return;
     }
 
-    sendRoom({ type: "submit_orders", orders: payload });
-    setSubmittedWait(true);
+    if (sendRoom({ type: "submit_orders", orders: payload })) {
+      setSubmittedWait(true);
+    }
   };
 
   const handleSubmitInterrupt = (hold = false) => {
@@ -854,8 +919,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       return;
     }
 
-    sendRoom({ type: "submit_interrupt", orders });
-    setSyncMask(true);
+    if (sendRoom({ type: "submit_interrupt", orders })) {
+      setSyncMask(true);
+    }
   };
 
   const exportLocalReplay = () => {
@@ -897,15 +963,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   // Committed friendly movement paths during Planning
   const committedMovePaths = useMemo((): CommittedMovePath[] => {
     if (!view || phaseKind !== "planning") return [];
+    const dcSet = new Set<number>();
+    for (const a of coordActions) {
+      if ("EmergencyDcPush" in a) dcSet.add(a.EmergencyDcPush.ship_id);
+    }
     const out: CommittedMovePath[] = [];
     for (const s of view.friendly_ships) {
-      if (!s.alive || s.disengaged) continue;
+      if (!s.alive || s.disengaged || s.is_merchant) continue;
       const ord = shipOrders[s.id];
-      if (!ord && s.id !== selectedShipId) continue;
-      if (!ord) continue;
+      const inDc = dcSet.has(s.id) || s.dc_boost_this_turn;
+      if (!ord && !inDc) continue;
+      let effTele = ord?.telegraph ?? s.telegraph;
+      if (inDc && (effTele === "Full" || effTele === "Flank")) {
+        effTele = "Half";
+      }
       const sim = simulateShipPath(s, {
-        telegraph: ord.telegraph ?? s.telegraph,
-        turn: ord.turn ?? "None",
+        telegraph: effTele,
+        turn: ord?.turn ?? "None",
         startPulse: 1,
         isEmergency: false,
         mapWidth: view.map_width,
@@ -919,7 +993,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       });
     }
     return out;
-  }, [view, phaseKind, shipOrders, selectedShipId]);
+  }, [view, phaseKind, shipOrders, coordActions, selectedShipId]);
 
   // Committed torpedo previews during Planning (supports dual-side Port + Starboard orders)
   const committedTorpedoPreviews = useMemo((): CommittedTorpedoPreview[] => {
@@ -974,7 +1048,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const plannedTargetsByShip = useMemo((): Record<number, { primary: number | null; secondary: number | null }> => {
     const map: Record<number, { primary: number | null; secondary: number | null }> = {};
     if (!view) return map;
+    const dcSet = new Set<number>();
+    for (const a of coordActions) {
+      if ("EmergencyDcPush" in a) dcSet.add(a.EmergencyDcPush.ship_id);
+    }
     for (const s of view.friendly_ships) {
+      if (dcSet.has(s.id) || s.dc_boost_this_turn) {
+        map[s.id] = { primary: null, secondary: null };
+        continue;
+      }
       const ord = shipOrders[s.id];
       const isCeaseFire =
         ord?.cease_fire !== undefined ? Boolean(ord.cease_fire) : Boolean(s.cease_fire_active);
@@ -986,11 +1068,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             : ord?.clear_primary_target
               ? null
               : s.primary_target,
-        secondary: ord?.secondary_target !== undefined ? ord.secondary_target : s.secondary_target,
+        secondary: ord?.clear_secondary_target
+          ? null
+          : ord?.secondary_target !== undefined
+            ? ord.secondary_target
+            : s.secondary_target,
       };
     }
     return map;
-  }, [view, shipOrders]);
+  }, [view, shipOrders, coordActions]);
 
   const plannedSecondaryTargetsByShip = useMemo((): Record<
     number,
@@ -2073,7 +2159,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="select"
                 style={{ flex: 1 }}
                 value={selectedFleetKey}
-                onChange={(e) => setSelectedFleetKey(e.target.value)}
+                onChange={(e) => {
+                  const nextKey = e.target.value;
+                  setSelectedFleetKey(nextKey);
+                  sendRoom({ type: "select_fleet", fleet: resolveFleetByKey(nextKey) });
+                }}
               >
                 {catalog.presets.map((p) => (
                   <option
@@ -2178,14 +2268,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const hoveredEnemyEstimate = (enemy: import("@som/protocol").ShipState | import("@som/protocol").SpottedEnemyView): GunneryHitEstimate | null => {
     if (!view || !selectedShip || !selectedGun) return null;
+    const shipWithOrder =
+      phaseKind === "planning"
+        ? {
+            ...selectedShip,
+            telegraph: currentOrder.telegraph ?? selectedShip.telegraph,
+            shell_pref: currentOrder.shell_pref ?? selectedShip.shell_pref,
+          }
+        : selectedShip;
     return estimateGunneryHit(
-      selectedShip,
+      shipWithOrder,
       selectedGun,
       enemy,
       view.weather,
       view.smoke_cells,
       view.friendly_flights,
       selectedSecondaryGun,
+      catalog,
     );
   };
 
@@ -3575,6 +3674,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <EnemyOpticalRecognitionCard
               enemy={inspectedEnemy}
               dict={dict}
+              catalog={catalog}
+              faction={mySide === 0 ? "red" : "blue"}
               onClose={() => setInspectedEnemyId(null)}
             />
           )}
@@ -4264,7 +4365,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     const catapultCap = getShipCatapults(selectedShip);
                     const availFp = Math.max(0, selectedShip.floatplanes_left - queued.length);
                     const weatherOk = view.weather !== "DenseFog" && view.weather !== "Night";
-                    const canQueueMore = canEdit && weatherOk && queued.length < catapultCap && availFp > 0;
+                    const canQueueMore =
+                      canEdit &&
+                      weatherOk &&
+                      selectedShip.fire_stacks < 4 &&
+                      !lockedDcShips.has(selectedShip.id) &&
+                      queued.length < catapultCap &&
+                      availFp > 0;
                     const aimingFp = airAimKind === "fp_recon" || airAimKind === "fp_spot";
                     return (
                       <div

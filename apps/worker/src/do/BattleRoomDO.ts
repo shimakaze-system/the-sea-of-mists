@@ -13,7 +13,16 @@ import type {
 } from "@som/protocol";
 import type { Env } from "../env";
 import { saveReplay } from "../storage/replayStore";
-import { calculateEloDelta, randomCode, randomId, randomSeedString, sha256Hex } from "../util";
+import {
+  MAX_WS_MESSAGE_BYTES,
+  calculateEloDelta,
+  formatErrorMessage,
+  isRecordObject,
+  randomCode,
+  randomId,
+  randomSeedString,
+  sha256Hex,
+} from "../util";
 import { ensureWasm, validateFleet, WasmBattleEngine } from "../wasm";
 import {
   EMPTY_WAITING_ROOM_GRACE_MS,
@@ -304,14 +313,12 @@ export class BattleRoomDO extends DurableObject<Env> {
 
     let view: PlayerView | null = null;
     let syncMask = false;
-    if (this.engine && mySide !== null) {
+    if (this.engine && (mySide === 0 || mySide === 1)) {
       view = JSON.parse(this.engine.view_for(mySide)) as PlayerView;
       if (meta.phase_kind === "interrupt" && !meta.pending_interrupt_sides[mySide]) {
         syncMask = true;
         view = maskViewForWaitingSide(view);
       }
-    } else if (this.engine && mySide === null) {
-      view = JSON.parse(this.engine.view_for(0)) as PlayerView;
     }
 
     const opp = mySide !== null ? meta.members.find((m) => m.side !== mySide) : null;
@@ -352,9 +359,9 @@ export class BattleRoomDO extends DurableObject<Env> {
       JSON.parse(this.engine.view_for(1)) as PlayerView,
     ];
     for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as { userId?: string; side?: number } | null;
-      if (!att?.userId) continue;
-      const side = att.side === 1 ? 1 : 0;
+      const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
+      if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
+      const side = att.side;
       const isMasked = syncMaskSides[side];
       const jitterMs = isMasked ? 120 + Math.floor(Math.random() * 280) : 0;
       this.sendToSocket(ws, {
@@ -376,9 +383,9 @@ export class BattleRoomDO extends DurableObject<Env> {
       JSON.parse(this.engine.view_for(1)) as PlayerView,
     ];
     for (const ws of this.ctx.getWebSockets()) {
-      const att = ws.deserializeAttachment() as { userId?: string; side?: number } | null;
-      if (!att?.userId) continue;
-      const side = att.side === 1 ? 1 : 0;
+      const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
+      if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
+      const side = att.side;
       this.sendToSocket(ws, {
         type: "planning_ready",
         turn,
@@ -565,9 +572,9 @@ export class BattleRoomDO extends DurableObject<Env> {
         JSON.parse(this.engine.view_for(1)) as PlayerView,
       ];
       for (const ws of this.ctx.getWebSockets()) {
-        const att = ws.deserializeAttachment() as { userId?: string; side?: number } | null;
-        if (!att?.userId) continue;
-        const side = att.side === 1 ? 1 : 0;
+        const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
+        if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
+        const side = att.side;
         this.sendToSocket(ws, {
           type: "match_finished",
           match_id: matchId,
@@ -587,16 +594,12 @@ export class BattleRoomDO extends DurableObject<Env> {
 
     for (let safety = 0; safety < 24; safety++) {
       let info = JSON.parse(this.engine.phase_json()) as PhaseInfo;
+      const prevPhase = info.phase;
+      const prevTurn = info.turn;
       // Only call step() when engine is in Resolving or EndOfTurn; submit_interrupt_orders
       // may already have transitioned synchronously to a post-gunnery InterruptPause, EndOfTurn, or Finished.
       if (info.phase === "EndOfTurn" || (typeof info.phase === "object" && "Resolving" in info.phase)) {
         info = JSON.parse(this.engine.step()) as PhaseInfo;
-      }
-
-      if (typeof info.phase === "object" && "Resolving" in info.phase) {
-        this.meta.current_pulse = info.phase.Resolving.pulse;
-        this.broadcastPulseFrame(info.turn, info.phase.Resolving.pulse, [false, false]);
-        continue;
       }
 
       if (typeof info.phase === "object" && "InterruptPause" in info.phase) {
@@ -612,6 +615,15 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.broadcastPulseFrame(info.turn, info.phase.InterruptPause.pulse, syncMaskSides);
         await this.scheduleNextAlarm();
         return;
+      }
+
+      if (typeof prevPhase === "object" && "Resolving" in prevPhase) {
+        this.meta.current_pulse = prevPhase.Resolving.pulse;
+        this.broadcastPulseFrame(prevTurn, prevPhase.Resolving.pulse, [false, false]);
+      }
+
+      if (typeof info.phase === "object" && "Resolving" in info.phase) {
+        continue;
       }
 
       if (info.phase === "EndOfTurn") {
@@ -735,7 +747,12 @@ export class BattleRoomDO extends DurableObject<Env> {
       const members: MemberMeta[] = [];
       if (Array.isArray(body.preassigned)) {
         for (const p of body.preassigned) {
-          const val = validateFleet(p.fleet, body.tp_budget ?? 1000);
+          let val: { ok: boolean; total_tp?: number; message?: string };
+          try {
+            val = validateFleet(p.fleet, body.tp_budget ?? 1000);
+          } catch (err) {
+            val = { ok: false, message: formatErrorMessage(err, "invalid_fleet") };
+          }
           members.push({
             user_id: p.user_id,
             display_name: p.display_name,
@@ -854,7 +871,10 @@ export class BattleRoomDO extends DurableObject<Env> {
 
       let member = this.meta.members.find((m) => m.user_id === userId);
       let secondPlayerJoined = false;
-      if (!member && this.meta.status === "waiting" && this.meta.members.length < 2) {
+      if (!member) {
+        if (this.meta.status !== "waiting" || this.meta.members.length >= 2) {
+          return new Response("Room is full or already active", { status: 403 });
+        }
         if (this.meta.is_ranked && isGuest) {
           return new Response("Passkey required for ranked room", { status: 403 });
         }
@@ -881,10 +901,8 @@ export class BattleRoomDO extends DurableObject<Env> {
         secondPlayerJoined = this.meta.members.length === 2;
       }
 
-      if (member) {
-        member.display_name = displayName;
-        member.disconnect_deadline_ms = null;
-      }
+      member.display_name = displayName;
+      member.disconnect_deadline_ms = null;
 
       if (this.meta.status === "waiting") {
         this.meta.empty_deadline_ms = null;
@@ -903,7 +921,7 @@ export class BattleRoomDO extends DurableObject<Env> {
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      server.serializeAttachment({ userId, side: member?.side ?? null });
+      server.serializeAttachment({ userId, side: member.side });
       this.ctx.acceptWebSocket(server);
       this.broadcastRoomState();
       return new Response(null, { status: 101, webSocket: client });
@@ -913,17 +931,30 @@ export class BattleRoomDO extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!this.meta || typeof message !== "string") return;
+    if (!this.meta) return;
+    if (typeof message !== "string") {
+      this.sendToSocket(ws, { type: "error", message: "invalid_json" });
+      return;
+    }
+    if (message.length > MAX_WS_MESSAGE_BYTES) {
+      this.sendToSocket(ws, { type: "error", message: "payload_too_large" });
+      return;
+    }
     const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
     if (!att?.userId) return;
 
-    let msg: ClientToRoomMsg;
+    let parsed: unknown;
     try {
-      msg = JSON.parse(message) as ClientToRoomMsg;
+      parsed = JSON.parse(message);
     } catch {
       this.sendToSocket(ws, { type: "error", message: "invalid_json" });
       return;
     }
+    if (!isRecordObject(parsed) || typeof parsed.type !== "string") {
+      this.sendToSocket(ws, { type: "error", message: "invalid_json" });
+      return;
+    }
+    const msg = parsed as unknown as ClientToRoomMsg;
 
     if (msg.type === "ping") {
       this.sendToSocket(ws, { type: "pong" });
@@ -955,7 +986,12 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.sendToSocket(ws, { type: "error", message: "match_already_started" });
         return;
       }
-      const res = validateFleet(msg.fleet, this.meta.tp_budget);
+      let res: { ok: boolean; total_tp?: number; message?: string };
+      try {
+        res = validateFleet(msg.fleet, this.meta.tp_budget);
+      } catch (err) {
+        res = { ok: false, message: formatErrorMessage(err, "invalid_fleet") };
+      }
       if (!res.ok) {
         member.fleet_valid = false;
         member.ready = false;
@@ -1029,7 +1065,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       } catch (err) {
         this.sendToSocket(ws, {
           type: "error",
-          message: err instanceof Error ? err.message : "order_rejected",
+          message: formatErrorMessage(err, "order_rejected"),
         });
       }
       return;
@@ -1064,7 +1100,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       } catch (err) {
         this.sendToSocket(ws, {
           type: "error",
-          message: err instanceof Error ? err.message : "interrupt_rejected",
+          message: formatErrorMessage(err, "interrupt_rejected"),
         });
       }
     }

@@ -284,6 +284,19 @@ describe("formatPulseEvent structured combat logs", () => {
       expect(
         translateError(d, "UnsupportedSchemaVersion { version: 1 }"),
       ).toContain(d.errors.UnsupportedSchemaVersion);
+      expect(translateError(d, "TooManyFlagships { count: 2 }")).toContain(
+        d.errors.TooManyFlagships,
+      );
+      expect(translateError(d, "InvalidShipName { ship: \"dd\" }")).toContain(
+        d.errors.InvalidShipName,
+      );
+      expect(translateError(d, "torpedo_heavy_on_submerged")).toBe(
+        d.errors.torpedo_heavy_on_submerged,
+      );
+      expect(translateError(d, "merchant_hull")).toBe(d.errors.merchant_hull);
+      expect(translateError(d, "invalid_room_params")).toBe(d.errors.invalid_room_params);
+      expect(translateError(d, "invalid_queue_params")).toBe(d.errors.invalid_queue_params);
+      expect(translateError(d, "payload_too_large")).toBe(d.errors.payload_too_large);
     }
   });
 });

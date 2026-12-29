@@ -4,7 +4,7 @@ import type { Env } from "./env";
 import { authRoutes } from "./auth/routes";
 import { apiRoutes } from "./api/routes";
 import { getSessionUserFromRequest } from "./auth/session";
-import { randomCode, randomId } from "./util";
+import { isValidPvpScenario, isValidTpBudget, randomCode, randomId } from "./util";
 import { LobbyDO } from "./do/LobbyDO";
 import { MatchmakerDO } from "./do/MatchmakerDO";
 import { BattleRoomDO } from "./do/BattleRoomDO";
@@ -131,7 +131,10 @@ app.post("/api/rooms", async (c) => {
   const inviteCode = randomCode(6);
   const title = (body.title ?? `${user.display_name}'s Room`).slice(0, 40);
   const scenarioId = body.scenario_id ?? "meeting";
-  const tpBudget = typeof body.tp_budget === "number" ? body.tp_budget : 1000;
+  const tpBudget = body.tp_budget ?? 1000;
+  if (!isValidPvpScenario(scenarioId) || !isValidTpBudget(tpBudget)) {
+    return c.json({ error: "invalid_room_params" }, 400);
+  }
   const isRanked = Boolean(body.is_ranked);
   const isPublic = body.is_public !== false;
   const now = Date.now();

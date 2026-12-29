@@ -317,6 +317,12 @@ pub enum RefitError {
         count: usize,
         max: usize,
     },
+    TooManyFlagships {
+        count: usize,
+    },
+    InvalidShipName {
+        ship: String,
+    },
 }
 
 impl std::fmt::Display for RefitError {
@@ -363,6 +369,17 @@ pub fn validate_ship_design(
         .hulls
         .get(&cfg.hull_id)
         .ok_or_else(|| RefitError::UnknownHull(cfg.hull_id.clone()))?;
+    if stock_hull.ship_class == ShipClass::Merchant {
+        return Err(RefitError::InvalidSubsystemForHull {
+            ship: cfg.name.clone(),
+            subsystem: "merchant_hull",
+        });
+    }
+    if cfg.name.trim().is_empty() || cfg.name.chars().count() > 40 {
+        return Err(RefitError::InvalidShipName {
+            ship: cfg.hull_id.clone(),
+        });
+    }
     let mut hull = stock_hull.clone();
     let redline = reg
         .redlines
@@ -644,6 +661,17 @@ pub fn validate_ship_design(
                     subsystem: "torpedo_heavy",
                 });
             }
+            if !stock_hull.torpedo_mounts.is_empty()
+                && stock_hull
+                    .torpedo_mounts
+                    .iter()
+                    .all(|m| m.kind.is_submerged())
+            {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "torpedo_heavy_on_submerged",
+                });
+            }
             if stock_hull.nation == "IJN" && reg.torpedoes.contains_key("torp_610_type93_ijn") {
                 hull.torpedo_id = "torp_610_type93_ijn".to_string();
                 has_oxygen_torpedoes = true;
@@ -817,7 +845,21 @@ pub fn validate_ship_design(
                 smoke_charges = smoke_charges.saturating_add(2);
                 extra_smoke_duration = extra_smoke_duration.saturating_add(1);
             }
-            EquipmentEffect::DeckTorpedoReload => has_deck_reload = true,
+            EquipmentEffect::DeckTorpedoReload => {
+                if hull.torpedo_tubes == 0
+                    || stock_hull
+                        .torpedo_mounts
+                        .iter()
+                        .all(|m| m.kind.is_submerged())
+                {
+                    return Err(RefitError::EquipmentDisallowedForClass {
+                        ship: cfg.name.clone(),
+                        equipment_id: eq_id.clone(),
+                        class: hull.ship_class,
+                    });
+                }
+                has_deck_reload = true;
+            }
             EquipmentEffect::EnhancedIllumination => has_enhanced_illum = true,
             EquipmentEffect::FleetFlagshipRadio => has_fleet_radio = true,
         }
@@ -839,6 +881,8 @@ pub fn validate_ship_design(
         cruise_knots = (cruise_knots - 1.5).max(10.0);
         hull.buoyancy = (hull.buoyancy * 0.92).round();
     }
+    hull.main_gun_id = main_gun_id.clone();
+    hull.tonnage = displacement_tons;
 
     // --- TP Refund (60%) & 85% Base TP Floor ---
     let refund_tp = ((saved_tp as f64) * 0.60).floor() as i32;
@@ -908,6 +952,7 @@ pub fn validate_fleet(
     let mut spent = 0u32;
     let mut has_screen = false;
     let mut cv_count = 0usize;
+    let mut flagship_count = 0usize;
 
     for cfg in configs {
         let d = validate_ship_design(reg, cfg)?;
@@ -917,6 +962,9 @@ pub fn validate_fleet(
         }
         if d.hull.ship_class == ShipClass::CV {
             cv_count += 1;
+        }
+        if cfg.flagship {
+            flagship_count += 1;
         }
         validated.push(d);
     }
@@ -935,6 +983,11 @@ pub fn validate_fleet(
         return Err(RefitError::TooManyCarriers {
             count: cv_count,
             max: max_cv,
+        });
+    }
+    if flagship_count > 1 {
+        return Err(RefitError::TooManyFlagships {
+            count: flagship_count,
         });
     }
     Ok(validated)

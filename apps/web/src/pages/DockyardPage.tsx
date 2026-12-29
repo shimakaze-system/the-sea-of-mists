@@ -90,15 +90,17 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
       CV: 5,
       Merchant: 6,
     };
-    return [...catalog.hulls].sort((a, b) => {
-      const ca = order[a.ship_class] ?? 9;
-      const cb = order[b.ship_class] ?? 9;
-      if (ca !== cb) return ca - cb;
-      const na = a.nation ?? "";
-      const nb = b.nation ?? "";
-      if (na !== nb) return na.localeCompare(nb);
-      return a.id.localeCompare(b.id);
-    });
+    return [...catalog.hulls]
+      .filter((h) => h.ship_class !== "Merchant")
+      .sort((a, b) => {
+        const ca = order[a.ship_class] ?? 9;
+        const cb = order[b.ship_class] ?? 9;
+        if (ca !== cb) return ca - cb;
+        const na = a.nation ?? "";
+        const nb = b.nation ?? "";
+        if (na !== nb) return na.localeCompare(nb);
+        return a.id.localeCompare(b.id);
+      });
   }, [catalog.hulls]);
 
   const sortedGuns = useMemo(
@@ -212,11 +214,18 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   };
 
   const removeShip = (idx: number) => {
-    setShips((prev) => prev.filter((_, i) => i !== idx));
+    setShips((prev) => {
+      const next = prev.filter((_, i) => i !== idx);
+      if (next.length > 0 && !next.some((s) => s.flagship)) {
+        next[0] = { ...next[0], flagship: true };
+      }
+      return next;
+    });
     setSelectedIdx((i) => Math.max(0, Math.min(i, ships.length - 2)));
   };
 
   const handleSaveLocal = () => {
+    if (!fleetValidation.ok) return;
     const id = `loc_${Date.now()}`;
     const next = upsertLocalBlueprint({
       id,
@@ -282,9 +291,24 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
       if (!isSchemaV2Ships(data.ships)) {
         throw new Error(dict.errors.legacy_blueprint_v1);
       }
+      const normalized: ShipBlueprintConfig[] = data.ships.map((raw) => {
+        const s = raw as ShipBlueprintConfig;
+        return {
+          ...s,
+          belt_delta_mm: Number(s.belt_delta_mm ?? 0) || 0,
+          deck_delta_mm: Number(s.deck_delta_mm ?? 0) || 0,
+          turret_delta_mm: Number(s.turret_delta_mm ?? 0) || 0,
+          equipment_ids: Array.isArray(s.equipment_ids) ? s.equipment_ids : [],
+          flagship: Boolean(s.flagship),
+          ...(s.armor_scheme ? { armor_scheme: s.armor_scheme } : {}),
+          secondary_package: s.secondary_package ?? "Stock",
+          torpedo_package: s.torpedo_package ?? "Stock",
+          propulsion_package: s.propulsion_package ?? "Stock",
+        };
+      });
       setBpName(data.name ?? dict.importedFleetName);
       setTpBudget(data.tp_budget ?? 1000);
-      setShips(data.ships);
+      setShips(normalized);
       setSelectedIdx(0);
       setNotice(dict.jsonImportedNotice);
       setError(null);
@@ -324,7 +348,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   };
 
   // Displacement bar computation for selected ship
-  const dispTons = selectedValidation?.design?.displacement_tons ?? selectedHull?.tonnage ?? 0;
+  const exceededTons = (
+    selectedValidation?.error as { DisplacementExceeded?: { displacement_tons?: number } } | undefined
+  )?.DisplacementExceeded?.displacement_tons;
+  const dispTons = selectedValidation?.design?.displacement_tons ?? exceededTons ?? selectedHull?.tonnage ?? 0;
   const stdTons = selectedHull?.tonnage ?? 1;
   const owTons = selectedHull?.overweight_tonnage ?? Math.round(stdTons * 1.09);
   const maxTons = selectedHull?.max_tonnage ?? Math.round(stdTons * 1.18);
@@ -1123,7 +1150,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             />
           </div>
           <div className="row" style={{ marginBottom: 10 }}>
-            <button className="btn btn-navy btn-sm" onClick={handleSaveLocal}>
+            <button
+              className="btn btn-navy btn-sm"
+              onClick={handleSaveLocal}
+              disabled={!fleetValidation.ok}
+            >
               {dict.saveLocalBtn}
             </button>
             <button

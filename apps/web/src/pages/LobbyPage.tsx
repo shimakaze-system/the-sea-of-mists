@@ -12,6 +12,7 @@ import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
 import { formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { useDraggable } from "../lib/useDraggable";
+import { validateFleet } from "../wasm/engine";
 
 export interface LocalPveLaunchConfig {
   scenarioId: string;
@@ -95,11 +96,21 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
     if (key.startsWith("local:")) {
       const id = key.slice(6);
       const found = localBps.find((b) => b.id === id);
-      return Boolean(found && found.tp_budget <= budget);
+      if (!found) return false;
+      try {
+        return validateFleet(found.ships, budget).ok;
+      } catch {
+        return false;
+      }
     }
     const presetId = key.startsWith("preset:") ? key.slice(7) : key;
     const p = catalog.presets.find((x) => x.id === presetId);
-    return Boolean(p && p.tp_budget <= budget);
+    if (!p || p.tp_budget > budget) return false;
+    try {
+      return validateFleet(p.ships, budget).ok;
+    } catch {
+      return false;
+    }
   };
 
   const handlePveTpChange = (nextTp: number) => {
