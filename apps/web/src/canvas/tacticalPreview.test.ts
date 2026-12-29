@@ -20,8 +20,10 @@ import {
   worldToHex,
 } from "./hexMath";
 import {
+  buildTurnWeatherTransition,
   canTurretFireArc,
   computeBallistics,
+  computeCombinedWeatherEffects,
   computeEmergencyOptions,
   computeEmergencyPreview,
   computeReachableMoves,
@@ -826,6 +828,71 @@ describe("tacticalPreview rules parity", () => {
     });
     expect(evaluateCountdownHalfAlert(4_000, 20_000, true).urgent).toBe(true);
     expect(evaluateCountdownHalfAlert(5_000, 90_000, false).show).toBe(false);
+  });
+
+  it("computes combined weather/time effects matching som-core and detects turn transitions", () => {
+    const clearDay = computeCombinedWeatherEffects("Clear", "Day");
+    expect(clearDay.baseVisHex).toBe(24);
+    expect(clearDay.gunAccMod).toBe(0);
+    expect(clearDay.allowTorpedoPlanes).toBe(true);
+
+    const clearTwilight = computeCombinedWeatherEffects("Clear", "Twilight");
+    expect(clearTwilight.baseVisHex).toBe(16);
+    expect(clearTwilight.gunAccMod).toBe(-0.08);
+    expect(clearTwilight.allowTorpedoPlanes).toBe(false);
+    expect(clearTwilight.torpedoSpotAirHex).toBe(3);
+
+    const fogDay = computeCombinedWeatherEffects("DenseFog", "Day");
+    expect(fogDay.baseVisHex).toBe(6);
+    expect(fogDay.allowCarrierLaunch).toBe(false);
+    expect(fogDay.allowFloatplaneLaunch).toBe(false);
+
+    const rainDay = computeCombinedWeatherEffects("Rain", "Day");
+    expect(rainDay.smokeDurationDelta).toBe(-1);
+    expect(rainDay.fireDcMult).toBe(1.25);
+    expect(rainDay.allowTorpedoPlanes).toBe(false);
+
+    const roughDay = computeCombinedWeatherEffects("Rough", "Day");
+    expect(roughDay.ddGunAccMod).toBe(-0.25);
+    expect(roughDay.torpedoRoughDeviation).toBe(true);
+    expect(roughDay.allowCarrierLaunch).toBe(false);
+    expect(roughDay.allowFloatplaneLaunch).toBe(true);
+
+    const legacyNight = computeCombinedWeatherEffects("Night", "Day");
+    expect(legacyNight.effectiveWeather).toBe("Clear");
+    expect(legacyNight.effectiveTime).toBe("Night");
+    expect(legacyNight.baseVisHex).toBe(7);
+    expect(legacyNight.allowFloatplaneLaunch).toBe(false);
+
+    const rainNight = computeCombinedWeatherEffects("Rain", "Night");
+    expect(rainNight.baseVisHex).toBe(4);
+    expect(rainNight.gunAccMod).toBe(-0.3);
+
+    const t1 = buildTurnWeatherTransition(
+      null,
+      { turn: 1, weather: "LightMist", timeOfDay: "Twilight", windDir: 1, windStrength: 1 },
+      1,
+    );
+    expect(t1.prev).toBeNull();
+    expect(t1.weatherChanged).toBe(false);
+
+    const t2Same = buildTurnWeatherTransition(
+      t1.curr,
+      { turn: 2, weather: "LightMist", timeOfDay: "Twilight", windDir: 1, windStrength: 1 },
+      2,
+    );
+    expect(t2Same.weatherChanged).toBe(false);
+    expect(t2Same.timeChanged).toBe(false);
+    expect(t2Same.windChanged).toBe(false);
+
+    const t3Shift = buildTurnWeatherTransition(
+      t2Same.curr,
+      { turn: 3, weather: "Rain", timeOfDay: "Day", windDir: 2, windStrength: 2 },
+      3,
+    );
+    expect(t3Shift.weatherChanged).toBe(true);
+    expect(t3Shift.timeChanged).toBe(true);
+    expect(t3Shift.windChanged).toBe(true);
   });
 });
 

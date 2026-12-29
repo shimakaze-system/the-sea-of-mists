@@ -48,9 +48,11 @@ import {
 import {
   COORD_CHAIN_MAX_DIST,
   areShipsChainConnected,
+  buildTurnWeatherTransition,
   canMountFireDir12,
   collectVisibleTorpedoes,
   computeAirPreviewPath,
+  computeCombinedWeatherEffects,
   computeCoordTorpedoWallPreview,
   computeEmergencyOptions,
   computeEmergencyPreview,
@@ -81,10 +83,13 @@ import {
   type GunneryHitEstimate,
   type ReachableMoveOption,
   type TorpedoMountGroupKey,
+  type TurnWeatherSnapshot,
+  type TurnWeatherTransitionState,
 } from "../canvas/tacticalPreview";
 import { buildSelectHint } from "../components/ActionHintTooltip";
 import { EnemyOpticalRecognitionCard, ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
+import { TurnWeatherOverlay } from "../components/TurnWeatherOverlay";
 import { TutorialOverlay } from "../components/TutorialOverlay";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
@@ -183,6 +188,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
   const [cpPopoverOpen, setCpPopoverOpen] = useState(false);
   const [vpPopoverOpen, setVpPopoverOpen] = useState(false);
+  const [weatherPopoverOpen, setWeatherPopoverOpen] = useState(false);
+  const [turnWeatherBanner, setTurnWeatherBanner] = useState<TurnWeatherTransitionState | null>(null);
+  const lastBannerTurnRef = useRef<number | null>(null);
+  const prevWeatherSnapRef = useRef<TurnWeatherSnapshot | null>(null);
+  const turnBannerNonceRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [roomClosedReason, setRoomClosedReason] = useState<
@@ -628,6 +638,40 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       setTutorialFlags((prev) => (prev.hadInterrupt ? prev : { ...prev, hadInterrupt: true }));
     }
   }, [phaseKind]);
+
+  // Reset turn-start weather transition tracker when starting/switching battles
+  useEffect(() => {
+    lastBannerTurnRef.current = null;
+    prevWeatherSnapRef.current = null;
+    setTurnWeatherBanner(null);
+  }, [mode, localConfig, roomId, tutorialResetNonce]);
+
+  // Play center-screen weather/time animation at the start of every turn
+  useEffect(() => {
+    if (!view || phaseKind === "waiting" || phaseKind === "finished") return;
+    if (phaseKind !== "planning" && view.turn > 1) return;
+    if (lastBannerTurnRef.current === view.turn) return;
+
+    const currSnap: TurnWeatherSnapshot = {
+      turn: view.turn,
+      weather: view.weather,
+      timeOfDay: view.time_of_day ?? "Day",
+      windDir: view.wind_dir,
+      windStrength: view.wind_strength ?? 1,
+    };
+    const prevSnap = prevWeatherSnapRef.current;
+    lastBannerTurnRef.current = view.turn;
+    prevWeatherSnapRef.current = currSnap;
+    turnBannerNonceRef.current += 1;
+
+    const transition = buildTurnWeatherTransition(prevSnap, currSnap, turnBannerNonceRef.current);
+    setTurnWeatherBanner(transition);
+    const durationMs = prevSnap ? 3450 : 2750;
+    const tid = window.setTimeout(() => {
+      setTurnWeatherBanner((cur) => (cur && cur.nonce === transition.nonce ? null : cur));
+    }, durationMs);
+    return () => window.clearTimeout(tid);
+  }, [view?.turn, view?.weather, view?.time_of_day, view?.wind_dir, view?.wind_strength, phaseKind]);
 
   // Initialize Online PvP WS
   useEffect(() => {
@@ -1742,6 +1786,78 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   })();
 
   const renderCursorTooltip = (ctx: CursorTooltipContext) => {
+    if (ctx.kind === "flight") {
+      const typeKey: "floatplane" | "cv_recon" | "cv_fighter" | "cv_torpedo" = ctx.isFloatplane
+        ? "floatplane"
+        : ctx.aircraftKind === "Fighter"
+          ? "cv_fighter"
+          : ctx.aircraftKind === "Torpedo"
+            ? "cv_torpedo"
+            : "cv_recon";
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 3 }}>
+            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC" }}>
+              ✈ {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
+            </span>
+            <span
+              style={{
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: "0 4px",
+                border: `1px solid ${ctx.isEnemy ? "rgba(248,113,113,0.6)" : "rgba(56,189,248,0.6)"}`,
+                color: ctx.isEnemy ? "#FECACA" : "#BAE6FD",
+              }}
+            >
+              {ctx.isEnemy ? dict.aircraftTooltipMeta.enemySide : dict.aircraftTooltipMeta.friendlySide}
+            </span>
+          </div>
+          <div style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "#E2E8F0", marginBottom: 3 }}>
+            {dict.aircraftTooltipMeta.missionLabel}: {ctx.missionTag} · {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
+            {ctx.enduranceTurns !== undefined ? ` · ${dict.aircraftTooltipMeta.enduranceLabel}: ${ctx.enduranceTurns}T` : ""}
+            {ctx.reconRadius !== undefined && ctx.reconRadius > 0 ? ` · ${dict.aircraftTooltipMeta.radiusLabel}: ${ctx.reconRadius}${dict.hexUnit}` : ""}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#CBD5E1" }}>
+            {dict.aircraftTypeEffects[typeKey]}
+          </div>
+        </div>
+      );
+    }
+    if (ctx.kind === "terrain") {
+      const terrainColor =
+        ctx.terrain === "HighIsland"
+          ? "#FDE68A"
+          : ctx.terrain === "LowIsland"
+            ? "#D9F99D"
+            : ctx.terrain === "Shoal"
+              ? "#67E8F9"
+              : "#93C5FD";
+      return (
+        <div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, marginBottom: 2 }}>
+            <span style={{ fontWeight: 800, color: terrainColor }}>
+              {dict.terrain[ctx.terrain] ?? ctx.terrain}
+            </span>
+            <span style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#94A3B8" }}>
+              ({ctx.hex.q}, {ctx.hex.r})
+            </span>
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
+            {dict.terrainEffects[ctx.terrain]}
+          </div>
+          {ctx.inSquall && (
+            <div style={{ marginTop: 3, fontSize: 10, color: "#7DD3FC" }}>
+              ⛆ {dict.terrainOverlayEffects.squall}
+            </div>
+          )}
+          {ctx.smokeDensity && (
+            <div style={{ marginTop: 2, fontSize: 10, color: "#CBD5E1" }}>
+              ≡ {ctx.smokeDensity === "Dense" ? dict.terrainOverlayEffects.smokeHeavy : dict.terrainOverlayEffects.smokeLight}
+            </div>
+          )}
+        </div>
+      );
+    }
     if (ctx.kind === "air") {
       const warnText = ctx.entersInnerAa
         ? dict.airAaWarnInner
@@ -2970,51 +3086,132 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             })()}
           </div>
           {view ? (
-            <button
-              type="button"
-              className={`weather-hud-pill${showMetChart ? " active" : ""}`}
-              onClick={() => setShowMetChart((v) => !v)}
-              data-hint-title={dict.metChartTitle}
-              data-hint={dict.uiHints.weatherPill}
-              data-hint-pos="bottom"
+            <div
+              className="weather-hud-wrap"
+              onMouseEnter={() => setWeatherPopoverOpen(true)}
+              onMouseLeave={() => setWeatherPopoverOpen(false)}
             >
-              <span>
-                {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
-                {dict.weather[view.weather] ?? view.weather}
-              </span>
-              <span style={{ color: "#9FE8FF" }}>
-                {dict.bearings[String(view.wind_dir)] ?? view.wind_dir} {"▮".repeat(Math.max(1, Math.min(3, view.wind_strength ?? 1)))}
-              </span>
-              {(view.detailed_forecast?.length ?? 0) > 0 && (
-                <span className="weather-hud-mini-seq">
-                  {(view.detailed_forecast ?? []).slice(0, 4).map((fc) => {
-                    const icon =
-                      fc.weather === "Clear"
-                        ? "☀"
-                        : fc.weather === "LightMist"
-                          ? "≡"
-                          : fc.weather === "DenseFog"
-                            ? "▓"
-                            : fc.weather === "Rain"
-                              ? "⛆"
-                              : fc.weather === "Rough"
-                                ? "≈"
-                                : fc.weather === "Night"
-                                  ? "☾"
-                                  : "?";
-                    return (
-                      <span
-                        key={fc.turn}
-                        className="weather-hud-mini-dot"
-                        title={`T+${fc.turn - view.turn}: ${fc.weather ? (dict.weather[fc.weather] ?? fc.weather) : (dict.timeOfDay[fc.time_of_day] ?? fc.time_of_day)} (${fc.confidence_pct}%)`}
-                      >
-                        {icon}
-                      </span>
-                    );
-                  })}
+              <button
+                type="button"
+                className={`weather-hud-pill${showMetChart ? " active" : ""}`}
+                onClick={() => {
+                  setWeatherPopoverOpen(false);
+                  setShowMetChart((v) => !v);
+                }}
+              >
+                <span>
+                  {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
+                  {dict.weather[view.weather] ?? view.weather}
                 </span>
-              )}
-            </button>
+                <span style={{ color: "#9FE8FF" }}>
+                  {dict.bearings[String(view.wind_dir)] ?? view.wind_dir} {"▮".repeat(Math.max(1, Math.min(3, view.wind_strength ?? 1)))}
+                </span>
+                {(view.detailed_forecast?.length ?? 0) > 0 && (
+                  <span className="weather-hud-mini-seq">
+                    {(view.detailed_forecast ?? []).slice(0, 4).map((fc) => {
+                      const icon =
+                        fc.weather === "Clear"
+                          ? "☀"
+                          : fc.weather === "LightMist"
+                            ? "≡"
+                            : fc.weather === "DenseFog"
+                              ? "▓"
+                              : fc.weather === "Rain"
+                                ? "⛆"
+                                : fc.weather === "Rough"
+                                  ? "≈"
+                                  : fc.weather === "Night"
+                                    ? "☾"
+                                    : "?";
+                      return (
+                        <span
+                          key={fc.turn}
+                          className="weather-hud-mini-dot"
+                          title={`T+${fc.turn - view.turn}: ${fc.weather ? (dict.weather[fc.weather] ?? fc.weather) : (dict.timeOfDay[fc.time_of_day] ?? fc.time_of_day)} (${fc.confidence_pct}%)`}
+                        >
+                          {icon}
+                        </span>
+                      );
+                    })}
+                  </span>
+                )}
+              </button>
+              {weatherPopoverOpen && !showMetChart && (() => {
+                const fx = computeCombinedWeatherEffects(view.weather, view.time_of_day ?? "Day");
+                const fmtPct = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v * 100)}%`;
+                const airOpsText =
+                  !fx.allowCarrierLaunch && !fx.allowFloatplaneLaunch
+                    ? dict.weatherEffectsLabels.airOpsGrounded
+                    : !fx.allowCarrierLaunch
+                      ? dict.weatherEffectsLabels.airOpsFloatOnly
+                      : !fx.allowTorpedoPlanes
+                        ? dict.weatherEffectsLabels.airOpsNoTorp
+                        : dict.weatherEffectsLabels.airOpsOpen;
+                return (
+                  <div className="weather-hud-popover" role="tooltip">
+                    <div className="cp-meter-popover-title">
+                      {dict.weatherEffectsLabels.title} · {dict.timeOfDay[fx.effectiveTime]} / {dict.weather[fx.effectiveWeather]}
+                    </div>
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.visibility}</span>
+                      <strong>{fx.baseVisHex} {dict.hexUnit}</strong>
+                    </div>
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.gunnery}</span>
+                      <strong style={{ color: fx.gunAccMod < 0 ? "#FCA5A5" : "#86EFAC" }}>{fmtPct(fx.gunAccMod)}</strong>
+                    </div>
+                    {fx.ddGunAccMod !== fx.gunAccMod && (
+                      <div className="weather-hud-popover-row">
+                        <span>{dict.weatherEffectsLabels.ddGunnery}</span>
+                        <strong style={{ color: "#FCA5A5" }}>{fmtPct(fx.ddGunAccMod)}</strong>
+                      </div>
+                    )}
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.airOps}</span>
+                      <strong style={{ color: fx.allowFloatplaneLaunch ? "#FDE68A" : "#FCA5A5" }}>{airOpsText}</strong>
+                    </div>
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.airReconMult}</span>
+                      <strong>{Math.round(fx.airReconMult * 100)}%</strong>
+                    </div>
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.torpSpot}</span>
+                      <strong>{fx.torpedoSpotShipHex} / {fx.torpedoSpotAirHex} {dict.hexUnit}</strong>
+                    </div>
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.fireExposure}</span>
+                      <strong>+{fx.fireFlashBonusHex} / +{fx.fireBurningBonusHex} {dict.hexUnit}</strong>
+                    </div>
+                    {fx.smokeDurationDelta !== 0 && (
+                      <div className="weather-hud-popover-row">
+                        <span>{dict.weatherEffectsLabels.smokeDuration}</span>
+                        <strong>{fx.smokeDurationDelta > 0 ? `+${fx.smokeDurationDelta}` : fx.smokeDurationDelta} T</strong>
+                      </div>
+                    )}
+                    {fx.fireDcMult !== 1 && (
+                      <div className="weather-hud-popover-row">
+                        <span>{dict.weatherEffectsLabels.fireDc}</span>
+                        <strong style={{ color: "#86EFAC" }}>×{fx.fireDcMult.toFixed(2)}</strong>
+                      </div>
+                    )}
+                    <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.windDrift}</span>
+                      <strong style={{ color: "#9FE8FF" }}>
+                        {dict.bearings[String(view.wind_dir)] ?? view.wind_dir} {"▮".repeat(Math.max(1, Math.min(3, view.wind_strength ?? 1)))}
+                      </strong>
+                    </div>
+                    {fx.torpedoRoughDeviation && (
+                      <div className="weather-hud-popover-warn">
+                        ⚠ {dict.weatherEffectsLabels.torpRoughWarn}
+                      </div>
+                    )}
+                    <div className="weather-hud-popover-foot">
+                      {dict.weatherEffectsLabels.clickForChart}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
           ) : (
             <span>
               {dict.weatherLabel}: <strong>—</strong>
@@ -3222,6 +3419,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {turnWeatherBanner && (
+            <TurnWeatherOverlay
+              key={turnWeatherBanner.nonce}
+              transition={turnWeatherBanner}
+              dict={dict}
+            />
           )}
 
           {view && (
@@ -4953,7 +5158,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         }}
                       >
                         <div className="between" style={{ marginBottom: 4, gap: 6 }}>
-                          <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                          <span
+                            style={{ fontSize: 11, fontWeight: 700, color: "#183046", cursor: "help" }}
+                            data-hint-title={dict.aircraftTypeNames.floatplane}
+                            data-hint={dict.aircraftTypeEffects.floatplane}
+                            data-hint-pos="left"
+                          >
                             {dict.floatplanePanelTitle}
                           </span>
                           <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
@@ -4976,7 +5186,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 .replace("{used}", String(queued.length))
                                 .replace("{cap}", String(catapultCap))}
                             </span>
-                            <span className="mono" style={{ fontSize: 10, color: "#4A6572" }}>
+                            <span
+                              className="mono"
+                              data-hint-title={dict.aircraftTypeNames.floatplane}
+                              data-hint={dict.aircraftTypeEffects.floatplane}
+                              data-hint-pos="left"
+                              style={{ fontSize: 10, color: "#4A6572", cursor: "help" }}
+                            >
                               ✈ {availFp}/{selectedShip.design.floatplanes}
                             </span>
                           </div>
@@ -4988,8 +5204,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={f.id}
                                 className="mono"
-                                data-hint-title={dict.floatplanePanelTitle}
-                                data-hint={dict.uiHints.airborneChip}
+                                data-hint-title={dict.aircraftTypeNames.floatplane}
+                                data-hint={`${dict.aircraftTypeEffects.floatplane}\n${dict.uiHints.airborneChip}`}
                                 data-hint-pos="left"
                                 style={{
                                   fontSize: 9.5,
@@ -5006,8 +5222,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={`fp-rearm-${idx}`}
                                 className="mono"
-                                data-hint-title={dict.floatplanePanelTitle}
-                                data-hint={dict.uiHints.rearmingChip}
+                                data-hint-title={dict.aircraftTypeNames.floatplane}
+                                data-hint={`${dict.aircraftTypeEffects.floatplane}\n${dict.uiHints.rearmingChip}`}
                                 data-hint-pos="left"
                                 style={{
                                   fontSize: 9.5,
@@ -5381,50 +5597,65 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           marginBottom: 6,
                         }}
                       >
-                        {squadrons.map((sq) => (
-                          <div key={sq.kind} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, fontSize: 10 }}>
-                            <span style={{ fontWeight: 700, color: "#183046", minWidth: 52 }}>{sq.label}</span>
-                            <span className="mono" style={{ color: sq.ready > 0 ? "#166534" : "#7B8F9E", fontWeight: 700 }}>
-                              ×{sq.ready}
-                            </span>
-                            {sq.air.map((f) => (
+                        {squadrons.map((sq) => {
+                          const typeKey =
+                            sq.kind === "Fighter"
+                              ? "cv_fighter"
+                              : sq.kind === "Torpedo"
+                                ? "cv_torpedo"
+                                : "cv_recon";
+                          return (
+                            <div key={sq.kind} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, fontSize: 10 }}>
                               <span
-                                key={f.id}
-                                className="mono"
-                                data-hint-title={sq.label}
-                                data-hint={dict.uiHints.airborneChip}
+                                style={{ fontWeight: 700, color: "#183046", minWidth: 52, cursor: "help" }}
+                                data-hint-title={dict.aircraftTypeNames[typeKey]}
+                                data-hint={dict.aircraftTypeEffects[typeKey]}
                                 data-hint-pos="left"
-                                style={{
-                                  fontSize: 9,
-                                  padding: "0 4px",
-                                  borderRadius: 3,
-                                  background: "#0F2537",
-                                  color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
-                                }}
                               >
-                                #{f.id} {f.endurance_turns}T {f.strength}/{f.max_strength ?? 3}
+                                {sq.label}
                               </span>
-                            ))}
-                            {sq.rearm.map((rem, idx) => (
-                              <span
-                                key={`${sq.kind}-rearm-${idx}`}
-                                className="mono"
-                                data-hint-title={sq.label}
-                                data-hint={dict.uiHints.rearmingChip}
-                                data-hint-pos="left"
-                                style={{
-                                  fontSize: 9,
-                                  padding: "0 4px",
-                                  borderRadius: 3,
-                                  background: "#FBF3DE",
-                                  color: "#7C5A08",
-                                }}
-                              >
-                                {dict.airRearmingChip.replace("{turns}", String(rem))}
+                              <span className="mono" style={{ color: sq.ready > 0 ? "#166534" : "#7B8F9E", fontWeight: 700 }}>
+                                ×{sq.ready}
                               </span>
-                            ))}
-                          </div>
-                        ))}
+                              {sq.air.map((f) => (
+                                <span
+                                  key={f.id}
+                                  className="mono"
+                                  data-hint-title={dict.aircraftTypeNames[typeKey]}
+                                  data-hint={`${dict.aircraftTypeEffects[typeKey]}\n${dict.uiHints.airborneChip}`}
+                                  data-hint-pos="left"
+                                  style={{
+                                    fontSize: 9,
+                                    padding: "0 4px",
+                                    borderRadius: 3,
+                                    background: "#0F2537",
+                                    color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
+                                  }}
+                                >
+                                  #{f.id} {f.endurance_turns}T {f.strength}/{f.max_strength ?? 3}
+                                </span>
+                              ))}
+                              {sq.rearm.map((rem, idx) => (
+                                <span
+                                  key={`${sq.kind}-rearm-${idx}`}
+                                  className="mono"
+                                  data-hint-title={dict.aircraftTypeNames[typeKey]}
+                                  data-hint={`${dict.aircraftTypeEffects[typeKey]}\n${dict.uiHints.rearmingChip}`}
+                                  data-hint-pos="left"
+                                  style={{
+                                    fontSize: 9,
+                                    padding: "0 4px",
+                                    borderRadius: 3,
+                                    background: "#FBF3DE",
+                                    color: "#7C5A08",
+                                  }}
+                                >
+                                  {dict.airRearmingChip.replace("{turns}", String(rem))}
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })}
                       </div>
 
                       {/* Beneficiary selector for CV Artillery Spotting */}

@@ -709,4 +709,53 @@ export interface TranslationDict {
   vpFlagshipCvBonusTag: string;
   vpMerchantLabel: string;
   vpFogCaveatNote: string;
+  // Aircraft / Terrain / Weather hover effects & turn-start weather transition banner
+  aircraftTypeNames: Record<"floatplane" | "cv_recon" | "cv_fighter" | "cv_torpedo", string>;
+  aircraftTypeEffects: Record<"floatplane" | "cv_recon" | "cv_fighter" | "cv_torpedo", string>;
+  aircraftTooltipMeta: {
+    friendlySide: string;
+    enemySide: string;
+    strengthLabel: string;
+    enduranceLabel: string;
+    radiusLabel: string;
+    missionLabel: string;
+  };
+  terrainEffects: Record<"DeepWater" | "Shoal" | "LowIsland" | "HighIsland", string>;
+  terrainOverlayEffects: {
+    squall: string;
+    smokeLight: string;
+    smokeHeavy: string;
+  };
+  weatherEffectsLabels: {
+    title: string;
+    visibility: string;
+    gunnery: string;
+    ddGunnery: string;
+    airOps: string;
+    airReconMult: string;
+    torpSpot: string;
+    torpRoughWarn: string;
+    smokeDuration: string;
+    fireDc: string;
+    fireExposure: string;
+    windDrift: string;
+    clickForChart: string;
+    airOpsOpen: string;
+    airOpsNoTorp: string;
+    airOpsFloatOnly: string;
+    airOpsGrounded: string;
+  };
+  turnWeatherBanner: {
+    turnBadge: string;
+    openingTag: string;
+    shiftedTag: string;
+    persistedTag: string;
+    timeChangedTag: string;
+    windChangedTag: string;
+    prevLabel: string;
+    currLabel: string;
+    summaryVis: string;
+    summaryGun: string;
+    summaryAir: string;
+  };
 }
