@@ -66,6 +66,7 @@ import {
   type TorpedoMountGroupKey,
 } from "../canvas/tacticalPreview";
 import { ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
+import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { TutorialOverlay } from "../components/TutorialOverlay";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
@@ -2571,9 +2572,27 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         fontSize: 12,
                       }}
                     >
-                      <div className="between">
-                        <strong>{s.design.name}</strong>
-                        <div className="row" style={{ gap: 4 }}>
+                      <div className="between" style={{ gap: 6 }}>
+                        <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                          <ShipPixelPortrait
+                            hull={s.design.hull}
+                            variant="thumbnail"
+                            faction={s.is_merchant ? "merchant" : s.side === 0 ? "blue" : "red"}
+                            flagship={s.is_flagship}
+                            fireStacks={s.fire_stacks}
+                            floodingSeverity={s.flooding_severity}
+                          />
+                          <strong
+                            style={{
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {s.design.name}
+                          </strong>
+                        </div>
+                        <div className="row" style={{ gap: 4, flexShrink: 0 }}>
                           {phaseKind === "interrupt" && queuedEmerg && (
                             <span className="badge badge-crimson" style={{ fontSize: 9 }}>!</span>
                           )}
