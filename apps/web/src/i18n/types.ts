@@ -398,4 +398,76 @@ export interface TranslationDict {
   coordDcHint: string;
   coordEmergBlockedDc: string;
   coordEmergBlockedConc: string;
+  actionHints: {
+    telegraphHeader: string;
+    telegraphOptions: Record<"Stop" | "Slow" | "Half" | "Full" | "Flank", string>;
+    turnHeader: string;
+    turnOptions: Record<"None" | "Left" | "Right", string>;
+    primaryTarget: string;
+    shellPrefHeader: string;
+    shellPrefOptions: Record<"Auto" | "PreferAP" | "PreferHE", string>;
+    dcPriorityHeader: string;
+    dcPriorityOptions: Record<"Balanced" | "Flooding" | "Fire" | "PropulsionAndFc", string>;
+    ceaseFire: string;
+    emitSmoke: string;
+    salvoModes: Record<"FullSalvo" | "HalfSalvo", string>;
+    turretChip: string;
+    secondaryStances: Record<"Auto" | "PriorityTarget" | "HoldFire", string>;
+    secondaryTarget: string;
+    secondaryPickBtn: string;
+    torpAimBtn: string;
+    torpSalvoModes: Record<"SingleMount" | "FullBroadside", string>;
+    torpSpreadModes: Record<"Narrow" | "Wide", string>;
+    torpSpeedSettings: Record<"Standard" | "HighSpeed", string>;
+    torpPulse: string;
+    torpClearBtn: string;
+    torpMountArc: Record<
+      "Centerline" | "Port" | "Starboard" | "SubmergedPort" | "SubmergedStarboard",
+      string
+    >;
+    airRecon: string;
+    airCap: string;
+    airStrike: string;
+    airCancel: string;
+    starShellFire: string;
+    coordDcPush: string;
+    coordConcFire: string;
+    coordTorpWall: string;
+    coordConfirmBtn: string;
+    coordCancelBtn: string;
+    submitOrdersBtn: string;
+    forfeitBtn: string;
+    returnLobbyBtn: string;
+    combatLogToggle: string;
+    emergencyPort: string;
+    emergencyStarboard: string;
+    emergencyAccel: string;
+    emergencyDecel: string;
+    emergencyPopSmoke: string;
+    emergencyShiftFire: string;
+    emergencyCeaseFire: string;
+    emergencyShiftTarget: string;
+    emergencyTorpedo: string;
+    emergencyClearShip: string;
+    submitInterruptBtn: string;
+    holdOrdersBtn: string;
+    equipment: Record<
+      | "met_station"
+      | "anti_flash"
+      | "enhanced_fc"
+      | "floatplane_rig"
+      | "heavy_smoke"
+      | "torp_reload"
+      | "star_shells"
+      | "torp_bulge"
+      | "fleet_radio",
+      string
+    >;
+    flagship: string;
+    beltArmor: string;
+    deckArmor: string;
+    scenarios: Record<"meeting" | "convoy" | "breakthrough" | "sea_control", string>;
+    casualQueue: string;
+    rankedQueue: string;
+  };
 }

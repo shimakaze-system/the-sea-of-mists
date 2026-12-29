@@ -7,6 +7,7 @@ import type {
   ShipBlueprintConfig,
   UserProfile,
 } from "@som/protocol";
+import { buildSelectHint } from "../components/ActionHintTooltip";
 import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
 import { formatCountdown, loadLocalBlueprints } from "../lib/storage";
@@ -325,7 +326,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           <p style={{ fontSize: 13, color: "#4A6572", marginTop: 0 }}>{dict.localPveDesc}</p>
 
           <div className="grid-2">
-            <div className="field">
+            <div
+              className="field"
+              data-hint-title={dict.scenarioLabel}
+              data-hint={buildSelectHint(
+                dict.scenarioLabel,
+                ["meeting", "convoy", "breakthrough", "sea_control"] as const,
+                (pveScenario as "meeting" | "convoy" | "breakthrough" | "sea_control"),
+                dict.scenarios,
+                dict.actionHints.scenarios,
+              )}
+              data-hint-pos="top"
+            >
               <label className="label">{dict.scenarioLabel}</label>
               <select
                 className="select"
@@ -473,13 +485,25 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </div>
           ) : (
             <div className="row" style={{ marginTop: 14 }}>
-              <button className="btn btn-navy" onClick={() => handleStartQueue("casual")}>
+              <button
+                className="btn btn-navy"
+                onClick={() => handleStartQueue("casual")}
+                data-hint-title={dict.casualQueueBtn}
+                data-hint={dict.actionHints.casualQueue}
+                data-hint-pos="top"
+              >
                 {dict.casualQueueBtn}
               </button>
               <button
                 className="btn btn-primary"
                 onClick={() => handleStartQueue("ranked")}
-                title={user?.is_guest ? dict.rankedRequiresPasskey : ""}
+                data-hint-title={dict.rankedQueueBtn}
+                data-hint={
+                  user?.is_guest
+                    ? `${dict.actionHints.rankedQueue}\n⚠ ${dict.rankedRequiresPasskey}`
+                    : dict.actionHints.rankedQueue
+                }
+                data-hint-pos="top"
               >
                 {dict.rankedQueueBtn}
               </button>
@@ -643,7 +667,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               />
             </div>
             <div className="grid-2">
-              <div className="field">
+              <div
+                className="field"
+                data-hint-title={dict.scenarioLabel}
+                data-hint={buildSelectHint(
+                  dict.scenarioLabel,
+                  ["meeting", "convoy", "breakthrough", "sea_control"] as const,
+                  (roomScenario as "meeting" | "convoy" | "breakthrough" | "sea_control"),
+                  dict.scenarios,
+                  dict.actionHints.scenarios,
+                )}
+                data-hint-pos="top"
+              >
                 <label className="label">{dict.scenarioLabel}</label>
                 <select
                   className="select"

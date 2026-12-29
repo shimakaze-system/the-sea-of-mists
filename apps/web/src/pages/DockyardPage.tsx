@@ -396,7 +396,13 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   </select>
                 </div>
                 <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
-                  <label className="row" style={{ fontSize: 13, cursor: "pointer", paddingBottom: 6 }}>
+                  <label
+                    className="row"
+                    style={{ fontSize: 13, cursor: "pointer", paddingBottom: 6 }}
+                    data-hint-title={dict.flagshipLabel}
+                    data-hint={dict.actionHints.flagship}
+                    data-hint-pos="top"
+                  >
                     <input
                       type="checkbox"
                       checked={selectedShip.flagship}
@@ -408,7 +414,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               </div>
 
               <div className="grid-2">
-                <div className="field">
+                <div
+                  className="field"
+                  data-hint-title={dict.beltArmorLabel}
+                  data-hint={dict.actionHints.beltArmor}
+                  data-hint-pos="top"
+                >
                   <label className="label">
                     {dict.beltArmorLabel}: {selectedHull.belt_armor_mm + selectedShip.belt_delta_mm} mm
                   </label>
@@ -424,7 +435,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     }
                   />
                 </div>
-                <div className="field">
+                <div
+                  className="field"
+                  data-hint-title={dict.deckArmorLabel}
+                  data-hint={dict.actionHints.deckArmor}
+                  data-hint-pos="top"
+                >
                   <label className="label">
                     {dict.deckArmorLabel}: {selectedHull.deck_armor_mm + selectedShip.deck_delta_mm} mm
                   </label>
@@ -451,11 +467,16 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     .filter((eq) => eq.allowed_classes.includes(selectedHull.ship_class))
                     .map((eq) => {
                       const checked = selectedShip.equipment_ids.includes(eq.id);
+                      const eqHint = dict.actionHints.equipment[eq.id as keyof typeof dict.actionHints.equipment];
                       return (
                         <label
                           key={eq.id}
                           className="badge badge-fog"
                           style={{ cursor: "pointer", gap: 4 }}
+                          data-hint-title={dict.equipment[eq.id] ?? eq.name}
+                          data-hint-tag={`+${eq.tp_cost} ${dict.tpUnit}`}
+                          data-hint={eqHint}
+                          data-hint-pos="top"
                         >
                           <input
                             type="checkbox"
