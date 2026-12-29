@@ -11,7 +11,7 @@ export function formatRecord(dict: TranslationDict, wins: number, losses: number
   return `${wins}${dict.winAbbr} / ${losses}${dict.lossAbbr} / ${draws}${dict.drawAbbr}`;
 }
 
-function interpolate(template: string, vars: Record<string, string | number>): string {
+export function interpolate(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (match, key) =>
     key in vars ? String(vars[key]) : match,
   );
@@ -70,6 +70,11 @@ export function formatInterruptTrigger(
 
 export function formatEmergencyActionLabel(dict: TranslationDict, action: EmergencyAction): string {
   if (action === "PopSmoke") return dict.emergencyPopSmoke;
+  if (action === "ExtinguishSearchlight") return dict.emergencyExtinguishLight;
+  if ("SweepSearchlight" in action) {
+    const bearing = dict.bearings12[String(action.SweepSearchlight.dir)] ?? String(action.SweepSearchlight.dir);
+    return `${dict.emergencySweepLight} (${bearing})`;
+  }
   if ("Turn" in action) {
     return action.Turn === "Left" ? dict.emergencyPort : dict.emergencyStarboard;
   }
@@ -114,6 +119,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "torpedo_dud":
     case "torpedo_wall_ship_canceled":
     case "star_shell":
+    case "searchlight_toggled":
       return "torpedo";
     case "emergency_order":
     case "formation_detached":
@@ -167,6 +173,15 @@ export function formatPulseEvent(
         ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
         radius: p.radius,
       });
+    case "searchlight_toggled": {
+      const ship = resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies);
+      if (p.on) {
+        const bearing =
+          p.dir != null ? (dict.bearings12[String(p.dir)] ?? String(p.dir)) : "—";
+        return interpolate(dict.logEvents.searchlight_toggled_on, { ship, bearing });
+      }
+      return interpolate(dict.logEvents.searchlight_toggled_off, { ship });
+    }
     case "emergency_order":
       return interpolate(dict.logEvents.emergency_order, {
         side: p.side === 0 ? dict.blueSide : dict.redSide,

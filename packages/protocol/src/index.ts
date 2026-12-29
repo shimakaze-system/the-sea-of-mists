@@ -568,6 +568,8 @@ export interface ShipState {
   smoke_turns_left: number;
   star_shells_left: number;
   illuminated_turns: number;
+  searchlight_on?: boolean;
+  searchlight_dir?: number;
   floatplanes_left: number;
   recon_flights_left: number;
   torpedo_flights_left: number;
@@ -581,6 +583,22 @@ export interface ShipState {
   emergency_used_pulse?: number | null;
   emergency_telegraph_used_turn?: boolean;
   turned_sharply_this_turn?: boolean;
+}
+
+export interface StarShellZone {
+  id: number;
+  owner_side: number;
+  center: Hex;
+  radius: number;
+  turns_left: number;
+}
+
+export interface SearchlightBeamView {
+  ship_id: number;
+  owner_side: number;
+  origin: Hex;
+  dir: number;
+  range_hex: number;
 }
 
 export interface SpottedEnemyView {
@@ -603,6 +621,10 @@ export interface SpottedEnemyView {
   heavy_draft?: boolean;
   destroyed_turret_labels?: string[];
   visible_attack_target?: number | null;
+  illuminated?: boolean;
+  searchlight_on?: boolean;
+  searchlight_dir?: number | null;
+  searchlight_range_hex?: number;
 }
 
 export interface ContactCueView {
@@ -619,6 +641,7 @@ export type InterruptTrigger =
 
 export type LogEventPayload =
   | { type: "star_shell"; ship_id: number; radius: number }
+  | { type: "searchlight_toggled"; ship_id: number; on: boolean; dir?: number | null }
   | { type: "emergency_order"; side: number; ship_id: number; action: EmergencyAction; cp_cost: number }
   | { type: "formation_detached"; ship_id: number }
   | { type: "convoy_escaped"; ship_id: number; ship_name: string; vp: number }
@@ -851,6 +874,8 @@ export interface PlayerView {
   spotted_enemy_torpedoes: [number, Hex, number][];
   spotted_torpedo_details?: SpottedTorpedoView[];
   smoke_cells: [Hex, CoverDensity][];
+  star_shell_zones?: StarShellZone[];
+  searchlight_beams?: SearchlightBeamView[];
   interrupt_pending_for_me: boolean;
   my_interrupt_triggers: InterruptTrigger[];
   events: PulseEvent[];
@@ -883,6 +908,8 @@ export interface GodView {
   torpedoes: TorpedoSpread[];
   flights: AirFlight[];
   smoke_cells: [Hex, CoverDensity][];
+  star_shell_zones?: StarShellZone[];
+  searchlight_beams?: SearchlightBeamView[];
   events: PulseEvent[];
   stats: BattleStats;
 }
@@ -909,6 +936,8 @@ export interface ShipOrder {
   launch_air?: AirMission | null;
   launch_air_missions?: AirMission[];
   fire_star_shell?: Hex | null;
+  searchlight_on?: boolean | null;
+  searchlight_dir?: number | null;
 }
 
 export type CoordinatedAction =
@@ -934,7 +963,9 @@ export type EmergencyAction =
   | { ChangeTelegraph: Telegraph }
   | "PopSmoke"
   | { ShiftFire: number | null }
-  | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode; speed_setting?: TorpedoSpeedSetting } };
+  | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode; speed_setting?: TorpedoSpeedSetting } }
+  | "ExtinguishSearchlight"
+  | { SweepSearchlight: { dir: number } };
 
 export interface EmergencyOrder {
   ship_id: number;

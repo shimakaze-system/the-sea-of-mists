@@ -23,7 +23,11 @@ const ENEMIES: SpottedEnemyView[] = [
 
 const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "star_shell", ship_id: 1, radius: 3 },
+  { type: "searchlight_toggled", ship_id: 1, on: true, dir: 3 },
+  { type: "searchlight_toggled", ship_id: 1, on: false, dir: null },
   { type: "emergency_order", side: 0, ship_id: 1, action: { Turn: "Left" }, cp_cost: 1 },
+  { type: "emergency_order", side: 0, ship_id: 1, action: "ExtinguishSearchlight", cp_cost: 0 },
+  { type: "emergency_order", side: 0, ship_id: 1, action: { SweepSearchlight: { dir: 3 } }, cp_cost: 1 },
   { type: "formation_detached", ship_id: 1 },
   { type: "convoy_escaped", ship_id: 4, ship_name: "SS Liberty", vp: 120 },
   { type: "breakthrough_escaped", ship_id: 1, ship_name: "HMS Warspite" },

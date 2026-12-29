@@ -184,6 +184,7 @@ export function canEmergencyTurnNow(ship: ShipState): boolean {
 }
 
 export function emergencyActionCpCost(action: EmergencyAction): number {
+  if (action === "ExtinguishSearchlight") return 0;
   if (typeof action === "object" && "EmergencyTorpedo" in action) return 2;
   return 1;
 }
@@ -902,7 +903,7 @@ export interface EmergencyMenuOption {
   action: EmergencyAction | null;
   cpCost: number;
   enabled: boolean;
-  disabledReason?: "cp" | "turn" | "telegraph_used" | "no_smoke" | "no_torpedo";
+  disabledReason?: "cp" | "turn" | "telegraph_used" | "no_smoke" | "no_torpedo" | "illumination";
 }
 
 export function computeEmergencyOptions(
@@ -910,6 +911,8 @@ export function computeEmergencyOptions(
   currentCp: number,
   plannedOtherCp: number,
   catalog: CatalogData,
+  weather?: WeatherKind,
+  timeOfDay?: TimeOfDay,
 ): {
   canPort: EmergencyMenuOption;
   canStarboard: EmergencyMenuOption;
@@ -918,6 +921,8 @@ export function computeEmergencyOptions(
   canSmoke: EmergencyMenuOption;
   canShiftFire: EmergencyMenuOption;
   canTorpedo: EmergencyMenuOption;
+  canExtinguishSearchlight: EmergencyMenuOption;
+  canSweepSearchlight: EmergencyMenuOption;
 } {
   const availCp = Math.max(0, currentCp - plannedOtherCp);
   const turnOk = canEmergencyTurnNow(ship);
@@ -927,6 +932,12 @@ export function computeEmergencyOptions(
   const torpDef = findShipTorpedoDef(ship, catalog);
   const shutdown = ship.fire_stacks >= 4 || ship.dc_boost_this_turn;
   const hasTorp = ship.torpedo_salvos_left > 0 && torpDef !== null && !shutdown;
+  const hasSearchlight = !ship.is_merchant && ship.design.hull.ship_class !== "CV";
+  const superstructureDamaged = (ship.zone_hp?.[2] ?? 100) <= 25;
+  const illumAllowed =
+    weather != null &&
+    weather !== "DenseFog" &&
+    ((timeOfDay != null && timeOfDay !== "Day") || weather === "Night");
 
   const makeTurn = (dir: TurnCmd, id: string): EmergencyMenuOption => {
     const cost = 1;
@@ -968,6 +979,22 @@ export function computeEmergencyOptions(
       : availCp < 2
         ? { id: "torpedo", action: null, cpCost: 2, enabled: false, disabledReason: "cp" }
         : { id: "torpedo", action: null, cpCost: 2, enabled: true },
+    canExtinguishSearchlight:
+      !ship.searchlight_on || shutdown
+        ? {
+            id: "extinguish_light",
+            action: "ExtinguishSearchlight",
+            cpCost: 0,
+            enabled: false,
+            disabledReason: "illumination",
+          }
+        : { id: "extinguish_light", action: "ExtinguishSearchlight", cpCost: 0, enabled: true },
+    canSweepSearchlight:
+      !hasSearchlight || superstructureDamaged || shutdown || !illumAllowed
+        ? { id: "sweep_light", action: null, cpCost: 1, enabled: false, disabledReason: "illumination" }
+        : availCp < 1
+          ? { id: "sweep_light", action: null, cpCost: 1, enabled: false, disabledReason: "cp" }
+          : { id: "sweep_light", action: null, cpCost: 1, enabled: true },
   };
 }
 
@@ -1004,6 +1031,10 @@ export function computeEmergencyPreview(
       originHex: { q: ship.pos.q, r: ship.pos.r },
       smokeHexes: ring,
     };
+  }
+
+  if (action === "ExtinguishSearchlight" || "SweepSearchlight" in action) {
+    return null;
   }
 
   if ("Turn" in action) {
@@ -1331,6 +1362,7 @@ export function estimateGunneryHit(
   terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
   squallCells?: ReadonlyArray<Hex>,
   timeOfDay?: TimeOfDay,
+  targetIlluminated?: boolean,
 ): GunneryHitEstimate {
   const rangeHex = hexDistance(attacker.pos, target.pos);
   const maxRangeHex = gun.max_range_hex;
@@ -1448,22 +1480,28 @@ export function estimateGunneryHit(
   }
 
   const base = baseRangeAccuracy(gun, rangeHex);
-  let weatherMod = weatherGunMod(weather, attacker.design.hull.ship_class);
+  const effWeather: WeatherKind = weather === "Night" ? "Clear" : weather;
+  const effTime: TimeOfDay =
+    targetIlluminated && effWeather !== "DenseFog"
+      ? "Day"
+      : weather === "Night"
+        ? "Night"
+        : timeOfDay ?? "Day";
+  let weatherMod = weatherGunMod(effWeather, attacker.design.hull.ship_class);
   const radarActive = Boolean(attacker.design.has_radar_fc) && attacker.fc_damage_turns === 0;
-  if (
-    radarActive &&
-    weatherMod < 0 &&
-    (weather === "LightMist" || weather === "DenseFog" || weather === "Rain" || weather === "Night")
-  ) {
-    weatherMod *= 0.4;
-  }
   let timeMod = 0;
-  if (timeOfDay === "Twilight") {
+  if (effTime === "Twilight") {
     timeMod = -0.08;
-  } else if (timeOfDay === "Night" && weather !== "Night") {
+  } else if (effTime === "Night") {
     timeMod = -0.25;
   }
-  if (radarActive && timeMod < 0) {
+  const combinedMod = weatherMod + timeMod;
+  if (
+    radarActive &&
+    combinedMod < 0 &&
+    (effTime !== "Day" || effWeather === "LightMist" || effWeather === "DenseFog" || effWeather === "Rain")
+  ) {
+    weatherMod *= 0.4;
     timeMod *= 0.4;
   }
 
@@ -2602,6 +2640,134 @@ export function buildTurnWeatherTransition(
     nonce,
   };
 }
+
+export type IlluminationBlockReasonKey =
+  | "day"
+  | "denseFog"
+  | "cvOrMerchant"
+  | "noAmmo"
+  | "superstructureDamaged"
+  | "severeFire"
+  | "dcBoost";
+
+export interface IlluminationStatusEvaluation {
+  illumOpsAllowed: boolean;
+  hasSearchlight: boolean;
+  starShellRange: number;
+  starShellRadius: number;
+  searchlightRange: number;
+  starShellBlockReasons: IlluminationBlockReasonKey[];
+  searchlightBlockReasons: IlluminationBlockReasonKey[];
+}
+
+export function evaluateIlluminationBlockReasons(
+  ship: ShipState,
+  weather: WeatherKind,
+  timeOfDay: TimeOfDay | undefined,
+  dcBoostPlanned = false,
+): IlluminationStatusEvaluation {
+  const effTime: TimeOfDay = weather === "Night" ? "Night" : (timeOfDay ?? "Day");
+  const isDenseFog = weather === "DenseFog";
+  const isDay = effTime === "Day";
+  const illumOpsAllowed = !isDay && !isDenseFog;
+  const isCvOrMerchant = ship.is_merchant || ship.design.hull.ship_class === "CV";
+  const enhanced = Boolean(ship.design.has_enhanced_illum);
+  const starShellRange = enhanced ? 14 : 12;
+  const starShellRadius = enhanced ? 3 : 2;
+  const searchlightRange = enhanced ? 9 : 7;
+  const superDamaged = (ship.zone_hp?.[2] ?? 100) <= 25;
+  const severeFire = ship.fire_stacks >= 4;
+  const dcBoost = ship.dc_boost_this_turn || dcBoostPlanned;
+
+  const starShellBlockReasons: IlluminationBlockReasonKey[] = [];
+  if (isCvOrMerchant) starShellBlockReasons.push("cvOrMerchant");
+  if (isDenseFog) starShellBlockReasons.push("denseFog");
+  else if (isDay) starShellBlockReasons.push("day");
+  if (!isCvOrMerchant && ship.star_shells_left <= 0) starShellBlockReasons.push("noAmmo");
+  if (severeFire) starShellBlockReasons.push("severeFire");
+  if (dcBoost) starShellBlockReasons.push("dcBoost");
+
+  const searchlightBlockReasons: IlluminationBlockReasonKey[] = [];
+  if (isCvOrMerchant) searchlightBlockReasons.push("cvOrMerchant");
+  if (isDenseFog) searchlightBlockReasons.push("denseFog");
+  else if (isDay) searchlightBlockReasons.push("day");
+  if (!isCvOrMerchant && superDamaged) searchlightBlockReasons.push("superstructureDamaged");
+  if (severeFire) searchlightBlockReasons.push("severeFire");
+  if (dcBoost) searchlightBlockReasons.push("dcBoost");
+
+  return {
+    illumOpsAllowed,
+    hasSearchlight: !isCvOrMerchant,
+    starShellRange,
+    starShellRadius,
+    searchlightRange,
+    starShellBlockReasons,
+    searchlightBlockReasons,
+  };
+}
+
+function hexPixelNorm(h: Hex): [number, number] {
+  return [1.5 * h.q, Math.sqrt(3) * (h.r + h.q / 2)];
+}
+
+/**
+ * Returns all hexes inside a 60° (±30.5°) compass searchlight cone from `origin`
+ * along `dir12` up to `rangeHex`, clipped by LowIsland/HighIsland and Dense smoke.
+ * Matches `som_core::spotting::in_searchlight_cone`.
+ */
+export function computeSearchlightConeHexes(
+  origin: Hex,
+  dir12: number,
+  rangeHex: number,
+  mapWidth: number,
+  mapHeight: number,
+  terrainMap: ReadonlyMap<string, TerrainKind> | null | undefined,
+  smokeMap: ReadonlyMap<string, CoverDensity> | null | undefined,
+): Hex[] {
+  if (rangeHex <= 0) return [];
+  const normDir = ((dir12 % 12) + 12) % 12;
+  const beamDeg = normDir * 30;
+  const [x1, y1] = hexPixelNorm(origin);
+  const out: Hex[] = [];
+
+  for (let dq = -rangeHex; dq <= rangeHex; dq++) {
+    for (let dr = Math.max(-rangeHex, -dq - rangeHex); dr <= Math.min(rangeHex, -dq + rangeHex); dr++) {
+      if (dq === 0 && dr === 0) continue;
+      const target: Hex = { q: origin.q + dq, r: origin.r + dr };
+      if (!inMapBounds(target, mapWidth, mapHeight)) continue;
+      const dist = hexDistance(origin, target);
+      if (dist <= 0 || dist > rangeHex) continue;
+
+      const [x2, y2] = hexPixelNorm(target);
+      let targetDeg = (Math.atan2(x2 - x1, -(y2 - y1)) * 180) / Math.PI;
+      if (targetDeg < 0) targetDeg += 360;
+      let diff = Math.abs(targetDeg - beamDeg) % 360;
+      if (diff > 180) diff = 360 - diff;
+      if (diff > 30.5) continue;
+
+      const line = hexLineTo(origin, target);
+      let blocked = false;
+      for (let i = 0; i < line.length; i++) {
+        const h = line[i];
+        const key = `${h.q},${h.r}`;
+        const t = terrainMap?.get(key);
+        if (i < line.length - 1 && (t === "LowIsland" || t === "HighIsland")) {
+          blocked = true;
+          break;
+        }
+        if (smokeMap?.get(key) === "Dense") {
+          blocked = true;
+          break;
+        }
+      }
+      if (!blocked) {
+        out.push(target);
+      }
+    }
+  }
+  return out;
+}
+
 
 
 

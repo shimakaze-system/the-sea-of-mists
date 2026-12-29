@@ -215,6 +215,7 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
                 target_speed_hex: 2,
                 shell_pref: ShellPreference::Auto,
                 concentrated_fire: false,
+                target_illuminated: false,
             };
 
             let mut det_now = false;

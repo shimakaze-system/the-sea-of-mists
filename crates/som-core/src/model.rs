@@ -212,6 +212,10 @@ pub struct ShipState {
     pub smoke_turns_left: u8,
     pub star_shells_left: u8,
     pub illuminated_turns: u8,
+    #[serde(default)]
+    pub searchlight_on: bool,
+    #[serde(default)]
+    pub searchlight_dir: Dir12,
     pub floatplanes_left: u8,
     pub recon_flights_left: u8,
     pub torpedo_flights_left: u8,
@@ -290,7 +294,7 @@ impl ShipState {
         let fighter_flights_left = design.hull.carrier_fighter_flights;
         let is_flagship = design.is_flagship;
         let is_merchant = design.hull.ship_class == ShipClass::Merchant;
-        let star_shells_left = if is_merchant {
+        let star_shells_left = if is_merchant || design.hull.ship_class == ShipClass::CV {
             0
         } else if design.has_enhanced_illum {
             4
@@ -373,6 +377,8 @@ impl ShipState {
             smoke_turns_left: 0,
             star_shells_left,
             illuminated_turns: 0,
+            searchlight_on: false,
+            searchlight_dir: Dir12::from_facing(facing),
             floatplanes_left,
             recon_flights_left,
             torpedo_flights_left,
@@ -705,6 +711,26 @@ impl ShipState {
                 || (self.buoyancy / self.max_buoyancy.max(1.0)) < 0.30
                 || self.effective_max_speed() == 0)
     }
+
+    pub fn has_searchlight(&self) -> bool {
+        !self.is_merchant && self.design.hull.ship_class != ShipClass::CV
+    }
+
+    pub fn searchlight_range_hex(&self) -> u32 {
+        if self.design.has_enhanced_illum { 9 } else { 7 }
+    }
+
+    pub fn star_shell_range_hex(&self) -> u32 {
+        if self.design.has_enhanced_illum { 14 } else { 12 }
+    }
+
+    pub fn star_shell_radius(&self) -> u32 {
+        if self.design.has_enhanced_illum { 3 } else { 2 }
+    }
+
+    pub fn searchlight_damaged(&self) -> bool {
+        self.zone_hp[HullZone::Superstructure.index()] <= 25.0
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -756,6 +782,10 @@ pub struct ShipOrder {
     /// Optional night star-shell illumination target hex (Ch. 03 L73).
     #[serde(default)]
     pub fire_star_shell: Option<Hex>,
+    #[serde(default)]
+    pub searchlight_on: Option<bool>,
+    #[serde(default)]
+    pub searchlight_dir: Option<Dir12>,
 }
 
 fn default_turn_none() -> TurnCmd {
@@ -786,6 +816,8 @@ impl ShipOrder {
             launch_air: None,
             launch_air_missions: Vec::new(),
             fire_star_shell: None,
+            searchlight_on: None,
+            searchlight_dir: None,
         }
     }
 }
@@ -841,12 +873,17 @@ pub enum EmergencyAction {
         #[serde(default)]
         speed_setting: TorpedoSpeedSetting,
     },
+    ExtinguishSearchlight,
+    SweepSearchlight {
+        dir: Dir12,
+    },
 }
 
 impl EmergencyAction {
     pub const fn cp_cost(self) -> u32 {
         match self {
             EmergencyAction::EmergencyTorpedo { .. } => 2,
+            EmergencyAction::ExtinguishSearchlight => 0,
             _ => 1,
         }
     }
@@ -918,6 +955,12 @@ pub enum LogEventPayload {
     StarShell {
         ship_id: u32,
         radius: u32,
+    },
+    SearchlightToggled {
+        ship_id: u32,
+        on: bool,
+        #[serde(default)]
+        dir: Option<Dir12>,
     },
     EmergencyOrder {
         side: usize,
@@ -1186,6 +1229,24 @@ pub struct BattleStats {
     pub ships_disengaged: [u32; 2],
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarShellZone {
+    pub id: u32,
+    pub owner_side: usize,
+    pub center: Hex,
+    pub radius: u32,
+    pub turns_left: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchlightBeamView {
+    pub ship_id: u32,
+    pub owner_side: usize,
+    pub origin: Hex,
+    pub dir: Dir12,
+    pub range_hex: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BattleState {
     pub scenario_id: String,
@@ -1220,6 +1281,8 @@ pub struct BattleState {
     pub convoy_sunk_count: u32,
     pub cue_seed: u64,
     pub mist: MistField,
+    #[serde(default)]
+    pub star_shell_zones: Vec<StarShellZone>,
     pub sides: [SideState; 2],
     pub ships: Vec<ShipState>,
     pub torpedoes: Vec<TorpedoSpread>,
@@ -1257,6 +1320,14 @@ pub struct SpottedEnemyView {
     pub destroyed_turret_labels: Vec<String>,
     #[serde(default)]
     pub visible_attack_target: Option<u32>,
+    #[serde(default)]
+    pub illuminated: bool,
+    #[serde(default)]
+    pub searchlight_on: bool,
+    #[serde(default)]
+    pub searchlight_dir: Option<Dir12>,
+    #[serde(default)]
+    pub searchlight_range_hex: u32,
 }
 
 /// Fuzzy Tier 1 Contact Cue (no exact hex or ship class!).
@@ -1402,6 +1473,10 @@ pub struct PlayerView {
     #[serde(default)]
     pub spotted_torpedo_details: Vec<SpottedTorpedoView>,
     pub smoke_cells: Vec<(Hex, CoverDensity)>,
+    #[serde(default)]
+    pub star_shell_zones: Vec<StarShellZone>,
+    #[serde(default)]
+    pub searchlight_beams: Vec<SearchlightBeamView>,
     pub interrupt_pending_for_me: bool,
     pub my_interrupt_triggers: Vec<InterruptTrigger>,
     pub events: Vec<PulseEvent>,
@@ -1445,6 +1520,10 @@ pub struct GodView {
     pub torpedoes: Vec<TorpedoSpread>,
     pub flights: Vec<AirFlight>,
     pub smoke_cells: Vec<(Hex, CoverDensity)>,
+    #[serde(default)]
+    pub star_shell_zones: Vec<StarShellZone>,
+    #[serde(default)]
+    pub searchlight_beams: Vec<SearchlightBeamView>,
     pub events: Vec<PulseEvent>,
     pub stats: BattleStats,
 }

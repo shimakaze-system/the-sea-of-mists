@@ -6,10 +6,12 @@ import type {
   CoverDensity,
   Hex,
   IncomingWeatherWarning,
+  SearchlightBeamView,
   SecondaryStance,
   ShipState,
   SpottedEnemyFlightView,
   SpottedEnemyView,
+  StarShellZone,
   TerrainKind,
   TimeOfDay,
   TorpedoMountState,
@@ -39,6 +41,7 @@ import { useDraggable } from "../lib/useDraggable";
 import {
   canMountFireDir12,
   computeAirPreviewPath,
+  computeSearchlightConeHexes,
   computeTorpedoPreview,
   pickClosestReachableMove,
   type AirPreviewPath,
@@ -58,11 +61,14 @@ export type CanvasInteractionMode =
   | "secondary_target"
   | "air_hex"
   | "air_enemy"
+  | "star_shell"
+  | "searchlight"
   | "coord_conc_fire"
   | "coord_torp_wall"
   | "interrupt"
   | "interrupt_torpedo"
   | "interrupt_shift_fire"
+  | "interrupt_searchlight"
   | "view";
 
 export interface AirCommittedPreview {
@@ -143,6 +149,27 @@ export type CursorTooltipContext =
       terrain: TerrainKind;
       inSquall: boolean;
       smokeDensity: CoverDensity | null;
+    }
+  | {
+      kind: "star_shell_aim";
+      targetHex: Hex;
+      dist: number;
+      range: number;
+      radius: number;
+      inRange: boolean;
+    }
+  | {
+      kind: "searchlight_aim";
+      dir12: number;
+      range: number;
+    }
+  | {
+      kind: "illumination_zone";
+      zone: StarShellZone;
+    }
+  | {
+      kind: "searchlight_beam";
+      beam: SearchlightBeamView;
     };
 
 export interface CommittedMovePath {
@@ -212,6 +239,12 @@ export interface HexCanvasProps {
   committedAirPreviews?: AirCommittedPreview[];
   airAimDraft?: AirAimDraft | null;
   smokeCells: Array<[Hex, CoverDensity]>;
+  starShellZones?: ReadonlyArray<StarShellZone>;
+  searchlightBeams?: ReadonlyArray<SearchlightBeamView>;
+  starShellAimDraft?: { shipId: number; range: number; radius: number } | null;
+  searchlightAimDraft?: { shipId: number; range: number; isEmergency?: boolean } | null;
+  plannedStarShells?: ReadonlyArray<{ shipId: number; target: Hex; radius: number }>;
+  plannedSearchlights?: ReadonlyArray<{ shipId: number; origin: Hex; dir: number; range: number }>;
   selectedShipId: number | null;
   inspectedEnemyId?: number | null;
   targetShipId?: number | null;
@@ -260,6 +293,8 @@ export interface HexCanvasProps {
   onSelectSecondaryEnemy?: (enemyId: number) => void;
   onSelectAirHex?: (hex: Hex) => void;
   onSelectAirEnemy?: (enemyId: number) => void;
+  onSelectStarShellHex?: (hex: Hex) => void;
+  onSelectSearchlightDir?: (dir12: number) => void;
   onToggleCoordShip?: (shipId: number) => void;
   onSelectCoordEnemy?: (enemyId: number) => void;
   onSelectCoordHex?: (hex: Hex) => void;
@@ -404,6 +439,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   committedAirPreviews = [],
   airAimDraft = null,
   smokeCells,
+  starShellZones = [],
+  searchlightBeams = [],
+  starShellAimDraft = null,
+  searchlightAimDraft = null,
+  plannedStarShells = [],
+  plannedSearchlights = [],
   selectedShipId,
   inspectedEnemyId = null,
   targetShipId,
@@ -452,6 +493,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   onSelectSecondaryEnemy,
   onSelectAirHex,
   onSelectAirEnemy,
+  onSelectStarShellHex,
+  onSelectSearchlightDir,
   onToggleCoordShip,
   onSelectCoordEnemy,
   onSelectCoordHex,
@@ -700,7 +743,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       interactionMode === "torpedo" ||
       interactionMode === "interrupt_torpedo" ||
       interactionMode === "air_hex" ||
-      interactionMode === "air_enemy"
+      interactionMode === "air_enemy" ||
+      interactionMode === "star_shell" ||
+      interactionMode === "searchlight" ||
+      interactionMode === "interrupt_searchlight"
     ) {
       return null;
     }
@@ -801,7 +847,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       interactionMode === "torpedo" ||
       interactionMode === "interrupt_torpedo" ||
       interactionMode === "air_hex" ||
-      interactionMode === "air_enemy"
+      interactionMode === "air_enemy" ||
+      interactionMode === "star_shell" ||
+      interactionMode === "searchlight" ||
+      interactionMode === "interrupt_searchlight"
     ) {
       return null;
     }
@@ -900,7 +949,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       interactionMode === "torpedo" ||
       interactionMode === "interrupt_torpedo" ||
       interactionMode === "air_hex" ||
-      interactionMode === "air_enemy"
+      interactionMode === "air_enemy" ||
+      interactionMode === "star_shell" ||
+      interactionMode === "searchlight" ||
+      interactionMode === "interrupt_searchlight"
     ) {
       return null;
     }
@@ -916,6 +968,84 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       smokeDensity: smokeMap.get(key) ?? null,
     };
   }, [cursorPos, interactionMode, mapWidth, mapHeight, terrainMap, squallSet, smokeMap, zoom, pan, size, mapBounds]);
+
+  const hoveredStarShellAim = useMemo((): Extract<CursorTooltipContext, { kind: "star_shell_aim" }> | null => {
+    if (interactionMode !== "star_shell" || !starShellAimDraft || !cursorPos || dragRef.current.dragging) {
+      return null;
+    }
+    const ship = friendlyShips.find((s) => s.id === starShellAimDraft.shipId && s.alive && !s.disengaged);
+    if (!ship) return null;
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const targetHex = worldToHex(wx, wy, HEX_RADIUS);
+    if (!inMapBounds(targetHex, mapWidth, mapHeight)) return null;
+    const dist = hexDistance(ship.pos, targetHex);
+    return {
+      kind: "star_shell_aim",
+      targetHex,
+      dist,
+      range: starShellAimDraft.range,
+      radius: starShellAimDraft.radius,
+      inRange: dist <= starShellAimDraft.range,
+    };
+  }, [interactionMode, starShellAimDraft, cursorPos, friendlyShips, mapWidth, mapHeight, zoom, pan, size, mapBounds]);
+
+  const hoveredSearchlightAim = useMemo((): Extract<CursorTooltipContext, { kind: "searchlight_aim" }> | null => {
+    if (
+      (interactionMode !== "searchlight" && interactionMode !== "interrupt_searchlight") ||
+      !searchlightAimDraft ||
+      !cursorPos ||
+      dragRef.current.dragging
+    ) {
+      return null;
+    }
+    const ship = friendlyShips.find((s) => s.id === searchlightAimDraft.shipId && s.alive && !s.disengaged);
+    if (!ship) return null;
+    const ow = hexToWorld(ship.pos, HEX_RADIUS);
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const dx = wx - ow.x;
+    const dy = wy - ow.y;
+    if (Math.hypot(dx, dy) < 1) return null;
+    const dir12 = vectorToDir12(dx, dy);
+    return {
+      kind: "searchlight_aim",
+      dir12,
+      range: searchlightAimDraft.range,
+    };
+  }, [interactionMode, searchlightAimDraft, cursorPos, friendlyShips, zoom, pan, size, mapBounds]);
+
+  const hoveredIlluminationInfo = useMemo(():
+    | Extract<CursorTooltipContext, { kind: "illumination_zone" }>
+    | Extract<CursorTooltipContext, { kind: "searchlight_beam" }>
+    | null => {
+    if (!cursorPos || dragRef.current.dragging) return null;
+    if (starShellZones.length === 0 && searchlightBeams.length === 0) return null;
+    if (
+      interactionMode === "torpedo" ||
+      interactionMode === "interrupt_torpedo" ||
+      interactionMode === "air_hex" ||
+      interactionMode === "air_enemy" ||
+      interactionMode === "star_shell" ||
+      interactionMode === "searchlight" ||
+      interactionMode === "interrupt_searchlight"
+    ) {
+      return null;
+    }
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const hex = worldToHex(wx, wy, HEX_RADIUS);
+    if (!inMapBounds(hex, mapWidth, mapHeight)) return null;
+    for (const z of starShellZones) {
+      if (hexDistance(z.center, hex) <= z.radius) {
+        return { kind: "illumination_zone", zone: z };
+      }
+    }
+    for (const b of searchlightBeams) {
+      const cone = computeSearchlightConeHexes(b.origin, b.dir, b.range_hex, mapWidth, mapHeight, terrainMap, smokeMap);
+      if (cone.some((h) => h.q === hex.q && h.r === hex.r)) {
+        return { kind: "searchlight_beam", beam: b };
+      }
+    }
+    return null;
+  }, [cursorPos, interactionMode, starShellZones, searchlightBeams, mapWidth, mapHeight, terrainMap, smokeMap, zoom, pan, size, mapBounds]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1828,6 +1958,206 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
+    // Helper to fill a hex cell softly for illumination cones/zones
+    const drawIllumHexFill = (h: Hex, fill: string, stroke?: string) => {
+      const w = hexToWorld(h, HEX_RADIUS);
+      const [sx, sy] = toScreen(w.x, w.y);
+      const corners = hexCorners(sx, sy, effR - 1);
+      ctx.beginPath();
+      ctx.moveTo(corners[0][0], corners[0][1]);
+      for (let i = 1; i < corners.length; i += 1) ctx.lineTo(corners[i][0], corners[i][1]);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    };
+
+    // Active star shell illumination zones (visible to both sides)
+    for (const z of starShellZones) {
+      const w = hexToWorld(z.center, HEX_RADIUS);
+      const [cx, cy] = toScreen(w.x, w.y);
+      const rr = (z.radius + 0.45) * effR * 1.55;
+      ctx.save();
+      const grad = ctx.createRadialGradient(cx, cy, Math.max(4, effR * 0.25), cx, cy, rr);
+      grad.addColorStop(0, "rgba(255, 240, 170, 0.34)");
+      grad.addColorStop(0.6, "rgba(255, 209, 102, 0.16)");
+      grad.addColorStop(1, "rgba(255, 190, 70, 0.0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = "rgba(255, 224, 122, 0.85)";
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Turns-left badge
+      const badge = `☀ ${z.turns_left}T`;
+      ctx.font = "bold 10px monospace";
+      const tw = ctx.measureText(badge).width + 8;
+      ctx.fillStyle = "rgba(20, 26, 36, 0.86)";
+      ctx.fillRect(cx - tw / 2, cy - rr * 0.92 - 7, tw, 14);
+      ctx.strokeStyle = "rgba(255, 224, 122, 0.85)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx - tw / 2, cy - rr * 0.92 - 7, tw, 14);
+      ctx.fillStyle = "#FFE89A";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(badge, cx, cy - rr * 0.92);
+      ctx.restore();
+    }
+
+    // Active searchlight cones (LOS-clipped 60° warm gold beams)
+    for (const b of searchlightBeams) {
+      const coneHexes = computeSearchlightConeHexes(
+        b.origin,
+        b.dir,
+        b.range_hex,
+        mapWidth,
+        mapHeight,
+        terrainMap,
+        smokeMap,
+      );
+      const isMine = b.owner_side === mySide;
+      const fill = isMine ? "rgba(255, 232, 130, 0.23)" : "rgba(255, 198, 102, 0.22)";
+      const stroke = isMine ? "rgba(255, 238, 160, 0.35)" : "rgba(255, 175, 92, 0.38)";
+      ctx.save();
+      for (const h of coneHexes) {
+        drawIllumHexFill(h, fill, stroke);
+      }
+      const ow = hexToWorld(b.origin, HEX_RADIUS);
+      const [ox, oy] = toScreen(ow.x, ow.y);
+      const angle = dir12ToRadians(b.dir);
+      const beamLen = (b.range_hex + 0.3) * effR * 1.68;
+      ctx.strokeStyle = isMine ? "rgba(255, 244, 184, 0.7)" : "rgba(255, 186, 106, 0.7)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(angle - Math.PI / 6) * beamLen, oy + Math.sin(angle - Math.PI / 6) * beamLen);
+      ctx.moveTo(ox, oy);
+      ctx.lineTo(ox + Math.cos(angle + Math.PI / 6) * beamLen, oy + Math.sin(angle + Math.PI / 6) * beamLen);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Planned star shells (dashed preview)
+    for (const ps of plannedStarShells) {
+      const w = hexToWorld(ps.target, HEX_RADIUS);
+      const [cx, cy] = toScreen(w.x, w.y);
+      const rr = (ps.radius + 0.4) * effR * 1.55;
+      ctx.save();
+      ctx.strokeStyle = "rgba(255, 232, 130, 0.85)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(cx, cy, rr * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = "rgba(255, 232, 130, 0.08)";
+      ctx.fill();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Planned searchlights
+    for (const pl of plannedSearchlights) {
+      const coneHexes = computeSearchlightConeHexes(
+        pl.origin,
+        pl.dir,
+        pl.range,
+        mapWidth,
+        mapHeight,
+        terrainMap,
+        smokeMap,
+      );
+      ctx.save();
+      for (const h of coneHexes) {
+        drawIllumHexFill(h, "rgba(255, 240, 160, 0.14)", "rgba(255, 232, 130, 0.25)");
+      }
+      ctx.restore();
+    }
+
+    // Live Star Shell aiming range ring + hover burst preview
+    if (interactionMode === "star_shell" && starShellAimDraft) {
+      const caster = friendlyShips.find((s) => s.id === starShellAimDraft.shipId && s.alive && !s.disengaged);
+      if (caster) {
+        const cw = hexToWorld(caster.pos, HEX_RADIUS);
+        const [cx, cy] = toScreen(cw.x, cw.y);
+        const maxPx = starShellAimDraft.range * effR * 1.68;
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 224, 122, 0.55)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.arc(cx, cy, maxPx, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (hoveredStarShellAim) {
+          const tw = hexToWorld(hoveredStarShellAim.targetHex, HEX_RADIUS);
+          const [tx, ty] = toScreen(tw.x, tw.y);
+          const rr = (hoveredStarShellAim.radius + 0.45) * effR * 1.55;
+          ctx.strokeStyle = hoveredStarShellAim.inRange ? "#FFE27A" : "#FF6B6B";
+          ctx.fillStyle = hoveredStarShellAim.inRange ? "rgba(255, 226, 122, 0.20)" : "rgba(255, 107, 107, 0.16)";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(tx, ty, rr * 0.92, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(tx, ty);
+          ctx.setLineDash([3, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Live Searchlight aiming cone preview
+    if (
+      (interactionMode === "searchlight" || interactionMode === "interrupt_searchlight") &&
+      searchlightAimDraft &&
+      hoveredSearchlightAim
+    ) {
+      const caster = friendlyShips.find((s) => s.id === searchlightAimDraft.shipId && s.alive && !s.disengaged);
+      if (caster) {
+        const coneHexes = computeSearchlightConeHexes(
+          caster.pos,
+          hoveredSearchlightAim.dir12,
+          hoveredSearchlightAim.range,
+          mapWidth,
+          mapHeight,
+          terrainMap,
+          smokeMap,
+        );
+        ctx.save();
+        for (const h of coneHexes) {
+          drawIllumHexFill(h, "rgba(255, 238, 150, 0.30)", "rgba(255, 244, 184, 0.50)");
+        }
+        const cw = hexToWorld(caster.pos, HEX_RADIUS);
+        const [cx, cy] = toScreen(cw.x, cw.y);
+        const angle = dir12ToRadians(hoveredSearchlightAim.dir12);
+        const beamLen = (hoveredSearchlightAim.range + 0.3) * effR * 1.68;
+        ctx.strokeStyle = "#FFF0A8";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(angle - Math.PI / 6) * beamLen, cy + Math.sin(angle - Math.PI / 6) * beamLen);
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(angle + Math.PI / 6) * beamLen, cy + Math.sin(angle + Math.PI / 6) * beamLen);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // Contact cues
     for (const cue of contactCues) {
       const w = hexToWorld(cue.cue_center, HEX_RADIUS);
@@ -2482,11 +2812,25 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       onFire: boolean,
       isFlagship: boolean,
       hullId?: string,
+      isIlluminated = false,
+      hasSearchlightOn = false,
     ) => {
       const w = hexToWorld(pos, HEX_RADIUS);
       const [sx, sy] = toScreen(w.x, w.y);
       const spriteSize = Math.max(26, Math.round(36 * zoom));
       const sprite = atlas.getShipSprite(shipClass, facing, faction, hullId);
+
+      if (isIlluminated) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(255, 224, 122, 0.9)";
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, spriteSize / 2 + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
 
       if (isSelected) {
         ctx.strokeStyle = PALETTE.brassLight;
@@ -2501,6 +2845,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       ctx.drawImage(sprite, Math.round(sx - spriteSize / 2), Math.round(sy - spriteSize / 2), spriteSize, spriteSize);
+
+      if (hasSearchlightOn) {
+        ctx.fillStyle = "#FFF4B8";
+        ctx.fillRect(sx - spriteSize / 2 + 1, sy - spriteSize / 2 + 1, 5, 5);
+        ctx.strokeStyle = "#F59E0B";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(sx - spriteSize / 2 + 1, sy - spriteSize / 2 + 1, 5, 5);
+      }
 
       if (isFlagship) {
         ctx.fillStyle = PALETTE.brassLight;
@@ -2548,6 +2900,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           e.fire_stacks > 0,
           e.is_flagship,
           e.design.hull.id,
+          e.illuminated_turns > 0,
+          Boolean(e.searchlight_on),
         );
       } else {
         drawShipToken(
@@ -2563,6 +2917,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           e.visible_fire,
           false,
           e.hull_id && e.hull_id.length > 0 ? e.hull_id : undefined,
+          Boolean(e.illuminated),
+          Boolean(e.searchlight_on),
         );
       }
     }
@@ -2582,6 +2938,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         s.fire_stacks > 0,
         s.is_flagship,
         s.design.hull.id,
+        s.illuminated_turns > 0,
+        Boolean(s.searchlight_on),
       );
     }
 
@@ -3130,6 +3488,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     airAimDraft,
     hoveredAirPreview,
     smokeCells,
+    starShellZones,
+    searchlightBeams,
+    starShellAimDraft,
+    searchlightAimDraft,
+    plannedStarShells,
+    plannedSearchlights,
+    hoveredStarShellAim,
+    hoveredSearchlightAim,
     terrainCells,
     terrainMap,
     squallCells,
@@ -3357,6 +3723,27 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       return en.pos.q === hex.q && en.pos.r === hex.r;
     });
 
+    if (interactionMode === "star_shell" && starShellAimDraft) {
+      const caster = friendlyShips.find((s) => s.id === starShellAimDraft.shipId && s.alive && !s.disengaged);
+      if (caster && inMapBounds(hex, mapWidth, mapHeight) && hexDistance(caster.pos, hex) <= starShellAimDraft.range) {
+        onSelectStarShellHex?.(hex);
+      }
+      return;
+    }
+    if ((interactionMode === "searchlight" || interactionMode === "interrupt_searchlight") && searchlightAimDraft) {
+      const caster = friendlyShips.find((s) => s.id === searchlightAimDraft.shipId && s.alive && !s.disengaged);
+      if (caster) {
+        const ow = hexToWorld(caster.pos, HEX_RADIUS);
+        const { wx, wy } = fromScreen(lx, ly);
+        const dx = wx - ow.x;
+        const dy = wy - ow.y;
+        if (Math.hypot(dx, dy) >= 1) {
+          onSelectSearchlightDir?.(vectorToDir12(dx, dy));
+        }
+      }
+      return;
+    }
+
     if (interactionMode === "air_hex") {
       if (inMapBounds(hex, mapWidth, mapHeight)) {
         onSelectAirHex?.(hex);
@@ -3471,26 +3858,33 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   };
 
   const tooltipCtx: CursorTooltipContext | null =
-    (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") && hoveredTorpedo
-      ? { kind: "torpedo", preview: hoveredTorpedo }
-      : (interactionMode === "air_hex" || interactionMode === "air_enemy") &&
-          airAimDraft &&
-          hoveredAirPreview
-        ? {
-            kind: "air",
-            missionLabel: airAimDraft.missionLabel,
-            targetHex: hoveredAirPreview.targetHex,
-            validEnemy: hoveredAirPreview.validEnemy,
-            entersInnerAa: hoveredAirPreview.preview.entersInnerAa,
-            entersOuterAa: hoveredAirPreview.preview.entersOuterAa,
-          }
-        : hoveredFlight
-          ? hoveredFlight
-          : interactionMode === "move" && hoveredMove
-            ? { kind: "move", option: hoveredMove }
-            : hoveredTerrain
-              ? hoveredTerrain
-              : null;
+    interactionMode === "star_shell" && hoveredStarShellAim
+      ? hoveredStarShellAim
+      : (interactionMode === "searchlight" || interactionMode === "interrupt_searchlight") &&
+          hoveredSearchlightAim
+        ? hoveredSearchlightAim
+        : (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") && hoveredTorpedo
+          ? { kind: "torpedo", preview: hoveredTorpedo }
+          : (interactionMode === "air_hex" || interactionMode === "air_enemy") &&
+              airAimDraft &&
+              hoveredAirPreview
+            ? {
+                kind: "air",
+                missionLabel: airAimDraft.missionLabel,
+                targetHex: hoveredAirPreview.targetHex,
+                validEnemy: hoveredAirPreview.validEnemy,
+                entersInnerAa: hoveredAirPreview.preview.entersInnerAa,
+                entersOuterAa: hoveredAirPreview.preview.entersOuterAa,
+              }
+            : hoveredFlight
+              ? hoveredFlight
+              : interactionMode === "move" && hoveredMove
+                ? { kind: "move", option: hoveredMove }
+                : hoveredIlluminationInfo
+                  ? hoveredIlluminationInfo
+                  : hoveredTerrain
+                    ? hoveredTerrain
+                    : null;
 
   const popoverStyle = (() => {
     if (!anchoredShipPopover) return null;
@@ -3518,8 +3912,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             interactionMode === "secondary_target" ||
             interactionMode === "air_hex" ||
             interactionMode === "air_enemy" ||
+            interactionMode === "star_shell" ||
+            interactionMode === "searchlight" ||
             interactionMode === "interrupt_torpedo" ||
-            interactionMode === "interrupt_shift_fire"
+            interactionMode === "interrupt_shift_fire" ||
+            interactionMode === "interrupt_searchlight"
           ) {
             e.preventDefault();
             onCancelAimMode?.();
@@ -3561,13 +3958,19 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         </div>
       )}
 
-      {/* Floating mouse-edge tooltip for movement / torpedo / aircraft / terrain previews */}
+      {/* Floating mouse-edge tooltip for movement / torpedo / aircraft / illumination / terrain previews */}
       {(!hoveredEnemy || Boolean(hoveredFlight)) &&
         !dragRef.current.dragging &&
         tooltipCtx &&
         cursorPos &&
         renderCursorTooltip && (() => {
-          const isInfoCard = tooltipCtx.kind === "flight" || tooltipCtx.kind === "terrain";
+          const isInfoCard =
+            tooltipCtx.kind === "flight" ||
+            tooltipCtx.kind === "terrain" ||
+            tooltipCtx.kind === "illumination_zone" ||
+            tooltipCtx.kind === "searchlight_beam" ||
+            tooltipCtx.kind === "star_shell_aim" ||
+            tooltipCtx.kind === "searchlight_aim";
           const maxW = isInfoCard ? 286 : 190;
           const topOffset = isInfoCard ? 10 : -44;
           const maxTop = Math.max(8, size.height - (isInfoCard ? 150 : 60));

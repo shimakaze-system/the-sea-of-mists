@@ -25,7 +25,7 @@ use crate::refit::{
 };
 use crate::rng::DeterministicRng;
 use crate::spotting::{
-    detect_from_aircraft_in, detect_from_ship_in, DetectionTier, SpotTargetInfo,
+    detect_from_aircraft_in, detect_from_ship_in, in_searchlight_cone, DetectionTier, SpotTargetInfo,
 };
 use crate::terrain::{is_shoal_restricted, GunneryLineResult, TerrainKind, TerrainMap};
 use crate::torpedo::{
@@ -333,6 +333,7 @@ impl BattleEngine {
             convoy_sunk_count: 0,
             cue_seed: seed ^ 0x517c_c1b7_2722_0a95,
             mist,
+            star_shell_zones: Vec::new(),
             sides,
             ships,
             torpedoes: Vec::new(),
@@ -404,6 +405,11 @@ impl BattleEngine {
         if st.weather_timeline.len() > 256 {
             return Err("invalid snapshot weather timeline length".into());
         }
+        if st.star_shell_zones.len() > 256
+            || st.star_shell_zones.iter().any(|z| z.owner_side > 1)
+        {
+            return Err("invalid snapshot star_shell_zones".into());
+        }
         Ok(Self {
             reg,
             rng: snap.rng,
@@ -422,6 +428,28 @@ impl BattleEngine {
         let squall_cells: Vec<Hex> = self.state.mist.squall_cells.keys().copied().collect();
         let vp_b0 = self.vp_breakdown_for_side(0, None, false);
         let vp_b1 = self.vp_breakdown_for_side(1, None, false);
+        let searchlight_beams: Vec<SearchlightBeamView> = if self.can_use_illumination() {
+            self.state
+                .ships
+                .iter()
+                .filter(|s| {
+                    s.alive
+                        && !s.disengaged
+                        && s.has_searchlight()
+                        && s.searchlight_on
+                        && !s.searchlight_damaged()
+                })
+                .map(|s| SearchlightBeamView {
+                    ship_id: s.id,
+                    owner_side: s.side,
+                    origin: s.pos,
+                    dir: s.searchlight_dir,
+                    range_hex: s.searchlight_range_hex(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         GodView {
             scenario_id: self.state.scenario_id.clone(),
             scenario_mode: self.state.scenario_mode,
@@ -451,6 +479,8 @@ impl BattleEngine {
             torpedoes: self.state.torpedoes.clone(),
             flights: self.state.flights.clone(),
             smoke_cells,
+            star_shell_zones: self.state.star_shell_zones.clone(),
+            searchlight_beams,
             events: self.state.events.clone(),
             stats: self.state.stats.clone(),
         }
@@ -792,6 +822,10 @@ impl BattleEngine {
                     if enemy.fire_stacks > 0 && !fz.iter().any(|&b| b) {
                         fz[FireZone::Superstructure.index()] = true;
                     }
+                    let sl_active = self.can_use_illumination()
+                        && enemy.has_searchlight()
+                        && enemy.searchlight_on
+                        && !enemy.searchlight_damaged();
                     spotted_enemies.push(SpottedEnemyView {
                         id: enemy.id,
                         ship_class: enemy.design.hull.ship_class,
@@ -805,6 +839,18 @@ impl BattleEngine {
                         heavy_draft: (enemy.buoyancy / enemy.max_buoyancy.max(1.0)) < 0.65,
                         destroyed_turret_labels,
                         visible_attack_target,
+                        illuminated: enemy.illuminated_turns > 0 && self.can_use_illumination(),
+                        searchlight_on: sl_active,
+                        searchlight_dir: if sl_active {
+                            Some(enemy.searchlight_dir)
+                        } else {
+                            None
+                        },
+                        searchlight_range_hex: if sl_active {
+                            enemy.searchlight_range_hex()
+                        } else {
+                            0
+                        },
                     });
                 }
                 DetectionTier::Tier1Cue => {
@@ -1104,6 +1150,40 @@ impl BattleEngine {
                     .any(|obs| obs.distance(*h) <= smoke_vis_range)
             })
             .collect();
+        let searchlight_beams: Vec<SearchlightBeamView> = if self.can_use_illumination() {
+            let mut beams: Vec<SearchlightBeamView> = friendlies
+                .iter()
+                .filter(|s| s.alive && !s.disengaged && s.has_searchlight() && s.searchlight_on && !s.searchlight_damaged())
+                .map(|s| SearchlightBeamView {
+                    ship_id: s.id,
+                    owner_side: s.side,
+                    origin: s.pos,
+                    dir: s.searchlight_dir,
+                    range_hex: s.searchlight_range_hex(),
+                })
+                .collect();
+            for e in &spotted_enemies {
+                if e.searchlight_on {
+                    if let Some(dir) = e.searchlight_dir {
+                        beams.push(SearchlightBeamView {
+                            ship_id: e.id,
+                            owner_side: enemy_side,
+                            origin: e.pos,
+                            dir,
+                            range_hex: e.searchlight_range_hex,
+                        });
+                    }
+                }
+            }
+            beams
+        } else {
+            Vec::new()
+        };
+        let star_shell_zones = if self.can_use_illumination() {
+            self.state.star_shell_zones.clone()
+        } else {
+            Vec::new()
+        };
         let cp_status = self.cp_status_for_side(side);
         let vp_breakdown = self.vp_breakdown_for_side(side, Some(side), false);
         let enemy_vp_breakdown = self.vp_breakdown_for_side(enemy_side, Some(side), false);
@@ -1147,6 +1227,8 @@ impl BattleEngine {
             spotted_enemy_torpedoes,
             spotted_torpedo_details,
             smoke_cells,
+            star_shell_zones,
+            searchlight_beams,
             interrupt_pending_for_me,
             my_interrupt_triggers: if interrupt_pending_for_me {
                 self.state.last_interrupt_triggers[side].clone()
@@ -1162,10 +1244,82 @@ impl BattleEngine {
     // Internal Planning & Execution Helpers
     // -----------------------------------------------------------------------
 
+    pub fn can_use_illumination(&self) -> bool {
+        (self.state.time_of_day != TimeOfDay::Day || self.state.weather == WeatherKind::Night)
+            && self.state.weather != WeatherKind::DenseFog
+    }
+
+    pub(crate) fn refresh_illumination(&mut self) {
+        let illum_ok = self.can_use_illumination();
+        for s in &mut self.state.ships {
+            if s.searchlight_on
+                && (!s.alive
+                    || s.disengaged
+                    || !s.has_searchlight()
+                    || s.searchlight_damaged()
+                    || s.fire_stacks >= 4
+                    || s.dc_boost_this_turn
+                    || !illum_ok)
+            {
+                s.searchlight_on = false;
+            }
+        }
+
+        if !illum_ok {
+            for s in &mut self.state.ships {
+                s.illuminated_turns = 0;
+            }
+            return;
+        }
+
+        let active_beams: Vec<(u32, Hex, Dir12, u32)> = self
+            .state
+            .ships
+            .iter()
+            .filter(|s| {
+                s.alive
+                    && !s.disengaged
+                    && s.has_searchlight()
+                    && s.searchlight_on
+                    && !s.searchlight_damaged()
+            })
+            .map(|s| (s.id, s.pos, s.searchlight_dir, s.searchlight_range_hex()))
+            .collect();
+
+        let zones: Vec<(Hex, u32)> = self
+            .state
+            .star_shell_zones
+            .iter()
+            .filter(|z| z.turns_left > 0)
+            .map(|z| (z.center, z.radius))
+            .collect();
+
+        for s in &mut self.state.ships {
+            if !s.alive || s.disengaged {
+                s.illuminated_turns = 0;
+                continue;
+            }
+            let in_zone = zones.iter().any(|(center, radius)| s.pos.distance(*center) <= *radius);
+            let in_beam = active_beams.iter().any(|(caster_id, origin, dir, range)| {
+                *caster_id != s.id
+                    && in_searchlight_cone(
+                        *origin,
+                        *dir,
+                        *range,
+                        s.pos,
+                        &self.state.terrain,
+                        &self.state.mist,
+                    )
+            });
+            s.illuminated_turns = if in_zone || in_beam { 1 } else { 0 };
+        }
+    }
+
     fn apply_planning_orders(&mut self) {
         self.state.scheduled_torpedoes.clear();
         let mut turned_ship_ids: Vec<u32> = Vec::new();
         let mut star_shell_orders: Vec<(u32, usize, Hex, bool)> = Vec::new();
+        let mut searchlight_toggles: Vec<(u32, usize, bool, Option<Dir12>)> = Vec::new();
 
         for side in 0..2 {
             self.state.sides[side].orders_submitted = false;
@@ -1542,15 +1696,7 @@ impl BattleEngine {
                 .ships
                 .iter()
                 .filter(|s| s.side == side && s.alive && !s.disengaged && !s.is_merchant)
-                .map(|s| {
-                    let r = self
-                        .reg
-                        .gun(&s.design.main_gun_id)
-                        .map(|g| g.max_range_hex)
-                        .unwrap_or(0)
-                        .max(12);
-                    (s.id, r)
-                })
+                .map(|s| (s.id, s.star_shell_range_hex()))
                 .collect();
 
             for so in dedup_orders {
@@ -1838,24 +1984,61 @@ impl BattleEngine {
                             }
                         }
                     }
+                    let illum_ok = (self.state.time_of_day != TimeOfDay::Day
+                        || self.state.weather == WeatherKind::Night)
+                        && self.state.weather != WeatherKind::DenseFog;
                     if let Some(hex) = so.fire_star_shell {
                         let max_ss_range = star_shell_ranges.get(&ship.id).copied().unwrap_or(12);
-                        let illum_ok = (self.state.time_of_day != TimeOfDay::Day
-                            || self.state.weather == WeatherKind::Night)
-                            && self.state.weather != WeatherKind::DenseFog;
                         if illum_ok
+                            && ship.design.hull.ship_class != ShipClass::CV
                             && ship.star_shells_left > 0
                             && !ship.dc_boost_this_turn
+                            && !is_severe_fire_shutdown(ship.fire_stacks)
                             && hex.in_bounds(self.state.map_width, self.state.map_height)
                             && ship.pos.distance(hex) <= max_ss_range
                         {
                             ship.star_shells_left -= 1;
+                            ship.fired_flash_pulses = ship.fired_flash_pulses.max(2);
                             star_shell_orders.push((
                                 ship.id,
                                 side,
                                 hex,
                                 ship.design.has_enhanced_illum,
                             ));
+                        }
+                    }
+                    if let Some(sl_on) = so.searchlight_on {
+                        if sl_on {
+                            if illum_ok
+                                && ship.has_searchlight()
+                                && !ship.searchlight_damaged()
+                                && !ship.dc_boost_this_turn
+                                && !is_severe_fire_shutdown(ship.fire_stacks)
+                            {
+                                let next_dir = so
+                                    .searchlight_dir
+                                    .map(|d| Dir12::new(d.0))
+                                    .unwrap_or(ship.searchlight_dir);
+                                let changed = !ship.searchlight_on || ship.searchlight_dir != next_dir;
+                                ship.searchlight_on = true;
+                                ship.searchlight_dir = next_dir;
+                                if changed {
+                                    searchlight_toggles.push((ship.id, side, true, Some(next_dir)));
+                                }
+                            }
+                        } else if ship.searchlight_on {
+                            ship.searchlight_on = false;
+                            searchlight_toggles.push((ship.id, side, false, None));
+                        }
+                    } else if let Some(dir) = so.searchlight_dir {
+                        if ship.has_searchlight() && !ship.searchlight_damaged() {
+                            let next_dir = Dir12::new(dir.0);
+                            if ship.searchlight_dir != next_dir {
+                                ship.searchlight_dir = next_dir;
+                                if ship.searchlight_on {
+                                    searchlight_toggles.push((ship.id, side, true, Some(next_dir)));
+                                }
+                            }
                         }
                     }
                     let missions: Vec<AirMission> = if ship.dc_boost_this_turn {
@@ -1883,48 +2066,6 @@ impl BattleEngine {
                 }
             }
 
-            // Auto-fire night/twilight star shells for ships with EnhancedIllumination if an enemy is spotted/cued nearby
-            if (self.state.time_of_day != TimeOfDay::Day
-                || self.state.weather == WeatherKind::Night)
-                && self.state.weather != WeatherKind::DenseFog
-            {
-                let mut auto_illum: Vec<(u32, Hex)> = Vec::new();
-                for s in &self.state.ships {
-                    if s.side == side
-                        && s.alive
-                        && !s.disengaged
-                        && !s.is_merchant
-                        && s.design.has_enhanced_illum
-                        && s.star_shells_left > 0
-                        && !s.cease_fire_active
-                        && !s.dc_boost_this_turn
-                        && !is_severe_fire_shutdown(s.fire_stacks)
-                        && !star_shell_orders.iter().any(|(id, _, _, _)| *id == s.id)
-                    {
-                        if let Some(enemy) = self.state.ships.iter().find(|e| {
-                            e.side != side
-                                && e.alive
-                                && !e.disengaged
-                                && e.illuminated_turns == 0
-                                && s.pos.distance(e.pos) <= 10
-                                && self.state.intel[side]
-                                    .get(&e.id)
-                                    .copied()
-                                    .unwrap_or(DetectionTier::Undetected)
-                                    >= DetectionTier::Tier1Cue
-                        }) {
-                            auto_illum.push((s.id, enemy.pos));
-                        }
-                    }
-                }
-                for (sid, target_hex) in auto_illum {
-                    if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == sid) {
-                        s.star_shells_left -= 1;
-                        star_shell_orders.push((sid, side, target_hex, true));
-                    }
-                }
-            }
-
             for (sid, mission) in air_to_spawn {
                 self.spawn_flight(sid, mission);
             }
@@ -1935,20 +2076,18 @@ impl BattleEngine {
             self.halve_attackers_straddle(tid);
         }
 
-        // Resolve night star-shell illumination (Ch. 03 L73 & Ch. 07 L52)
+        // Resolve manual star-shell illumination zones (bidirectional, 2-turn persistent drift)
         for (sid, side, center, enhanced) in star_shell_orders {
             let radius = if enhanced { 3 } else { 2 };
-            let enemy_side = 1 - side;
-            for e in self
-                .state
-                .ships
-                .iter_mut()
-                .filter(|s| s.side == enemy_side && s.alive && !s.disengaged)
-            {
-                if e.pos.distance(center) <= radius {
-                    e.illuminated_turns = e.illuminated_turns.max(2);
-                }
-            }
+            let zone_id = self.state.next_entity_id;
+            self.state.next_entity_id += 1;
+            self.state.star_shell_zones.push(StarShellZone {
+                id: zone_id,
+                owner_side: side,
+                center,
+                radius,
+                turns_left: 2,
+            });
             self.log_event(
                 1,
                 "star_shell",
@@ -1956,13 +2095,36 @@ impl BattleEngine {
                 Some(sid),
                 None,
                 "",
-                Some(side),
+                None,
                 Some(LogEventPayload::StarShell {
                     ship_id: sid,
                     radius,
                 }),
             );
         }
+
+        for (sid, side, on, dir) in searchlight_toggles {
+            self.log_event(
+                1,
+                "searchlight_toggled",
+                if on {
+                    format!("Ship #{sid} turned searchlight ON")
+                } else {
+                    format!("Ship #{sid} extinguished searchlight")
+                },
+                Some(sid),
+                None,
+                "",
+                Some(side),
+                Some(LogEventPayload::SearchlightToggled {
+                    ship_id: sid,
+                    on,
+                    dir,
+                }),
+            );
+        }
+
+        self.refresh_illumination();
 
         // Convoy mode: auto-pilot merchant ships steadily East toward evacuation edge
         if self.state.scenario_mode == ScenarioMode::Convoy {
@@ -1978,6 +2140,8 @@ impl BattleEngine {
 
     pub(crate) fn apply_interrupt_orders(&mut self, pulse: u8) {
         let mut turned_ship_ids: Vec<u32> = Vec::new();
+        let mut illumination_changed = false;
+        let illum_ok = self.can_use_illumination();
         for side in 0..2 {
             let spotted_alive_enemies: BTreeSet<u32> = self
                 .state
@@ -1998,7 +2162,7 @@ impl BattleEngine {
             let orders = std::mem::take(&mut self.state.sides[side].pending_interrupt_orders);
             for ord in orders {
                 let cost = ord.action.cp_cost();
-                if self.state.sides[side].cp < cost {
+                if cost > 0 && self.state.sides[side].cp < cost {
                     continue;
                 }
                 let mut torp_spawn: Option<(u32, Dir12, TorpedoSpreadMode, TorpedoSpeedSetting)> =
@@ -2107,10 +2271,32 @@ impl BattleEngine {
                                 charged = true;
                             }
                         }
+                        EmergencyAction::ExtinguishSearchlight => {
+                            if ship.searchlight_on {
+                                ship.searchlight_on = false;
+                                ship.emergency_used_pulse = Some(pulse);
+                                illumination_changed = true;
+                                charged = true;
+                            }
+                        }
+                        EmergencyAction::SweepSearchlight { dir } => {
+                            if illum_ok
+                                && ship.has_searchlight()
+                                && !ship.searchlight_damaged()
+                            {
+                                ship.searchlight_on = true;
+                                ship.searchlight_dir = Dir12::new(dir.0);
+                                ship.emergency_used_pulse = Some(pulse);
+                                illumination_changed = true;
+                                charged = true;
+                            }
+                        }
                     }
                 }
                 if charged {
-                    self.spend_cp(pulse, side, cost, CpChangeReason::EmergencyOrder);
+                    if cost > 0 {
+                        self.spend_cp(pulse, side, cost, CpChangeReason::EmergencyOrder);
+                    }
                     self.log_event(
                         pulse,
                         "emergency_order",
@@ -2147,6 +2333,10 @@ impl BattleEngine {
         }
         for tid in turned_ship_ids {
             self.halve_attackers_straddle(tid);
+        }
+        if illumination_changed {
+            self.refresh_illumination();
+            self.refresh_spotting(pulse, false);
         }
     }
 
@@ -2372,7 +2562,8 @@ impl BattleEngine {
         // 5. Move biplane flights & resolve fighter intercept / aerial torpedo drops
         self.move_flights_on_pulse(pulse);
 
-        // 6. Refresh spotting & queue interrupt triggers + award bonus CP
+        // 6. Refresh illumination & spotting, queue interrupt triggers + award bonus CP
+        self.refresh_illumination();
         self.refresh_spotting(pulse, true);
     }
 
@@ -4423,6 +4614,7 @@ impl BattleEngine {
                             fire_stacks: s.fire_stacks,
                             is_flank_speed: s.telegraph == Telegraph::Flank,
                             is_illuminated: s.illuminated_turns > 0,
+                            searchlight_on: s.searchlight_on,
                         },
                     )
                 })
@@ -4449,7 +4641,10 @@ impl BattleEngine {
                 }
                 let mut best = surface_best;
                 let mut spotted_by_air = false;
-                let beacon = info.fired_recently || info.fire_stacks >= 2 || info.is_illuminated;
+                let beacon = info.fired_recently
+                    || info.fire_stacks >= 2
+                    || info.is_illuminated
+                    || info.searchlight_on;
                 for (ap, ar) in &air_positions {
                     if detect_from_aircraft_in(
                         *ap,
@@ -4895,6 +5090,8 @@ impl BattleEngine {
                 target_speed_hex: tgt.speed_hex,
                 shell_pref: att.shell_pref,
                 concentrated_fire: att.concentrated_fire_this_turn,
+                target_illuminated: (tgt.illuminated_turns > 0 || tgt.searchlight_on)
+                    && self.state.weather != WeatherKind::DenseFog,
             };
 
             shooters_fired.push((att.id, tid, air_spotted, tgt_in_light_smoke, gun.reload_turns));
@@ -5060,6 +5257,8 @@ impl BattleEngine {
                         target_speed_hex: tgt.speed_hex,
                         shell_pref: ShellPreference::Auto,
                         concentrated_fire: false,
+                        target_illuminated: (tgt.illuminated_turns > 0 || tgt.searchlight_on)
+                            && self.state.weather != WeatherKind::DenseFog,
                     };
                     if !engaged_targets.contains(&tgt.id) {
                         engaged_targets.push(tgt.id);
@@ -5779,9 +5978,6 @@ impl BattleEngine {
             if s.gun_reload_cooldown > 0 {
                 s.gun_reload_cooldown -= 1;
             }
-            if s.illuminated_turns > 0 {
-                s.illuminated_turns -= 1;
-            }
 
             // Ch. 04 L32: Flank speed boiler overheat check (higher with HP machinery or Midships fire)
             let overheat_p = 0.08
@@ -6232,6 +6428,17 @@ impl BattleEngine {
                 }),
             );
         }
+        let wind_vec = self.state.wind_dir.unit_vec();
+        let map_w = self.state.map_width;
+        let map_h = self.state.map_height;
+        for z in &mut self.state.star_shell_zones {
+            z.center = Hex::new(z.center.q + wind_vec.q, z.center.r + wind_vec.r);
+            z.turns_left = z.turns_left.saturating_sub(1);
+        }
+        self.state
+            .star_shell_zones
+            .retain(|z| z.turns_left > 0 && z.center.in_bounds(map_w, map_h));
+        self.refresh_illumination();
         let next_weather = self.state.weather;
         let next_time = self.state.time_of_day;
         let home_info: BTreeMap<u32, (bool, bool, Hex, u8, bool)> = self
