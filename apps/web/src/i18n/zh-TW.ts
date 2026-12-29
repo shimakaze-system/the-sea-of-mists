@@ -443,6 +443,7 @@ export const zhTW: TranslationDict = {
     ship_sunk_flooding: "{ship} 因進水過重傾覆沉沒！",
     ship_sunk_fire: "{ship} 因大火失控沉沒！",
     ship_sunk_shockwave: "{ship} 遭殉爆衝擊波擊沉！",
+    cp_changed: "指揮點 {delta}（{reason}，目前 {cp}/{cap}）",
     unknown_ship: "艦艇 #{id}",
   },
   hulls: {
@@ -518,6 +519,7 @@ export const zhTW: TranslationDict = {
     torp_reload: "魚雷快速裝填",
     star_shells: "照明彈組",
     torp_bulge: "防魚雷凸出部",
+    fleet_radio: "艦隊旗艦電台",
   },
   scenarios: {
     meeting: "遭遇戰",
@@ -596,7 +598,7 @@ export const zhTW: TranslationDict = {
     },
     cp_coord: {
       title: "指揮點（CP）與協同作戰",
-      body: "教學關卡提供額外 CP。在右側「協同作戰」面板可耗費 CP 排入集火射擊、魚雷牆或緊急損管推進。",
+      body: "指揮點由旗艦產出（健康旗艦 +1/回合，裝備「艦隊旗艦電台」額外 +1 並將上限提升至 8；旗艦沉沒或艦橋受損則歸零，非旗艦攜帶電台可提供 +1 備用產出）。在右側「協同作戰」面板可消耗 CP 排入緊急損管 (1)、集火射擊 (2) 或魚雷牆 (3)。",
       task: "排入任一項協同作戰指令。",
     },
     interrupt_resolve: {
@@ -630,4 +632,23 @@ export const zhTW: TranslationDict = {
   coordConcFire: "集火射擊",
   coordTorpWall: "魚雷牆",
   coordDcPush: "緊急損管",
+  cpBreakdownTitle: "指揮點來源明細",
+  cpNextTurnRegen: "下回合預估產出",
+  cpFlagshipHealthy: "旗艦健康 (+1/回合)",
+  cpFlagshipBridgeHit: "旗艦艦橋受損 (+0)",
+  cpFlagshipSunk: "旗艦已沉沒/脫離 (+0)",
+  cpRadioBonus: "旗艦電台 (+1/回合, 上限 +2)",
+  cpBackupRadio: "備用艦隊電台 (+1/回合)",
+  cpIntelTurnCap: "本回合偵察/跨射回點",
+  cpReasons: {
+    flagship_turn_regen: "旗艦回合產出",
+    flagship_radio_regen: "旗艦與電台產出",
+    backup_radio_regen: "備用電台產出",
+    intel_spotting: "偵察發現",
+    main_straddle: "主砲跨射",
+    enemy_sunk: "擊沉敵艦",
+    enemy_flagship_sunk: "擊沉敵旗艦",
+    coordinated_action: "協同作戰消耗",
+    emergency_order: "緊急指令消耗",
+  },
 };

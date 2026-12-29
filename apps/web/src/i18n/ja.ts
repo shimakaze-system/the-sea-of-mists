@@ -443,6 +443,7 @@ export const ja: TranslationDict = {
     ship_sunk_flooding: "{ship} が浸水過多により転覆沈没！",
     ship_sunk_fire: "{ship} が火災により沈没！",
     ship_sunk_shockwave: "{ship} が誘爆の衝撃波により撃沈！",
+    cp_changed: "指揮ポイント {delta}（{reason}、現在 {cp}/{cap}）",
     unknown_ship: "艦艇 #{id}",
   },
   hulls: {
@@ -518,6 +519,7 @@ export const ja: TranslationDict = {
     torp_reload: "魚雷急速装填",
     star_shells: "照明弾セット",
     torp_bulge: "対雷バルジ",
+    fleet_radio: "艦隊旗艦無線局",
   },
   scenarios: {
     meeting: "遭遇戦",
@@ -596,7 +598,7 @@ export const ja: TranslationDict = {
     },
     cp_coord: {
       title: "指揮ポイント(CP)と協同作戦",
-      body: "チュートリアルでは追加CPが付与されます。右側のパネルから集中砲火・雷撃壁・緊急応急を予約できます。",
+      body: "CPは旗艦から毎ターン+1回復します（艦隊旗艦無線局で+1・上限+2。旗艦沈没や艦橋損傷時は0になりますが、僚艦の予備無線局で+1維持）。右パネルから緊急応急(1)・集中砲火(2)・魚雷壁(3)を予約できます。",
       task: "いずれかの協同作戦を予約してください。",
     },
     interrupt_resolve: {
@@ -630,4 +632,23 @@ export const ja: TranslationDict = {
   coordConcFire: "集中砲火",
   coordTorpWall: "魚雷壁",
   coordDcPush: "緊急応急",
+  cpBreakdownTitle: "CP ソース内訳",
+  cpNextTurnRegen: "次ターン回復予定",
+  cpFlagshipHealthy: "旗艦健在 (+1/T)",
+  cpFlagshipBridgeHit: "旗艦艦橋損傷 (+0)",
+  cpFlagshipSunk: "旗艦沈没/離脱 (+0)",
+  cpRadioBonus: "旗艦無線局 (+1/T, 上限+2)",
+  cpBackupRadio: "予備艦隊無線局 (+1/T)",
+  cpIntelTurnCap: "今ターン偵察/夾叉獲得",
+  cpReasons: {
+    flagship_turn_regen: "旗艦ターン回復",
+    flagship_radio_regen: "旗艦・無線局回復",
+    backup_radio_regen: "予備無線局回復",
+    intel_spotting: "偵察発見",
+    main_straddle: "主砲夾叉",
+    enemy_sunk: "敵艦撃沈",
+    enemy_flagship_sunk: "敵旗艦撃沈",
+    coordinated_action: "協同作戦消費",
+    emergency_order: "緊急指令消費",
+  },
 };

@@ -443,6 +443,7 @@ export const en: TranslationDict = {
     ship_sunk_flooding: "{ship} capsized and sank from heavy flooding!",
     ship_sunk_fire: "{ship} was lost to uncontrollable fire!",
     ship_sunk_shockwave: "{ship} was sunk by a detonation shockwave!",
+    cp_changed: "CP {delta} ({reason}, now {cp}/{cap})",
     unknown_ship: "Ship #{id}",
   },
   hulls: {
@@ -518,6 +519,7 @@ export const en: TranslationDict = {
     torp_reload: "Torp Reload",
     star_shells: "Star Shells",
     torp_bulge: "Torp Bulge",
+    fleet_radio: "Fleet Flagship Radio",
   },
   scenarios: {
     meeting: "Meeting Engagement",
@@ -596,7 +598,7 @@ export const en: TranslationDict = {
     },
     cp_coord: {
       title: "Command Points (CP) & Coordinated Actions",
-      body: "The tutorial grants bonus CP. Use Coordinated Actions in the right dock to queue Concentrated Fire, Torpedo Wall, or Emergency DC Push.",
+      body: "CP regenerates from your flagship (+1/turn while healthy, +1 extra and +2 cap with Fleet Flagship Radio; 0 if sunk or bridge-hit, unless a non-flagship carries a backup radio for +1/turn). Queue DC Push (1), Conc. Fire (2), or Torp Wall (3) in the right dock.",
       task: "Queue any Coordinated Action.",
     },
     interrupt_resolve: {
@@ -630,4 +632,23 @@ export const en: TranslationDict = {
   coordConcFire: "Conc. Fire",
   coordTorpWall: "Torp Wall",
   coordDcPush: "DC Push",
+  cpBreakdownTitle: "CP Sources & Status",
+  cpNextTurnRegen: "Next-turn regen",
+  cpFlagshipHealthy: "Flagship healthy (+1/turn)",
+  cpFlagshipBridgeHit: "Flagship bridge hit (+0)",
+  cpFlagshipSunk: "Flagship lost/disengaged (+0)",
+  cpRadioBonus: "Flagship radio (+1/turn, +2 cap)",
+  cpBackupRadio: "Backup fleet radio (+1/turn)",
+  cpIntelTurnCap: "Intel/straddle CP this turn",
+  cpReasons: {
+    flagship_turn_regen: "Flagship turn regen",
+    flagship_radio_regen: "Flagship & radio regen",
+    backup_radio_regen: "Backup radio regen",
+    intel_spotting: "Recon spotting",
+    main_straddle: "Main gun straddle",
+    enemy_sunk: "Enemy warship sunk",
+    enemy_flagship_sunk: "Enemy flagship sunk",
+    coordinated_action: "Coordinated action",
+    emergency_order: "Emergency order",
+  },
 };

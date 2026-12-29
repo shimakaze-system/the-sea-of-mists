@@ -22,8 +22,11 @@ use crate::torpedo::{
 use crate::weather::{CoverDensity, MistField};
 
 pub const CP_INITIAL: u32 = 3;
-pub const CP_PER_TURN: u32 = 2;
-pub const CP_CAP: u32 = 5;
+pub const CP_PER_TURN: u32 = 1;
+pub const CP_BASE_CAP: u32 = 6;
+pub const CP_CAP: u32 = CP_BASE_CAP;
+pub const CP_RADIO_CAP_BONUS: u32 = 2;
+pub const CP_INTEL_REWARD_CAP_PER_TURN: u32 = 2;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Telegraph {
@@ -531,7 +534,11 @@ pub enum CoordinatedAction {
 
 impl CoordinatedAction {
     pub const fn cp_cost(&self) -> u32 {
-        2
+        match self {
+            CoordinatedAction::EmergencyDcPush { .. } => 1,
+            CoordinatedAction::ConcentratedFire { .. } => 2,
+            CoordinatedAction::TorpedoWall { .. } => 3,
+        }
     }
 }
 
@@ -746,6 +753,39 @@ pub enum LogEventPayload {
         #[serde(default)]
         cause: String,
     },
+    CpChanged {
+        side: usize,
+        delta: i32,
+        cp_after: u32,
+        cp_cap: u32,
+        reason: CpChangeReason,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CpChangeReason {
+    FlagshipTurnRegen,
+    FlagshipRadioRegen,
+    BackupRadioRegen,
+    IntelSpotting,
+    MainStraddle,
+    EnemySunk,
+    EnemyFlagshipSunk,
+    CoordinatedAction,
+    EmergencyOrder,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CpStatusSummary {
+    pub cp_cap: u32,
+    pub regen_preview: u32,
+    pub flagship_alive: bool,
+    pub flagship_bridge_damaged: bool,
+    pub flagship_has_radio: bool,
+    pub backup_radio_active: bool,
+    pub intel_cp_earned_turn: u32,
+    pub intel_cp_cap_turn: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -792,6 +832,8 @@ pub struct SideState {
     pub air_spot_cooldown: BTreeMap<u32, u32>, // enemy_id -> last turn awarded
     pub straddle_cp_used_turn: bool,
     pub cue_cp_used_turn: bool,
+    #[serde(default)]
+    pub intel_cp_earned_turn: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -895,6 +937,12 @@ pub struct PlayerView {
     pub map_height: i32,
     pub phase_label: String,
     pub cp: u32,
+    #[serde(default)]
+    pub cp_cap: u32,
+    #[serde(default)]
+    pub cp_regen_preview: u32,
+    #[serde(default)]
+    pub cp_status: CpStatusSummary,
     pub vp: u32,
     pub enemy_vp: u32,
     pub weather: WeatherKind,
@@ -933,6 +981,8 @@ pub struct GodView {
     pub objective_hex: Hex,
     pub objective_hexes: Vec<Hex>,
     pub cp: [u32; 2],
+    #[serde(default)]
+    pub cp_cap: [u32; 2],
     pub vp: [u32; 2],
     pub ships: Vec<ShipState>,
     pub torpedoes: Vec<TorpedoSpread>,
@@ -1011,11 +1061,13 @@ impl ToJson for PlayerView {
             )
         }));
         format!(
-            "{{\"side\":{},\"turn\":{},\"phase\":{},\"cp\":{},\"vp\":{},\"weather\":{},\"wind_dir\":{},\"objectives\":{},\"forecast\":{},\"forecast_trend\":{},\"friendlies\":{},\"friendly_flights\":{},\"spotted_enemies\":{},\"contact_cues\":{},\"spotted_enemy_torpedoes\":{},\"interrupt_pending\":{},\"interrupt_triggers\":{}}}",
+            "{{\"side\":{},\"turn\":{},\"phase\":{},\"cp\":{},\"cp_cap\":{},\"cp_regen_preview\":{},\"vp\":{},\"weather\":{},\"wind_dir\":{},\"objectives\":{},\"forecast\":{},\"forecast_trend\":{},\"friendlies\":{},\"friendly_flights\":{},\"spotted_enemies\":{},\"contact_cues\":{},\"spotted_enemy_torpedoes\":{},\"interrupt_pending\":{},\"interrupt_triggers\":{}}}",
             self.side,
             self.turn,
             json_escape(&self.phase_label),
             self.cp,
+            self.cp_cap,
+            self.cp_regen_preview,
             self.vp,
             json_escape(self.weather.as_str()),
             self.wind_dir.index(),

@@ -92,6 +92,7 @@ pub struct ShotContext {
     pub multi_ship_penalty: f64,
     pub target_speed_hex: u8,
     pub shell_pref: ShellPreference,
+    pub concentrated_fire: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -175,6 +176,8 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     let fc_dmg_mod = if ctx.attacker_fc_damaged { -0.15 } else { 0.0 };
     let fc_eq_mod = if ctx.enhanced_fc { 0.03 } else { 0.0 };
     let cross_t_mod = if ctx.crossing_t_bonus { 0.15 } else { 0.0 };
+    let conc_mod = if ctx.concentrated_fire { 0.15 } else { 0.0 };
+    let hit_cap = if ctx.concentrated_fire { 0.75 } else { 0.65 };
     let speed_mod = match ctx.target_speed_hex {
         0 => 0.08,
         1..=2 => 0.0,
@@ -192,10 +195,11 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
         + fc_dmg_mod
         + fc_eq_mod
         + cross_t_mod
+        + conc_mod
         + speed_mod
         - ctx.smoke_acc_penalty.max(0.0)
         - ctx.multi_ship_penalty.max(0.0))
-        .clamp(0.01, 0.65)
+        .clamp(0.01, hit_cap)
 }
 
 /// Rolls the full realistic high-variance critical table upon a citadel penetration.
@@ -255,9 +259,10 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
             let dmg = gun.he_damage * variance * armor_mit;
             let fire_added = u8::from(rng.chance(gun.he_fire_chance));
             // Ch. 05: HE damages exposed rangefinders/FC or turrets with low probability
-            let crit = if rng.chance(0.06) {
+            let crit_mult = if ctx.concentrated_fire { 1.5 } else { 1.0 };
+            let crit = if rng.chance(0.06 * crit_mult) {
                 Some(CritKind::BridgeFcHit)
-            } else if gun.is_heavy && ctx.target_belt_mm <= 30.0 && rng.chance(0.05) {
+            } else if gun.is_heavy && ctx.target_belt_mm <= 30.0 && rng.chance(0.05 * crit_mult) {
                 Some(CritKind::TurretBurnout)
             } else {
                 None
@@ -339,7 +344,8 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                         _ => b.deck_pen_mm / ctx.target_deck_mm.max(8.0),
                     };
                     let max_cit = if ctx.target_belt_mm <= 5.0 { 0.15 } else { 0.72 };
-                    let cit_chance = (0.30 + (eff_ratio - 1.0) * 0.45).clamp(0.15, max_cit);
+                    let conc_cit = if ctx.concentrated_fire { 0.08 } else { 0.0 };
+                    let cit_chance = (0.30 + (eff_ratio - 1.0) * 0.45 + conc_cit).clamp(0.15, max_cit);
                     if rng.chance(cit_chance) {
                         PenOutcome::CitadelPenetration
                     } else {

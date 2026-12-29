@@ -270,6 +270,10 @@ impl BattleEngine {
             objective_hex: self.state.objective_hex,
             objective_hexes: self.state.objective_hexes.clone(),
             cp: [self.state.sides[0].cp, self.state.sides[1].cp],
+            cp_cap: [
+                self.cp_status_for_side(0).cp_cap,
+                self.cp_status_for_side(1).cp_cap,
+            ],
             vp: [self.state.sides[0].vp, self.state.sides[1].vp],
             ships: self.state.ships.clone(),
             torpedoes: self.state.torpedoes.clone(),
@@ -664,6 +668,7 @@ impl BattleEngine {
             _ => None,
         };
 
+        let cp_status = self.cp_status_for_side(side);
         PlayerView {
             side,
             turn: self.state.turn,
@@ -672,6 +677,9 @@ impl BattleEngine {
             map_height: self.state.map_height,
             phase_label,
             cp: self.state.sides[side].cp,
+            cp_cap: cp_status.cp_cap,
+            cp_regen_preview: cp_status.regen_preview,
+            cp_status,
             vp: self.state.sides[side].vp,
             enemy_vp: self.state.sides[enemy_side].vp,
             weather: self.state.weather,
@@ -713,6 +721,7 @@ impl BattleEngine {
             self.state.sides[side].air_spot_bonus_used_turn = false;
             self.state.sides[side].straddle_cp_used_turn = false;
             self.state.sides[side].cue_cp_used_turn = false;
+            self.state.sides[side].intel_cp_earned_turn = 0;
 
             let orders = std::mem::take(&mut self.state.sides[side].pending_orders);
             // Reset per-turn flags (keep fired_flash_pulses / fired_recently intact across turn boundary!)
@@ -726,7 +735,10 @@ impl BattleEngine {
                 s.emergency_telegraph_used_turn = false;
             }
 
-            // Apply coordinated CP actions first
+            // Apply coordinated CP actions first (multiple non-conflicting allowed; no duplicate same-kind per ship)
+            let mut used_dc_ships: BTreeSet<u32> = BTreeSet::new();
+            let mut used_conc_ships: BTreeSet<u32> = BTreeSet::new();
+            let mut used_wall_ships: BTreeSet<u32> = BTreeSet::new();
             for act in orders.coordinated_actions {
                 let cost = act.cp_cost();
                 if self.state.sides[side].cp < cost {
@@ -734,11 +746,25 @@ impl BattleEngine {
                 }
                 match act {
                     CoordinatedAction::EmergencyDcPush { ship_id } => {
-                        if let Some(s) = self.state.ships.iter_mut().find(|s| {
+                        if used_dc_ships.contains(&ship_id) {
+                            continue;
+                        }
+                        let applied = if let Some(s) = self.state.ships.iter_mut().find(|s| {
                             s.id == ship_id && s.side == side && s.alive && !s.disengaged
                         }) {
+                            if s.fire_stacks > 0 {
+                                s.fire_stacks -= 1;
+                            } else if s.flooding_severity > 0 {
+                                s.flooding_severity -= 1;
+                            }
                             s.dc_boost_this_turn = true;
-                            self.state.sides[side].cp -= cost;
+                            true
+                        } else {
+                            false
+                        };
+                        if applied {
+                            used_dc_ships.insert(ship_id);
+                            self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
                         }
                     }
                     CoordinatedAction::ConcentratedFire {
@@ -755,7 +781,7 @@ impl BattleEngine {
                         let mut seen = BTreeSet::new();
                         let valid: Vec<u32> = ship_ids
                             .into_iter()
-                            .filter(|id| seen.insert(*id))
+                            .filter(|id| seen.insert(*id) && !used_conc_ships.contains(id))
                             .filter(|id| {
                                 self.state.ships.iter().any(|s| {
                                     s.id == *id
@@ -769,17 +795,29 @@ impl BattleEngine {
                             .take(3)
                             .collect();
                         if valid.len() >= 2 {
+                            // Share highest existing straddle bonus against this target across participants
+                            let shared_straddle = valid
+                                .iter()
+                                .filter_map(|id| {
+                                    self.state.ships.iter().find(|s| s.id == *id).and_then(|s| {
+                                        if s.straddle_target == Some(target_ship_id) {
+                                            Some(s.straddle_bonus)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                })
+                                .fold(0.0f64, f64::max);
                             for id in &valid {
                                 if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == *id) {
-                                    if s.primary_target != Some(target_ship_id) {
-                                        s.straddle_bonus = 0.0;
-                                        s.straddle_target = None;
-                                    }
                                     s.primary_target = Some(target_ship_id);
+                                    s.straddle_target = Some(target_ship_id);
+                                    s.straddle_bonus = s.straddle_bonus.max(shared_straddle);
                                     s.concentrated_fire_this_turn = true;
                                 }
+                                used_conc_ships.insert(*id);
                             }
-                            self.state.sides[side].cp -= cost;
+                            self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
                         }
                     }
                     CoordinatedAction::TorpedoWall {
@@ -811,7 +849,7 @@ impl BattleEngine {
                             let mut seen = BTreeSet::new();
                             let valid: Vec<u32> = ship_ids
                                 .into_iter()
-                                .filter(|id| seen.insert(*id))
+                                .filter(|id| seen.insert(*id) && !used_wall_ships.contains(id))
                                 .filter(|id| {
                                     self.state.ships.iter().any(|s| {
                                         s.id == *id
@@ -826,9 +864,10 @@ impl BattleEngine {
                                 .take(4)
                                 .collect();
                             if valid.len() >= 2 {
-                                self.state.sides[side].cp -= cost;
+                                self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
                                 let launch_pulse = pulse.clamp(1, 6);
                                 for (idx, id) in valid.iter().enumerate() {
+                                    used_wall_ships.insert(*id);
                                     let (ship_pos, ship_facing, has_deck_mount) = self
                                         .state
                                         .ships
@@ -2184,7 +2223,7 @@ impl BattleEngine {
                 };
                 let size_mod = (size_spot_mod - 1.0) * 0.18;
                 let rough_mod = if wm.torpedo_rough_deviation { -0.08 } else { 0.0 };
-                let wall_mod = if t.is_wall { 0.08 } else { 0.0 };
+                let wall_mod = if t.is_wall { 0.14 } else { 0.0 };
                 let hit_prob = (aspect_base + speed_mod + size_mod + rough_mod + wall_mod)
                     .clamp(0.04, 0.72);
 
@@ -2778,7 +2817,13 @@ impl BattleEngine {
                     {
                         self.state.sides[obs_side].cued_ships_ever.insert(eid, true);
                         self.state.sides[obs_side].cue_cp_used_turn = true;
-                        self.grant_cp(obs_side, 1);
+                        self.grant_cp_with_reason(
+                            pulse,
+                            obs_side,
+                            1,
+                            CpChangeReason::IntelSpotting,
+                            true,
+                        );
                     }
 
                     // Tier 2 first sighting (also handles Turn 1 P1 when Turn 0 Clear spotting already saw it!)
@@ -2793,7 +2838,13 @@ impl BattleEngine {
                                 .spotted_ships_ever
                                 .insert(eid, true);
                             if eclass.is_capital_or_cv() {
-                                self.grant_cp(obs_side, 1);
+                                self.grant_cp_with_reason(
+                                    pulse,
+                                    obs_side,
+                                    1,
+                                    CpChangeReason::IntelSpotting,
+                                    true,
+                                );
                             }
                         }
                         if prev != DetectionTier::Tier2Spotted || first_ever {
@@ -2824,7 +2875,13 @@ impl BattleEngine {
                             self.state.sides[obs_side]
                                 .air_spot_cooldown
                                 .insert(eid, self.state.turn);
-                            self.grant_cp(obs_side, 1);
+                            self.grant_cp_with_reason(
+                                pulse,
+                                obs_side,
+                                1,
+                                CpChangeReason::IntelSpotting,
+                                true,
+                            );
                         }
                     }
                 }
@@ -2862,7 +2919,13 @@ impl BattleEngine {
                         self.state.sides[obs_side].spotted_torpedoes_ever.entry(key)
                     {
                         e.insert(true);
-                        self.grant_cp(obs_side, 1);
+                        self.grant_cp_with_reason(
+                            pulse,
+                            obs_side,
+                            1,
+                            CpChangeReason::IntelSpotting,
+                            true,
+                        );
                         if near_friendly {
                             push_trigger_dedup(
                                 &mut self.state.last_interrupt_triggers[obs_side],
@@ -3134,6 +3197,7 @@ impl BattleEngine {
                 multi_ship_penalty: multi_pen,
                 target_speed_hex: tgt.speed_hex,
                 shell_pref: att.shell_pref,
+                concentrated_fire: att.concentrated_fire_this_turn,
             };
 
             shooters_fired.push((att.id, tid, air_spotted, tgt_in_light_smoke, gun.reload_turns));
@@ -3280,6 +3344,7 @@ impl BattleEngine {
                         multi_ship_penalty: 0.0,
                         target_speed_hex: tgt.speed_hex,
                         shell_pref: ShellPreference::Auto,
+                        concentrated_fire: false,
                     };
                     if !engaged_targets.contains(&tgt.id) {
                         engaged_targets.push(tgt.id);
@@ -3416,7 +3481,13 @@ impl BattleEngine {
             if let Some(side) = award_straddle_cp {
                 if !self.state.sides[side].straddle_cp_used_turn {
                     self.state.sides[side].straddle_cp_used_turn = true;
-                    self.grant_cp(side, 1);
+                    self.grant_cp_with_reason(
+                        pulse,
+                        side,
+                        1,
+                        CpChangeReason::MainStraddle,
+                        true,
+                    );
                 }
             }
         }
@@ -3743,6 +3814,7 @@ impl BattleEngine {
                     from_fire: false,
                 }),
             );
+            self.award_sink_cp_for_ship(pulse, tid);
         }
         for (tid, s_side, s_cls, s_name) in gun_sunk_events {
             self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, "gunfire");
@@ -3832,7 +3904,7 @@ impl BattleEngine {
                 s.sync_speed();
             }
 
-            let dc_boost = if s.dc_boost_this_turn { 1.5 } else { 1.0 };
+            let dc_boost = if s.dc_boost_this_turn { 2.0 } else { 1.0 };
             let (flood_mult, fire_mult, mod_mult) = match s.dc_priority {
                 DcPriority::Balanced => (1.0, 1.0, 1.0),
                 DcPriority::Flooding => (1.5, 0.75, 0.75),
@@ -4091,6 +4163,7 @@ impl BattleEngine {
                     from_fire: true,
                 }),
             );
+            self.award_sink_cp_for_ship(6, sid);
         }
 
         // 2. Smoke & mist wind drift (honoring wind_strength)
@@ -4123,9 +4196,20 @@ impl BattleEngine {
             }
         }
 
-        // 4. Refresh CP (+2/turn, capped at 5)
-        self.grant_cp(0, CP_PER_TURN);
-        self.grant_cp(1, CP_PER_TURN);
+        // 4. Refresh CP via flagship / fleet_radio rules (no transfer on flagship loss)
+        for side in 0..2 {
+            let st = self.cp_status_for_side(side);
+            if st.regen_preview > 0 {
+                let reason = if st.backup_radio_active {
+                    CpChangeReason::BackupRadioRegen
+                } else if st.flagship_has_radio {
+                    CpChangeReason::FlagshipRadioRegen
+                } else {
+                    CpChangeReason::FlagshipTurnRegen
+                };
+                self.grant_cp_with_reason(6, side, st.regen_preview, reason, false);
+            }
+        }
 
         // 5. Prune inactive torpedoes and flights to keep state bounded
         self.state.torpedoes.retain(|t| t.active);
@@ -4237,8 +4321,149 @@ impl BattleEngine {
         }
     }
 
-    fn grant_cp(&mut self, side: usize, amount: u32) {
-        self.state.sides[side].cp = (self.state.sides[side].cp + amount).min(CP_CAP);
+    pub fn cp_status_for_side(&self, side: usize) -> CpStatusSummary {
+        let flagship = self
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == side && s.is_flagship);
+        let flagship_alive = flagship.map(|s| s.alive && !s.disengaged).unwrap_or(false);
+        let flagship_bridge_damaged = flagship
+            .map(|s| s.alive && !s.disengaged && s.fc_damage_turns > 0)
+            .unwrap_or(false);
+        let flagship_healthy = flagship_alive && !flagship_bridge_damaged;
+        let flagship_has_radio = flagship.map(|s| s.design.has_fleet_radio).unwrap_or(false);
+        let backup_radio_available = self.state.ships.iter().any(|s| {
+            s.side == side
+                && !s.is_flagship
+                && s.alive
+                && !s.disengaged
+                && s.fc_damage_turns == 0
+                && s.design.has_fleet_radio
+        });
+        let cp_cap = CP_BASE_CAP
+            + if flagship_healthy && flagship_has_radio {
+                CP_RADIO_CAP_BONUS
+            } else {
+                0
+            };
+        let backup_radio_active = !flagship_healthy && backup_radio_available;
+        let regen_preview = if flagship_healthy {
+            1 + u32::from(flagship_has_radio)
+        } else if backup_radio_active {
+            1
+        } else {
+            0
+        };
+        CpStatusSummary {
+            cp_cap,
+            regen_preview,
+            flagship_alive,
+            flagship_bridge_damaged,
+            flagship_has_radio,
+            backup_radio_active,
+            intel_cp_earned_turn: self.state.sides[side].intel_cp_earned_turn,
+            intel_cp_cap_turn: CP_INTEL_REWARD_CAP_PER_TURN,
+        }
+    }
+
+    pub(crate) fn grant_cp_with_reason(
+        &mut self,
+        pulse: u8,
+        side: usize,
+        amount: u32,
+        reason: CpChangeReason,
+        subject_to_intel_cap: bool,
+    ) {
+        let cap = self.cp_status_for_side(side).cp_cap;
+        let allowed = if subject_to_intel_cap {
+            amount.min(CP_INTEL_REWARD_CAP_PER_TURN.saturating_sub(self.state.sides[side].intel_cp_earned_turn))
+        } else {
+            amount
+        };
+        if allowed == 0 {
+            return;
+        }
+        let cur = self.state.sides[side].cp;
+        // Preserve existing CP if above lowered cap; only block new gains above cap.
+        let target = if cur >= cap {
+            cur
+        } else {
+            (cur + allowed).min(cap)
+        };
+        let actual = target.saturating_sub(cur);
+        if actual == 0 {
+            return;
+        }
+        self.state.sides[side].cp = target;
+        if subject_to_intel_cap {
+            self.state.sides[side].intel_cp_earned_turn = self.state.sides[side]
+                .intel_cp_earned_turn
+                .saturating_add(actual);
+        }
+        self.log_event(
+            pulse,
+            "cp_changed",
+            format!("CP +{actual} ({reason:?}) -> {target}/{cap}"),
+            None,
+            None,
+            "",
+            Some(side),
+            Some(LogEventPayload::CpChanged {
+                side,
+                delta: actual as i32,
+                cp_after: target,
+                cp_cap: cap,
+                reason,
+            }),
+        );
+    }
+
+    fn spend_cp(&mut self, pulse: u8, side: usize, cost: u32, reason: CpChangeReason) -> bool {
+        if self.state.sides[side].cp < cost {
+            return false;
+        }
+        let cap = self.cp_status_for_side(side).cp_cap;
+        self.state.sides[side].cp -= cost;
+        let cp_after = self.state.sides[side].cp;
+        self.log_event(
+            pulse,
+            "cp_changed",
+            format!("CP -{cost} ({reason:?}) -> {cp_after}/{cap}"),
+            None,
+            None,
+            "",
+            Some(side),
+            Some(LogEventPayload::CpChanged {
+                side,
+                delta: -(cost as i32),
+                cp_after,
+                cp_cap: cap,
+                reason,
+            }),
+        );
+        true
+    }
+
+    pub(crate) fn award_sink_cp_for_ship(&mut self, pulse: u8, ship_id: u32) {
+        let info = self
+            .state
+            .ships
+            .iter()
+            .find(|s| s.id == ship_id)
+            .map(|s| (s.side, s.is_merchant, s.is_flagship));
+        let Some((ship_side, is_merchant, is_flagship)) = info else {
+            return;
+        };
+        if is_merchant {
+            return;
+        }
+        let opp = 1 - ship_side;
+        if is_flagship {
+            self.grant_cp_with_reason(pulse, opp, 3, CpChangeReason::EnemyFlagshipSunk, false);
+        } else {
+            self.grant_cp_with_reason(pulse, opp, 2, CpChangeReason::EnemySunk, false);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4301,6 +4526,7 @@ impl BattleEngine {
                 cause: cause.to_string(),
             }),
         );
+        self.award_sink_cp_for_ship(pulse, ship_id);
     }
 }
 
@@ -4380,6 +4606,7 @@ fn merchant_validated_design(name: String, hull: crate::data::HullDef) -> Valida
         has_enhanced_fc: false,
         has_deck_reload: false,
         has_enhanced_illum: false,
+        has_fleet_radio: false,
         is_flagship: false,
         total_tp: hull.base_tp,
         hull,

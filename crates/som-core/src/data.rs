@@ -153,6 +153,7 @@ pub enum EquipmentEffect {
     DeckTorpedoReload,
     EnhancedIllumination,
     TorpedoBulge,
+    FleetFlagshipRadio,
 }
 
 impl EquipmentEffect {
@@ -166,6 +167,7 @@ impl EquipmentEffect {
             "deck_torpedo_reload" => Ok(Self::DeckTorpedoReload),
             "enhanced_illumination" => Ok(Self::EnhancedIllumination),
             "torpedo_bulge" => Ok(Self::TorpedoBulge),
+            "fleet_flagship_radio" => Ok(Self::FleetFlagshipRadio),
             other => Err(format!("unknown equipment effect '{other}'")),
         }
     }

@@ -109,6 +109,7 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
       "torp_reload",
       "star_shells",
       "torp_bulge",
+      "fleet_radio",
     ];
     const expectedScenarios = ["meeting", "convoy", "breakthrough", "sea_control"];
     const expectedPresets = [
