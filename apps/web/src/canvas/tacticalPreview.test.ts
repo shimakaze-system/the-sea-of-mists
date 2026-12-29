@@ -27,12 +27,15 @@ import {
   computeEmergencyOptions,
   computeEmergencyPreview,
   computeReachableMoves,
+  computeSearchlightConeHexes,
   computeTorpedoPreview,
+  emergencyActionCpCost,
   estimateGunneryHit,
   evaluateArmorZone,
   evaluateCarrierMissionBlockReasons,
   evaluateCountdownHalfAlert,
   evaluateFloatplaneBlockReasons,
+  evaluateIlluminationBlockReasons,
   findShipTorpedoDef,
   getEligibleMountsForDir12,
   groupTorpedoMounts,
@@ -893,6 +896,129 @@ describe("tacticalPreview rules parity", () => {
     expect(t3Shift.weatherChanged).toBe(true);
     expect(t3Shift.timeChanged).toBe(true);
     expect(t3Shift.windChanged).toBe(true);
+  });
+
+  it("handles star shell / searchlight block reasons, cone clipping, darkness negation, and 0-CP extinguish", () => {
+    expect(emergencyActionCpCost("ExtinguishSearchlight")).toBe(0);
+    expect(emergencyActionCpCost({ SweepSearchlight: { dir: 3 } })).toBe(1);
+
+    const cl = makeShip({
+      id: 7,
+      pos: { q: 5, r: 5 },
+      star_shells_left: 4,
+      searchlight_on: true,
+      zone_hp: [100, 100, 100, 100, 100, 100],
+      design: {
+        ...makeShip().design,
+        has_enhanced_illum: true,
+        hull: { ...makeShip().design.hull, ship_class: "CL" },
+      },
+    });
+    const evalNight = evaluateIlluminationBlockReasons(cl, "Clear", "Night", false);
+    expect(evalNight.illumOpsAllowed).toBe(true);
+    expect(evalNight.starShellRange).toBe(14);
+    expect(evalNight.starShellRadius).toBe(3);
+    expect(evalNight.searchlightRange).toBe(9);
+    expect(evalNight.starShellBlockReasons).toEqual([]);
+    expect(evalNight.searchlightBlockReasons).toEqual([]);
+
+    const evalFog = evaluateIlluminationBlockReasons(cl, "DenseFog", "Night", false);
+    expect(evalFog.illumOpsAllowed).toBe(false);
+    expect(evalFog.starShellBlockReasons).toContain("denseFog");
+    expect(evalFog.searchlightBlockReasons).toContain("denseFog");
+
+    const evalDay = evaluateIlluminationBlockReasons(cl, "Clear", "Day", false);
+    expect(evalDay.starShellBlockReasons).toContain("day");
+
+    const damaged = makeShip({
+      ...cl,
+      zone_hp: [100, 100, 25, 100, 100, 100],
+    });
+    expect(
+      evaluateIlluminationBlockReasons(damaged, "Clear", "Night", false).searchlightBlockReasons,
+    ).toContain("superstructureDamaged");
+
+    const optsZeroCp = computeEmergencyOptions(cl, 0, 0, {
+      guns: [],
+      torpedoes: [],
+      redlines: [],
+      hulls: [],
+      equipment: [],
+      scenarios: [],
+      presets: [],
+    }, "Clear", "Night");
+    expect(optsZeroCp.canExtinguishSearchlight.enabled).toBe(true);
+    expect(optsZeroCp.canExtinguishSearchlight.cpCost).toBe(0);
+    expect(optsZeroCp.canSweepSearchlight.enabled).toBe(false);
+
+    const optsWithCp = computeEmergencyOptions(cl, 1, 0, {
+      guns: [],
+      torpedoes: [],
+      redlines: [],
+      hulls: [],
+      equipment: [],
+      scenarios: [],
+      presets: [],
+    }, "Clear", "Night");
+    expect(optsWithCp.canSweepSearchlight.enabled).toBe(true);
+
+    // Cone clipping: East (dir12=3) from (5,5) to (9,5) blocked by LowIsland or Dense smoke at (7,5)
+    const open = computeSearchlightConeHexes({ q: 5, r: 5 }, 3, 7, 25, 25, null, null);
+    expect(open.some((h) => h.q === 9 && h.r === 5)).toBe(true);
+    const blockedIsland = computeSearchlightConeHexes(
+      { q: 5, r: 5 },
+      3,
+      7,
+      25,
+      25,
+      new Map([["7,5", "LowIsland"]]),
+      null,
+    );
+    expect(blockedIsland.some((h) => h.q === 9 && h.r === 5)).toBe(false);
+    const blockedSmoke = computeSearchlightConeHexes(
+      { q: 5, r: 5 },
+      3,
+      7,
+      25,
+      25,
+      null,
+      new Map([["7,5", "Dense"]]),
+    );
+    expect(blockedSmoke.some((h) => h.q === 9 && h.r === 5)).toBe(false);
+
+    // estimateGunneryHit negates Night darkness penalty when targetIlluminated=true (preserving Rain penalty)
+    const gun: GunDef = {
+      id: "gun_152_cl",
+      name: "CL 6\"",
+      caliber_mm: 152,
+      shell_mass_kg: 50,
+      muzzle_vel_mps: 840,
+      drag_coeff: 0.045,
+      krupp_factor: 2100,
+      max_range_hex: 14,
+      base_acc_near: 0.45,
+      base_acc_mid: 0.3,
+      base_acc_far: 0.14,
+      ap_damage: 40,
+      he_damage: 25,
+      he_fire_chance: 0.08,
+      reload_turns: 1,
+      shots_per_barrel: 1,
+      is_heavy: false,
+    };
+    const target: SpottedEnemyView = {
+      id: 99,
+      ship_class: "CL",
+      pos: { q: 12, r: 5 },
+      facing: 0,
+      approx_speed_hex: 2,
+      visible_fire: false,
+    };
+    const darkRain = estimateGunneryHit(cl, gun, target, "Rain", [], [], null, null, undefined, undefined, "Night", false);
+    const illumRain = estimateGunneryHit(cl, gun, target, "Rain", [], [], null, null, undefined, undefined, "Night", true);
+    const dayRain = estimateGunneryHit(cl, gun, target, "Rain", [], [], null, null, undefined, undefined, "Day", false);
+    expect(illumRain.hitChance).toBeGreaterThan(darkRain.hitChance);
+    expect(illumRain.hitChance).toBeCloseTo(dayRain.hitChance, 6);
   });
 });
 

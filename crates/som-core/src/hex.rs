@@ -99,7 +99,7 @@ impl Hex {
         Facing(sector)
     }
 
-    fn to_pixel(self) -> (f64, f64) {
+    pub(crate) fn to_pixel(self) -> (f64, f64) {
         let x = 1.5 * self.q as f64;
         let y = 3.0_f64.sqrt() * (self.r as f64 + self.q as f64 / 2.0);
         (x, y)

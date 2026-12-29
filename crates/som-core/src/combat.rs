@@ -234,6 +234,7 @@ pub struct ShotContext {
     pub target_speed_hex: u8,
     pub shell_pref: ShellPreference,
     pub concentrated_fire: bool,
+    pub target_illuminated: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -354,7 +355,19 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     if base <= 0.0 {
         return 0.0;
     }
-    let wm = combined_weather_modifiers(ctx.weather, ctx.time_of_day);
+    let eff_weather = if ctx.weather == WeatherKind::Night {
+        WeatherKind::Clear
+    } else {
+        ctx.weather
+    };
+    let eff_time = if ctx.target_illuminated && eff_weather != WeatherKind::DenseFog {
+        TimeOfDay::Day
+    } else if ctx.weather == WeatherKind::Night {
+        TimeOfDay::Night
+    } else {
+        ctx.time_of_day
+    };
+    let wm = combined_weather_modifiers(eff_weather, eff_time);
     let mut weather_mod = if ctx.attacker_class == ShipClass::DD {
         wm.dd_gun_acc_mod
     } else {
@@ -363,13 +376,10 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     let radar_active = ctx.attacker_radar_fc && !ctx.attacker_fc_damaged;
     if radar_active
         && weather_mod < 0.0
-        && (ctx.time_of_day != TimeOfDay::Day
+        && (eff_time != TimeOfDay::Day
             || matches!(
-                ctx.weather,
-                WeatherKind::LightMist
-                    | WeatherKind::DenseFog
-                    | WeatherKind::Rain
-                    | WeatherKind::Night
+                eff_weather,
+                WeatherKind::LightMist | WeatherKind::DenseFog | WeatherKind::Rain
             ))
     {
         weather_mod *= 0.40;

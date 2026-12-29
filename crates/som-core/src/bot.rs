@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use crate::aviation::AirMission;
 use crate::combat::DcPriority;
-use crate::data::ShipClass;
+use crate::data::{ShipClass, TimeOfDay, WeatherKind};
 use crate::engine::BattleEngine;
 use crate::gunnery::SalvoMode;
 use crate::hex::{Dir12, Hex};
@@ -80,6 +80,10 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             coordinated_actions.push(CoordinatedAction::EmergencyDcPush { ship_id: urgent.id });
         }
     }
+
+    let illum_ok = (view.time_of_day != TimeOfDay::Day || view.weather == WeatherKind::Night)
+        && view.weather != WeatherKind::DenseFog;
+    let mut fired_star_shell_this_turn = false;
 
     for ship in &view.friendly_ships {
         if !ship.alive || ship.disengaged || ship.is_merchant {
@@ -219,6 +223,75 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                         mount_id: None,
                         pulse: 2,
                     });
+                }
+            }
+        }
+
+        if illum_ok {
+            if !fired_star_shell_this_turn
+                && ship.design.hull.ship_class != ShipClass::CV
+                && ship.star_shells_left > 0
+                && !ship.dc_boost_this_turn
+                && ship.fire_stacks < 4
+            {
+                let ss_range = ship.star_shell_range_hex();
+                let cue_target = view
+                    .contact_cues
+                    .iter()
+                    .find(|c| {
+                        ship.pos.distance(c.cue_center) <= ss_range
+                            && !view
+                                .star_shell_zones
+                                .iter()
+                                .any(|z| z.center.distance(c.cue_center) <= z.radius)
+                    })
+                    .map(|c| c.cue_center);
+                let enemy_target = view
+                    .spotted_enemies
+                    .iter()
+                    .find(|e| {
+                        !e.illuminated
+                            && ship.pos.distance(e.pos) <= ss_range
+                            && !view
+                                .star_shell_zones
+                                .iter()
+                                .any(|z| z.center.distance(e.pos) <= z.radius)
+                    })
+                    .map(|e| e.pos);
+                if let Some(target_hex) = cue_target.or(enemy_target) {
+                    ord.fire_star_shell = Some(target_hex);
+                    fired_star_shell_this_turn = true;
+                }
+            }
+
+            if ship.has_searchlight() && !ship.searchlight_damaged() {
+                let crit_damaged = (ship.structure / ship.max_structure.max(1.0)) < 0.35
+                    || ship.fire_stacks >= 3
+                    || ship.flooding_severity >= 2;
+                if crit_damaged {
+                    if ship.searchlight_on {
+                        ord.searchlight_on = Some(false);
+                    }
+                } else {
+                    let sl_limit = ship.searchlight_range_hex() + 1;
+                    let near_enemy = view
+                        .spotted_enemies
+                        .iter()
+                        .filter(|e| ship.pos.distance(e.pos) <= sl_limit)
+                        .min_by_key(|e| ship.pos.distance(e.pos))
+                        .map(|e| e.pos);
+                    let near_cue = view
+                        .contact_cues
+                        .iter()
+                        .filter(|c| ship.pos.distance(c.cue_center) <= sl_limit)
+                        .min_by_key(|c| ship.pos.distance(c.cue_center))
+                        .map(|c| c.cue_center);
+                    if let Some(target_pos) = near_enemy.or(near_cue) {
+                        ord.searchlight_on = Some(true);
+                        ord.searchlight_dir = Some(Dir12::from_bearing(ship.pos, target_pos));
+                    } else if ship.searchlight_on {
+                        ord.searchlight_on = Some(false);
+                    }
                 }
             }
         }

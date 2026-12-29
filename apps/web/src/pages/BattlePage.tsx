@@ -65,6 +65,7 @@ import {
   evaluateCarrierMissionBlockReasons,
   evaluateCountdownHalfAlert,
   evaluateFloatplaneBlockReasons,
+  evaluateIlluminationBlockReasons,
   findShipTorpedoDef,
   getChainReachableShipIds,
   getNextTelegraphDown,
@@ -92,7 +93,7 @@ import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { TurnWeatherOverlay } from "../components/TurnWeatherOverlay";
 import { TutorialOverlay } from "../components/TutorialOverlay";
 import { translateError, type TranslationDict } from "../i18n";
-import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
+import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone, interpolate } from "../i18n/format";
 import { api, roomWsUrl } from "../lib/api";
 import {
   getNextCampaignStage,
@@ -205,6 +206,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [airAimKind, setAirAimKind] = useState<
     "fp_recon" | "fp_spot" | "cv_recon" | "cv_spot" | "cv_cap" | "cv_strike" | null
   >(null);
+  const [starShellAimShipId, setStarShellAimShipId] = useState<number | null>(null);
+  const [searchlightAim, setSearchlightAim] = useState<{ shipId: number; isEmergency: boolean } | null>(null);
   const [cvSpotBeneficiaryByShip, setCvSpotBeneficiaryByShip] = useState<Record<number, number>>({});
   const [torpDraftMode, setTorpDraftMode] = useState<TorpedoSpreadMode>("Narrow");
   const [torpDraftSpeed, setTorpDraftSpeed] = useState<TorpedoSpeedSetting>("Standard");
@@ -234,7 +237,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   // Interactive interrupt popover & map preview state
   const [interruptMenuShipId, setInterruptMenuShipId] = useState<number | null>(null);
-  const [interruptSubMode, setInterruptSubMode] = useState<"menu" | "shift_fire" | "torpedo">("menu");
+  const [interruptSubMode, setInterruptSubMode] = useState<"menu" | "shift_fire" | "torpedo" | "searchlight">("menu");
   const [interruptTorpMode, setInterruptTorpMode] = useState<TorpedoSpreadMode>("Narrow");
   const [interruptTorpSpeed, setInterruptTorpSpeed] = useState<TorpedoSpeedSetting>("Standard");
   const [hoveredEmergencyAction, setHoveredEmergencyAction] = useState<{
@@ -429,6 +432,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       if (airAimKind !== null) {
         setAirAimKind(null);
       }
+      if (starShellAimShipId !== null) {
+        setStarShellAimShipId(null);
+      }
+      if (searchlightAim !== null) {
+        setSearchlightAim(null);
+      }
       if (selectedTorpedoId !== null) {
         setSelectedTorpedoId(null);
       }
@@ -445,11 +454,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [planningAimMode, airAimKind, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
+  }, [planningAimMode, airAimKind, starShellAimShipId, searchlightAim, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
 
   useEffect(() => {
     if (phaseKind !== "planning" || submittedWait) {
       setAirAimKind(null);
+      setStarShellAimShipId(null);
+      setSearchlightAim((prev) => (prev?.isEmergency && phaseKind === "interrupt" ? prev : null));
     }
   }, [phaseKind, submittedWait]);
 
@@ -962,6 +973,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const handleSelectShip = (id: number) => {
     setSelectedShipId(id);
     setAirAimKind(null);
+    setStarShellAimShipId(null);
+    setSearchlightAim(null);
     if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
       setInterruptMenuShipId((prev) => (prev === id ? null : id));
       setInterruptSubMode("menu");
@@ -974,6 +987,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const handleSubmitOrders = () => {
     setError(null);
     setAirAimKind(null);
+    setStarShellAimShipId(null);
+    setSearchlightAim(null);
     setPlanningAimMode("move");
     setCoordDraft(null);
     if (isTutorial) {
@@ -1769,6 +1784,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     if (phaseKind === "planning" && !submittedWait && coordDraft) {
       return coordDraft.kind === "conc_fire" ? "coord_conc_fire" : "coord_torp_wall";
     }
+    if (phaseKind === "planning" && !submittedWait && starShellAimShipId !== null) {
+      return "star_shell";
+    }
+    if (phaseKind === "planning" && !submittedWait && searchlightAim && !searchlightAim.isEmergency) {
+      return "searchlight";
+    }
     if (phaseKind === "planning" && !submittedWait && airAimDraft) {
       return airAimDraft.mode === "hex" ? "air_hex" : "air_enemy";
     }
@@ -1778,6 +1799,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       return "move";
     }
     if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
+      if (interruptSubMode === "searchlight" && searchlightAim?.isEmergency) return "interrupt_searchlight";
       if (interruptSubMode === "torpedo") return "interrupt_torpedo";
       if (interruptSubMode === "shift_fire") return "interrupt_shift_fire";
       return "interrupt";
@@ -1786,6 +1808,68 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   })();
 
   const renderCursorTooltip = (ctx: CursorTooltipContext) => {
+    if (ctx.kind === "star_shell_aim") {
+      return (
+        <div>
+          <div style={{ fontWeight: 800, color: ctx.inRange ? "#FFE27A" : "#FF7C70" }}>
+            {ctx.inRange
+              ? interpolate(dict.illumAimTooltipStarShell, {
+                  q: ctx.targetHex.q,
+                  r: ctx.targetHex.r,
+                  dist: ctx.dist,
+                  range: ctx.range,
+                  radius: ctx.radius,
+                })
+              : interpolate(dict.illumAimOutOfRange, {
+                  dist: ctx.dist,
+                  range: ctx.range,
+                })}
+          </div>
+        </div>
+      );
+    }
+    if (ctx.kind === "searchlight_aim") {
+      const bearing = dict.bearings12[String(ctx.dir12)] ?? String(ctx.dir12);
+      return (
+        <div style={{ fontWeight: 800, color: "#FFF0A8" }}>
+          {interpolate(dict.illumAimTooltipSearchlight, {
+            bearing,
+            range: ctx.range,
+          })}
+        </div>
+      );
+    }
+    if (ctx.kind === "illumination_zone") {
+      return (
+        <div>
+          <div style={{ fontWeight: 800, color: "#FFE27A", marginBottom: 2 }}>
+            ☀ {dict.illumZoneTooltipTitle}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
+            {interpolate(dict.illumZoneTooltipBody, {
+              radius: ctx.zone.radius,
+              turns: ctx.zone.turns_left,
+            })}
+          </div>
+        </div>
+      );
+    }
+    if (ctx.kind === "searchlight_beam") {
+      const bearing = dict.bearings12[String(ctx.beam.dir)] ?? String(ctx.beam.dir);
+      return (
+        <div>
+          <div style={{ fontWeight: 800, color: "#FFF0A8", marginBottom: 2 }}>
+            ✦ {dict.illumBeamTooltipTitle}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
+            {interpolate(dict.illumBeamTooltipBody, {
+              bearing,
+              range: ctx.beam.range_hex,
+            })}
+          </div>
+        </div>
+      );
+    }
     if (ctx.kind === "flight") {
       const typeKey: "floatplane" | "cv_recon" | "cv_fighter" | "cv_torpedo" = ctx.isFloatplane
         ? "floatplane"
@@ -1940,7 +2024,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const existingAction = emergencyOrders[ship.id];
     const existingCost = existingAction ? emergencyActionCpCost(existingAction) : 0;
     const plannedOtherCp = Math.max(0, emergencyCpSpend - existingCost);
-    const opts = computeEmergencyOptions(ship, view.cp, plannedOtherCp, catalog);
+    const opts = computeEmergencyOptions(ship, view.cp, plannedOtherCp, catalog, view.weather, view.time_of_day);
     const dcBlocked = Boolean(ship.dc_boost_this_turn);
     const concBlocked = Boolean(ship.concentrated_fire_this_turn);
     const canPort = !dcBlocked && !concBlocked && opts.canPort.enabled;
@@ -1950,6 +2034,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const canSmoke = !dcBlocked && opts.canSmoke.enabled;
     const canShiftFire = !dcBlocked && !concBlocked && opts.canShiftFire.enabled;
     const canTorpedo = !dcBlocked && opts.canTorpedo.enabled;
+    const canExtinguishLight = !dcBlocked && opts.canExtinguishSearchlight.enabled;
+    const canSweepLight = !dcBlocked && opts.canSweepSearchlight.enabled;
     const upTele = getNextTelegraphUp(ship.telegraph);
     const downTele = getNextTelegraphDown(ship.telegraph);
 
@@ -2119,6 +2205,33 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </span>
                 <span className="badge badge-crimson">2 {dict.cpShort}</span>
               </button>
+              <button
+                className="popover-action-btn"
+                disabled={!canExtinguishLight}
+                onClick={() => applyAction("ExtinguishSearchlight")}
+                data-hint-title={dict.emergencyExtinguishLight}
+                data-hint-tag={`0 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyExtinguishLight}
+                data-hint-pos="left"
+              >
+                <span>{dict.emergencyExtinguishLight}</span>
+                <span className="badge badge-green">0 {dict.cpShort}</span>
+              </button>
+              <button
+                className="popover-action-btn"
+                disabled={!canSweepLight}
+                onClick={() => {
+                  setSearchlightAim({ shipId: ship.id, isEmergency: true });
+                  setInterruptSubMode("searchlight");
+                }}
+                data-hint-title={dict.emergencySweepLight}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencySweepLight}
+                data-hint-pos="left"
+              >
+                <span>{dict.emergencySweepLight}</span>
+                <span className="badge badge-brass">1 {dict.cpShort}</span>
+              </button>
               {existingAction && (
                 <button
                   className="popover-action-btn"
@@ -2174,6 +2287,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </button>
               ))}
               <button className="btn btn-sm" onClick={() => setInterruptSubMode("menu")}>
+                {dict.back}
+              </button>
+            </div>
+          )}
+
+          {interruptSubMode === "searchlight" && (
+            <div className="ship-popover-list">
+              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+                {dict.illumBeaconWarning}
+              </div>
+              <button
+                className="btn btn-sm"
+                onClick={() => {
+                  setSearchlightAim(null);
+                  setInterruptSubMode("menu");
+                }}
+              >
                 {dict.back}
               </button>
             </div>
@@ -2486,6 +2616,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             shell_pref: currentOrder.shell_pref ?? selectedShip.shell_pref,
           }
         : selectedShip;
+    const targetIlluminated = Boolean(
+      ("illuminated" in enemy && enemy.illuminated) ||
+        enemy.searchlight_on ||
+        ("illuminated_turns" in enemy && enemy.illuminated_turns > 0),
+    );
     return estimateGunneryHit(
       shipWithOrder,
       selectedGun,
@@ -2498,6 +2633,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       view.terrain_cells,
       view.squall_cells,
       view.time_of_day,
+      targetIlluminated,
     );
   };
 
@@ -3454,6 +3590,89 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               onSelectAirHex={handleSelectAirHex}
               onSelectAirEnemy={handleSelectAirEnemy}
               smokeCells={view.smoke_cells}
+              starShellZones={view.star_shell_zones}
+              searchlightBeams={view.searchlight_beams}
+              starShellAimDraft={
+                starShellAimShipId !== null && phaseKind === "planning" && !submittedWait
+                  ? (() => {
+                      const s = view.friendly_ships.find((f) => f.id === starShellAimShipId);
+                      if (!s) return null;
+                      const enhanced = Boolean(s.design.has_enhanced_illum);
+                      return { shipId: s.id, range: enhanced ? 14 : 12, radius: enhanced ? 3 : 2 };
+                    })()
+                  : null
+              }
+              searchlightAimDraft={
+                searchlightAim
+                  ? (() => {
+                      const s = view.friendly_ships.find((f) => f.id === searchlightAim.shipId);
+                      if (!s) return null;
+                      return {
+                        shipId: s.id,
+                        range: s.design.has_enhanced_illum ? 9 : 7,
+                        isEmergency: searchlightAim.isEmergency,
+                      };
+                    })()
+                  : null
+              }
+              plannedStarShells={
+                phaseKind === "planning"
+                  ? Object.entries(shipOrders)
+                      .map(([sidStr, o]) => {
+                        if (!o.fire_star_shell) return null;
+                        const s = view.friendly_ships.find((f) => f.id === Number(sidStr));
+                        if (!s) return null;
+                        return {
+                          shipId: s.id,
+                          target: o.fire_star_shell,
+                          radius: s.design.has_enhanced_illum ? 3 : 2,
+                        };
+                      })
+                      .filter((x): x is { shipId: number; target: Hex; radius: number } => x !== null)
+                  : []
+              }
+              plannedSearchlights={
+                phaseKind === "planning"
+                  ? Object.entries(shipOrders)
+                      .map(([sidStr, o]) => {
+                        if (o.searchlight_on !== true || o.searchlight_dir == null) return null;
+                        const s = view.friendly_ships.find((f) => f.id === Number(sidStr));
+                        if (!s) return null;
+                        return {
+                          shipId: s.id,
+                          origin: s.pos,
+                          dir: o.searchlight_dir,
+                          range: s.design.has_enhanced_illum ? 9 : 7,
+                        };
+                      })
+                      .filter(
+                        (x): x is { shipId: number; origin: Hex; dir: number; range: number } =>
+                          x !== null,
+                      )
+                  : []
+              }
+              onSelectStarShellHex={(hex) => {
+                if (starShellAimShipId === null) return;
+                patchOrder(starShellAimShipId, { fire_star_shell: hex });
+                setStarShellAimShipId(null);
+              }}
+              onSelectSearchlightDir={(dir12) => {
+                if (!searchlightAim) return;
+                if (searchlightAim.isEmergency) {
+                  setEmergencyOrders((prev) => ({
+                    ...prev,
+                    [searchlightAim.shipId]: { SweepSearchlight: { dir: dir12 } },
+                  }));
+                  setInterruptSubMode("menu");
+                  setInterruptMenuShipId(null);
+                } else {
+                  patchOrder(searchlightAim.shipId, {
+                    searchlight_on: true,
+                    searchlight_dir: dir12,
+                  });
+                }
+                setSearchlightAim(null);
+              }}
               selectedShipId={phaseKind === "interrupt" ? interruptMenuShipId : selectedShipId}
               inspectedEnemyId={inspectedEnemyId}
               targetShipId={currentOrder.primary_target ?? null}
@@ -3682,6 +3901,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               onCancelAimMode={() => {
                 setPlanningAimMode("move");
                 setAirAimKind(null);
+                setStarShellAimShipId(null);
+                setSearchlightAim(null);
                 setCoordDraft(null);
                 setInterruptSubMode("menu");
                 setHoveredEmergencyAction(null);
@@ -4333,6 +4554,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
         {/* Right Command Dock (Combat Log moved to left transparent overlay) */}
         <aside className="side-dock">
+          <div className="side-dock-scroll">
           {/* Friendly Ship Roster */}
           <div className="card" style={{ padding: 10 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -5770,47 +5992,182 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   );
                 })()}
 
-                {/* Twilight / Night Star Shell Controls */}
+                {/* Star Shell & Searchlight Controls (always visible for surface warships) */}
                 {view &&
                   selectedShip &&
-                  (view.weather === "Night" ||
-                    view.time_of_day === "Night" ||
-                    view.time_of_day === "Twilight") &&
-                  view.weather !== "DenseFog" &&
-                  selectedShip.star_shells_left > 0 && (() => {
-                  const canEdit = phaseKind === "planning" && !submittedWait;
-                  const targetHex = view.spotted_enemies[0]?.pos ?? view.objective_hex;
-                  return (
-                    <div
-                      style={{
-                        borderTop: "1px solid #E5EDF2",
-                        paddingTop: 8,
-                        marginBottom: 8,
-                      }}
-                    >
-                      <div className="between">
-                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
-                          {dict.starShellLabel} ({selectedShip.star_shells_left})
-                        </span>
-                        <button
-                          className={`btn btn-sm ${currentOrder.fire_star_shell ? "btn-primary" : "btn-navy"}`}
-                          data-hint-title={dict.starShellLabel}
-                          data-hint-tag={`${selectedShip.star_shells_left}`}
-                          data-hint={dict.actionHints.starShellFire}
-                          data-hint-pos="left"
-                          disabled={!canEdit}
-                          onClick={() =>
-                            patchOrder(selectedShip.id, {
-                              fire_star_shell: currentOrder.fire_star_shell ? null : targetHex,
-                            })
-                          }
-                        >
-                          {currentOrder.fire_star_shell ? dict.cancel : dict.starShellFireBtn}
-                        </button>
+                  !selectedShip.is_merchant &&
+                  selectedShip.design.hull.ship_class !== "CV" && (() => {
+                    const canEdit = phaseKind === "planning" && !submittedWait;
+                    const dcPlanned = coordActions.some(
+                      (a) => "EmergencyDcPush" in a && a.EmergencyDcPush.ship_id === selectedShip.id,
+                    );
+                    const illumEval = evaluateIlluminationBlockReasons(
+                      selectedShip,
+                      view.weather,
+                      view.time_of_day,
+                      dcPlanned,
+                    );
+                    const ssBlockText = illumEval.starShellBlockReasons
+                      .map((r) => dict.illumBlockReasons[r])
+                      .join(" / ");
+                    const slBlockText = illumEval.searchlightBlockReasons
+                      .map((r) => dict.illumBlockReasons[r])
+                      .join(" / ");
+                    const ssDisabled = !canEdit || illumEval.starShellBlockReasons.length > 0;
+                    const slOnDisabled = !canEdit || illumEval.searchlightBlockReasons.length > 0;
+                    const slEffectiveOn =
+                      currentOrder.searchlight_on !== undefined && currentOrder.searchlight_on !== null
+                        ? currentOrder.searchlight_on
+                        : Boolean(selectedShip.searchlight_on);
+                    const activeBearing = dict.bearings12[String(selectedShip.searchlight_dir ?? 0)] ?? "0";
+                    const plannedBearing =
+                      currentOrder.searchlight_dir != null
+                        ? (dict.bearings12[String(currentOrder.searchlight_dir)] ?? String(currentOrder.searchlight_dir))
+                        : activeBearing;
+                    const ssAiming = starShellAimShipId === selectedShip.id;
+                    const slAiming = searchlightAim?.shipId === selectedShip.id && !searchlightAim.isEmergency;
+                    const canTurnOff =
+                      canEdit && (Boolean(selectedShip.searchlight_on) || currentOrder.searchlight_on === true);
+
+                    return (
+                      <div className="illum-panel" style={{ marginTop: 6, marginBottom: 8 }}>
+                        <div className="illum-panel-header">
+                          <span>☀ {dict.illumSectionTitle}</span>
+                          <div className="row" style={{ gap: 4 }}>
+                            {selectedShip.illuminated_turns > 0 && (
+                              <span className="illum-badge">{dict.illumIlluminatedBadge}</span>
+                            )}
+                            <span className={`illum-badge${selectedShip.searchlight_on ? "" : " off"}`}>
+                              {selectedShip.searchlight_on
+                                ? interpolate(dict.illumSearchlightStatusOn, { bearing: activeBearing })
+                                : dict.illumSearchlightStatusOff}
+                            </span>
+                          </div>
+                        </div>
+
+                        {!illumEval.illumOpsAllowed && (
+                          <div className="air-block-banner" style={{ margin: 0, fontSize: 10 }}>
+                            {dict.illumBlockedPrefix}
+                            {illumEval.searchlightBlockReasons.map((r) => dict.illumBlockReasons[r]).join(" / ")}
+                          </div>
+                        )}
+
+                        <div className="between" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <span style={{ fontSize: 10.5, color: "#E2E8F0", fontFamily: "var(--font-mono)" }}>
+                            {interpolate(dict.illumStarShellAmmo, {
+                              count: selectedShip.star_shells_left,
+                              range: illumEval.starShellRange,
+                              radius: illumEval.starShellRadius,
+                            })}
+                          </span>
+                          <span
+                            className="hint-btn-wrap"
+                            data-hint-title={dict.starShellLabel}
+                            data-hint-tag={`${selectedShip.star_shells_left}`}
+                            data-hint={ssBlockText ? `${dict.illumBlockedPrefix}${ssBlockText}` : dict.actionHints.starShellFire}
+                            data-hint-pos="left"
+                          >
+                            {currentOrder.fire_star_shell ? (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-primary"
+                                disabled={!canEdit}
+                                onClick={() => {
+                                  patchOrder(selectedShip.id, { fire_star_shell: null });
+                                  setStarShellAimShipId(null);
+                                }}
+                              >
+                                {dict.illumStarShellCancelBtn}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${ssAiming ? "btn-primary" : "btn-navy"}`}
+                                disabled={ssDisabled}
+                                onClick={() => {
+                                  setPlanningAimMode("move");
+                                  setAirAimKind(null);
+                                  setSearchlightAim(null);
+                                  setStarShellAimShipId((prev) => (prev === selectedShip.id ? null : selectedShip.id));
+                                }}
+                              >
+                                {ssAiming ? dict.cancel : dict.illumStarShellAimBtn}
+                              </button>
+                            )}
+                          </span>
+                        </div>
+                        {currentOrder.fire_star_shell && (
+                          <div style={{ fontSize: 10, color: "#FFE27A", fontFamily: "var(--font-mono)" }}>
+                            {interpolate(dict.illumStarShellPlanned, {
+                              q: currentOrder.fire_star_shell.q,
+                              r: currentOrder.fire_star_shell.r,
+                            })}
+                          </div>
+                        )}
+
+                        <div className="between" style={{ gap: 6, flexWrap: "wrap", borderTop: "1px solid rgba(255,255,255,0.12)", paddingTop: 5 }}>
+                          <span style={{ fontSize: 10.5, color: "#E2E8F0", fontFamily: "var(--font-mono)" }}>
+                            {interpolate(dict.illumSearchlightLabel, { range: illumEval.searchlightRange })}
+                          </span>
+                          <div className="row" style={{ gap: 4 }}>
+                            <span
+                              className="hint-btn-wrap"
+                              data-hint-title={dict.illumSearchlightOnBtn}
+                              data-hint={slBlockText ? `${dict.illumBlockedPrefix}${slBlockText}` : dict.illumBeaconWarning}
+                              data-hint-pos="left"
+                            >
+                              <button
+                                type="button"
+                                className={`btn btn-sm ${slAiming ? "btn-primary" : "btn-navy"}`}
+                                disabled={slOnDisabled}
+                                onClick={() => {
+                                  setPlanningAimMode("move");
+                                  setAirAimKind(null);
+                                  setStarShellAimShipId(null);
+                                  setSearchlightAim((prev) =>
+                                    prev?.shipId === selectedShip.id && !prev.isEmergency
+                                      ? null
+                                      : { shipId: selectedShip.id, isEmergency: false },
+                                  );
+                                }}
+                              >
+                                {slAiming
+                                  ? dict.cancel
+                                  : slEffectiveOn
+                                    ? dict.illumSearchlightAimBtn
+                                    : dict.illumSearchlightOnBtn}
+                              </button>
+                            </span>
+                            {canTurnOff && (
+                              <button
+                                type="button"
+                                className="btn btn-sm"
+                                onClick={() => {
+                                  setSearchlightAim(null);
+                                  patchOrder(selectedShip.id, { searchlight_on: false });
+                                }}
+                              >
+                                {dict.illumSearchlightOffBtn}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {currentOrder.searchlight_on === true && (
+                          <div style={{ fontSize: 10, color: "#FFF0A8", fontFamily: "var(--font-mono)" }}>
+                            {interpolate(dict.illumSearchlightPlannedOn, { bearing: plannedBearing })}
+                          </div>
+                        )}
+                        {currentOrder.searchlight_on === false && (
+                          <div style={{ fontSize: 10, color: "#CBD5E1", fontFamily: "var(--font-mono)" }}>
+                            {dict.illumSearchlightPlannedOff}
+                          </div>
+                        )}
+                        {slEffectiveOn && illumEval.illumOpsAllowed && (
+                          <div className="illum-beacon-warn">⚠ {dict.illumBeaconWarning}</div>
+                        )}
                       </div>
-                    </div>
-                  );
-                })()}
+                    );
+                  })()}
               </div>
             )}
 
@@ -5967,18 +6324,89 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </div>
               );
             })()}
+          </div>
+          </div>
 
-            <button
-              className="btn btn-primary"
-              style={{ width: "100%", marginTop: 6 }}
-              disabled={phaseKind !== "planning" || submittedWait}
-              onClick={handleSubmitOrders}
-              data-hint-title={dict.submitOrdersBtn}
-              data-hint={dict.actionHints.submitOrdersBtn}
-              data-hint-pos="left"
-            >
-              {submittedWait ? dict.submittedWaitBtn : dict.submitOrdersBtn}
-            </button>
+          <div className="side-dock-footer">
+            {phaseKind === "interrupt" && view?.interrupt_pending_for_me ? (
+              <>
+                <div className="side-dock-footer-meta">
+                  <span>
+                    {interpolate(dict.stickyFooterInterrupt, {
+                      cp: Math.max(0, (view.cp ?? 0) - emergencyCpSpend),
+                    })}
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    className="btn btn-primary side-dock-submit-btn"
+                    style={{ flex: 1 }}
+                    onClick={() => handleSubmitInterrupt(false)}
+                    data-hint-title={dict.submitInterruptBtn}
+                    data-hint={dict.actionHints.submitInterruptBtn}
+                    data-hint-pos="top"
+                  >
+                    {dict.submitInterruptBtn}
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => handleSubmitInterrupt(true)}
+                    data-hint-title={dict.holdOrdersBtn}
+                    data-hint-tag={`0 ${dict.cpShort}`}
+                    data-hint={dict.actionHints.holdOrdersBtn}
+                    data-hint-pos="top"
+                  >
+                    {dict.holdOrdersBtn}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                {view && (() => {
+                  const aliveWarships = view.friendly_ships.filter(
+                    (s) => s.alive && !s.disengaged && !s.is_merchant,
+                  );
+                  const orderedCount = aliveWarships.filter((s) => {
+                    const o = shipOrders[s.id];
+                    if (!o) return false;
+                    return Boolean(
+                      o.telegraph ||
+                        (o.turn && o.turn !== "None") ||
+                        o.primary_target != null ||
+                        o.cease_fire ||
+                        o.emit_smoke ||
+                        o.fire_star_shell ||
+                        o.searchlight_on != null ||
+                        (o.launch_torpedoes?.length ?? 0) > 0 ||
+                        (o.launch_air_missions?.length ?? 0) > 0,
+                    );
+                  }).length;
+                  return (
+                    <div className="side-dock-footer-meta">
+                      <span>
+                        {interpolate(dict.stickyFooterReady, {
+                          ordered: orderedCount,
+                          total: aliveWarships.length,
+                        })}
+                      </span>
+                      <span>
+                        {dict.cpShort}: {view.cp}
+                      </span>
+                    </div>
+                  );
+                })()}
+                <button
+                  className="btn btn-primary side-dock-submit-btn"
+                  disabled={phaseKind !== "planning" || submittedWait}
+                  onClick={handleSubmitOrders}
+                  data-hint-title={dict.submitOrdersBtn}
+                  data-hint={dict.actionHints.submitOrdersBtn}
+                  data-hint-pos="top"
+                >
+                  {submittedWait ? dict.submittedWaitBtn : dict.submitOrdersBtn}
+                </button>
+              </>
+            )}
           </div>
         </aside>
       </div>

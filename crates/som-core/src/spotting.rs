@@ -24,6 +24,7 @@ pub struct SpotTargetInfo {
     pub fire_stacks: u8,
     pub is_flank_speed: bool,
     pub is_illuminated: bool,
+    pub searchlight_on: bool,
 }
 
 /// Computes optical Tier 2 spotting range from a surface ship to a target.
@@ -65,6 +66,9 @@ pub fn effective_spot_range_in(
             TimeOfDay::Twilight => 3.0,
             TimeOfDay::Day => 0.0,
         };
+    }
+    if target.searchlight_on && weather != WeatherKind::DenseFog && eff_time != TimeOfDay::Day {
+        action_bonus += 10.0;
     }
     if matches!(mist.density_at(target.pos), Some(CoverDensity::Light)) && !target.fired_recently {
         action_bonus -= 3.0;
@@ -185,4 +189,37 @@ pub fn detect_from_aircraft_in(
     let eff = ((base_recon_radius as f64 * wm.air_recon_mult * size_mult) + beacon_bonus).round()
         as u32;
     flight_pos.distance(target_pos) <= eff.max(1)
+}
+
+/// Returns true if `target` lies inside a 60° (±30°) compass searchlight cone from `origin`
+/// along `beam_dir` up to `range_hex`, unblocked by islands or dense smoke/mist.
+pub fn in_searchlight_cone(
+    origin: Hex,
+    beam_dir: crate::hex::Dir12,
+    range_hex: u32,
+    target: Hex,
+    terrain: &TerrainMap,
+    mist: &MistField,
+) -> bool {
+    let dist = origin.distance(target);
+    if dist == 0 || dist > range_hex {
+        return false;
+    }
+    let (x1, y1) = origin.to_pixel();
+    let (x2, y2) = target.to_pixel();
+    let dx = x2 - x1;
+    let dy = y2 - y1;
+    let mut target_deg = dx.atan2(-dy).to_degrees();
+    if target_deg < 0.0 {
+        target_deg += 360.0;
+    }
+    let beam_deg = (beam_dir.index() as f64) * 30.0;
+    let mut diff = (target_deg - beam_deg).abs() % 360.0;
+    if diff > 180.0 {
+        diff = 360.0 - diff;
+    }
+    if diff > 30.5 {
+        return false;
+    }
+    !terrain.blocks_surface_los(origin, target) && mist.los_penalty(origin, target).is_some()
 }

@@ -34,9 +34,10 @@ pub use json::ToJson;
 pub use model::{
     BattleState, CoordinatedAction, CpChangeReason, CpStatusSummary, EmergencyAction,
     EmergencyOrder, GodView, InterruptTrigger, LogEventPayload, Phase, PlayerView, PulseEvent,
-    ScheduledTorpedo, ShipOrder, ShipState, SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders,
-    VpBreakdownSideView, VpCrippledEntry, VpSunkEntry, CP_BASE_CAP, CP_CAP, CP_INITIAL,
-    CP_INTEL_REWARD_CAP_PER_TURN, CP_PER_TURN, CP_RADIO_CAP_BONUS,
+    ScheduledTorpedo, SearchlightBeamView, ShipOrder, ShipState, SpottedTorpedoView,
+    StarShellZone, Telegraph, TurnCmd, TurnOrders, VpBreakdownSideView, VpCrippledEntry,
+    VpSunkEntry, CP_BASE_CAP, CP_CAP, CP_INITIAL, CP_INTEL_REWARD_CAP_PER_TURN, CP_PER_TURN,
+    CP_RADIO_CAP_BONUS,
 };
 pub use refit::{
     iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
@@ -789,6 +790,7 @@ mod tests {
             target_speed_hex: 0,
             shell_pref: crate::combat::ShellPreference::PreferAP,
             concentrated_fire: false,
+            target_illuminated: false,
         };
         for _ in 0..200 {
             let res = crate::combat::resolve_shell(&mut rng, g102, &ctx);
@@ -1692,6 +1694,7 @@ mod tests {
             target_speed_hex: 2,
             shell_pref: ShellPreference::Auto,
             concentrated_fire: false,
+            target_illuminated: false,
         };
         // 203mm penetrates CA belt at 8 hexes -> AP
         assert_eq!(select_shell_for_context(gun_203, &base_ctx), ShellType::AP);
@@ -4340,5 +4343,216 @@ hull_id = "dd_raubtier"
             .unwrap()
             .floatplanes_left;
         assert_eq!(after_fp, before_fp, "damaged catapult must block floatplane launch");
+    }
+
+    #[test]
+    fn star_shell_zones_drift_and_searchlight_cones_illuminate_and_negate_night_penalty() {
+        use crate::combat::{compute_hit_probability, HullZone, ShellPreference, ShotContext};
+        use crate::hex::Dir12;
+        use crate::spotting::{effective_spot_range_in, in_searchlight_cone, SpotTargetInfo};
+        use crate::terrain::{TerrainKind, TerrainMap};
+        use crate::weather::MistField;
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg.clone(),
+            "sea_control",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            404,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Night;
+        eng.state.wind_dir = Facing::new(2); // SE: (1, 0)
+        // Pin weather timeline to Clear/Night so EoT stays Night
+        for plan in &mut eng.state.weather_timeline {
+            plan.weather = WeatherKind::Clear;
+            plan.time_of_day = TimeOfDay::Night;
+            plan.wind_dir = Facing::new(2);
+        }
+
+        // 1. CV must have 0 star shells and no searchlight; CL with star_shells has 4 shells, range 14, radius 3
+        let cl_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.has_enhanced_illum).unwrap();
+        let cl_id = eng.state.ships[cl_idx].id;
+        assert_eq!(eng.state.ships[cl_idx].star_shells_left, 4);
+        assert_eq!(eng.state.ships[cl_idx].star_shell_range_hex(), 14);
+        assert_eq!(eng.state.ships[cl_idx].star_shell_radius(), 3);
+        assert_eq!(eng.state.ships[cl_idx].searchlight_range_hex(), 9);
+        assert!(eng.state.ships[cl_idx].has_searchlight());
+
+        let bb_idx = eng.state.ships.iter().position(|s| s.side == 0 && !s.design.has_enhanced_illum && s.has_searchlight()).unwrap();
+        assert_eq!(eng.state.ships[bb_idx].star_shells_left, 2);
+        assert_eq!(eng.state.ships[bb_idx].star_shell_range_hex(), 12);
+        assert_eq!(eng.state.ships[bb_idx].star_shell_radius(), 2);
+        assert_eq!(eng.state.ships[bb_idx].searchlight_range_hex(), 7);
+
+        // No auto-fire when holding orders
+        let cl_before = eng.state.ships[cl_idx].star_shells_left;
+        let enemy_idx = eng.state.ships.iter().position(|s| s.side == 1).unwrap();
+        let origin = Hex::from_offset(12, 12);
+        eng.state.ships[cl_idx].pos = origin;
+        eng.state.ships[enemy_idx].pos = Hex::from_offset(18, 12);
+        eng.state.intel[0].insert(eng.state.ships[enemy_idx].id, crate::spotting::DetectionTier::Tier1Cue);
+
+        // Manual star shell centered on enemy illuminates both sides within radius, sets muzzle flash >= 2
+        let mut ord = ShipOrder::hold(cl_id);
+        ord.fire_star_shell = Some(origin);
+        ord.searchlight_on = Some(true);
+        ord.searchlight_dir = Some(Dir12::from_bearing(origin, eng.state.ships[enemy_idx].pos));
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        eng.step().unwrap(); // runs planning + pulse 1
+
+        assert_eq!(eng.state.ships[cl_idx].star_shells_left, cl_before - 1);
+        assert!(eng.state.ships[cl_idx].fired_flash_pulses >= 1);
+        assert_eq!(eng.state.star_shell_zones.len(), 1);
+        assert_eq!(eng.state.star_shell_zones[0].radius, 3);
+        assert_eq!(eng.state.star_shell_zones[0].turns_left, 2);
+        // Bidirectional: caster inside own flare zone is also illuminated
+        assert_eq!(eng.state.ships[cl_idx].illuminated_turns, 1);
+        // Searchlight cone illuminates enemy 6 hexes away
+        assert!(eng.state.ships[cl_idx].searchlight_on);
+        assert_eq!(eng.state.ships[enemy_idx].illuminated_turns, 1);
+
+        // Check both sides see the StarShellZone in PlayerView
+        assert_eq!(eng.view_for(1).star_shell_zones.len(), 1);
+
+        // Run remaining turn to verify downwind drift & turns_left decrement (2 -> 1)
+        let start_center = eng.state.star_shell_zones[0].center;
+        while !matches!(eng.phase(), Phase::Planning | Phase::Finished { .. }) {
+            if let Phase::InterruptPause { pending_sides, .. } = eng.phase().clone() {
+                for (s, &p) in pending_sides.iter().enumerate() {
+                    if p {
+                        eng.submit_interrupt_orders(s, vec![]).unwrap();
+                    }
+                }
+            } else {
+                eng.step().unwrap();
+            }
+        }
+        assert_eq!(eng.state.star_shell_zones.len(), 1);
+        assert_eq!(eng.state.star_shell_zones[0].turns_left, 1);
+        assert_eq!(
+            eng.state.star_shell_zones[0].center,
+            Hex::new(start_center.q + 1, start_center.r)
+        );
+
+        // Emergency ExtinguishSearchlight works at 0 CP even under concentrated_fire_this_turn
+        eng.state.sides[0].cp = 0;
+        eng.state.ships[cl_idx].searchlight_on = true;
+        eng.state.ships[cl_idx].concentrated_fire_this_turn = true;
+        eng.state.ships[cl_idx].emergency_used_pulse = None;
+        eng.state.sides[0].pending_interrupt_orders = vec![EmergencyOrder {
+            ship_id: cl_id,
+            action: EmergencyAction::ExtinguishSearchlight,
+        }];
+        eng.apply_interrupt_orders(1);
+        assert!(!eng.state.ships[cl_idx].searchlight_on);
+
+        // Emergency SweepSearchlight costs 1 CP and turns beam on
+        eng.state.sides[0].cp = 1;
+        eng.state.ships[cl_idx].emergency_used_pulse = None;
+        eng.state.sides[0].pending_interrupt_orders = vec![EmergencyOrder {
+            ship_id: cl_id,
+            action: EmergencyAction::SweepSearchlight { dir: Dir12(3) },
+        }];
+        eng.apply_interrupt_orders(2);
+        assert!(eng.state.ships[cl_idx].searchlight_on);
+        assert_eq!(eng.state.ships[cl_idx].searchlight_dir, Dir12(3));
+        assert_eq!(eng.state.sides[0].cp, 0);
+
+        // Forced extinguish when superstructure HP <= 25.0
+        eng.state.ships[cl_idx].zone_hp[HullZone::Superstructure.index()] = 25.0;
+        eng.refresh_illumination();
+        assert!(!eng.state.ships[cl_idx].searchlight_on);
+
+        // Cone helper blocked by island and dense smoke
+        let mut terrain = TerrainMap::open();
+        let a = Hex::new(5, 5);
+        let mid = Hex::new(7, 5);
+        let b = Hex::new(9, 5);
+        let east_dir = Dir12::from_bearing(a, b);
+        assert!(in_searchlight_cone(a, east_dir, 7, b, &terrain, &MistField::default()));
+        terrain.cells.insert(mid, TerrainKind::LowIsland);
+        assert!(!in_searchlight_cone(a, east_dir, 7, b, &terrain, &MistField::default()));
+        let mut mist = MistField::default();
+        mist.add_smoke(mid, 3, true);
+        assert!(!in_searchlight_cone(a, east_dir, 7, b, &TerrainMap::open(), &mist));
+
+        // Searchlight caster gets +10 hex exposure at Night (non-DenseFog)
+        let base_info = SpotTargetInfo {
+            pos: a,
+            size_spot_mod: 1.0,
+            fired_recently: false,
+            fire_stacks: 0,
+            is_flank_speed: false,
+            is_illuminated: false,
+            searchlight_on: false,
+        };
+        let r_dark = effective_spot_range_in(WeatherKind::Clear, TimeOfDay::Night, base_info, &MistField::default(), 0);
+        let r_sl = effective_spot_range_in(
+            WeatherKind::Clear,
+            TimeOfDay::Night,
+            SpotTargetInfo { searchlight_on: true, ..base_info },
+            &MistField::default(),
+            0,
+        );
+        assert!((r_sl - r_dark - 10.0).abs() < 1e-6);
+
+        // Gunnery darkness negation preserves Rain penalty
+        let gun = reg.gun(&eng.state.ships[cl_idx].design.main_gun_id).unwrap();
+        let ctx_night_rain = ShotContext {
+            range_hex: 8,
+            attacker_class: ShipClass::CL,
+            target_class: ShipClass::CL,
+            target_belt_mm: 50.0,
+            target_deck_mm: 25.0,
+            target_turret_mm: 50.0,
+            target_armor_scheme: ArmorScheme::AllOrNothing,
+            target_has_fore_turrets: true,
+            target_has_aft_turrets: true,
+            target_has_loaded_deck_torps: false,
+            target_has_oxygen_torps: false,
+            target_flash_protection: true,
+            target_anti_flash_upgrade: false,
+            aspect_obliquity_cos: 0.94,
+            incoming_aspect_end: 0,
+            straddle_bonus: 0.0,
+            air_spot_bonus: 0.0,
+            enhanced_fc: false,
+            attacker_radar_fc: false,
+            weather: WeatherKind::Rain,
+            time_of_day: TimeOfDay::Night,
+            smoke_acc_penalty: 0.0,
+            indirect_island_penalty: 0.0,
+            attacker_turning: false,
+            attacker_flank: false,
+            attacker_fc_damaged: false,
+            crossing_t_bonus: false,
+            multi_ship_penalty: 0.0,
+            target_speed_hex: 2,
+            shell_pref: ShellPreference::Auto,
+            concentrated_fire: false,
+            target_illuminated: false,
+        };
+        let p_dark_rain = compute_hit_probability(gun, &ctx_night_rain);
+        let p_illum_rain = compute_hit_probability(
+            gun,
+            &ShotContext { target_illuminated: true, ..ctx_night_rain },
+        );
+        let p_day_rain = compute_hit_probability(
+            gun,
+            &ShotContext { time_of_day: TimeOfDay::Day, ..ctx_night_rain },
+        );
+        assert!(p_illum_rain > p_dark_rain, "illumination must remove Night darkness penalty");
+        assert!((p_illum_rain - p_day_rain).abs() < 1e-9, "illumination must match Day+Rain accuracy");
     }
 }

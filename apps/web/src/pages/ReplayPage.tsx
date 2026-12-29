@@ -3,6 +3,7 @@ import type { GodView, PlayerView, ReplayArchive } from "@som/protocol";
 import { HexCanvas, type CursorTooltipContext, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
 import { translateError, type TranslationDict } from "../i18n";
+import { interpolate } from "../i18n/format";
 import { api } from "../lib/api";
 import { buildReplayFrames, type ReplayFrame } from "../lib/replayBuilder";
 
@@ -167,6 +168,37 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
         </div>
       );
     }
+    if (ctx.kind === "illumination_zone") {
+      return (
+        <div>
+          <div style={{ fontWeight: 800, color: "#FFE27A", marginBottom: 2 }}>
+            ☀ {dict.illumZoneTooltipTitle}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
+            {interpolate(dict.illumZoneTooltipBody, {
+              radius: ctx.zone.radius,
+              turns: ctx.zone.turns_left,
+            })}
+          </div>
+        </div>
+      );
+    }
+    if (ctx.kind === "searchlight_beam") {
+      const bearing = dict.bearings12[String(ctx.beam.dir)] ?? String(ctx.beam.dir);
+      return (
+        <div>
+          <div style={{ fontWeight: 800, color: "#FFF0A8", marginBottom: 2 }}>
+            ✦ {dict.illumBeamTooltipTitle}
+          </div>
+          <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
+            {interpolate(dict.illumBeamTooltipBody, {
+              bearing,
+              range: ctx.beam.range_hex,
+            })}
+          </div>
+        </div>
+      );
+    }
     return null;
   };
 
@@ -299,6 +331,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               visibleTorpedoes={normalizeGodTorpedoes(frame.god.torpedoes, 0)}
               flights={frame.god.flights}
               smokeCells={frame.god.smoke_cells}
+              starShellZones={frame.god.star_shell_zones}
+              searchlightBeams={frame.god.searchlight_beams}
               selectedShipId={selectedShipId}
               inspectedEnemyId={inspectedEnemyId}
               targetLockLabel={dict.targetLockLabel}
@@ -343,6 +377,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               flights={(perspective === "blue" ? frame.blue : frame.red).friendly_flights}
               enemyFlights={(perspective === "blue" ? frame.blue : frame.red).spotted_enemy_flights ?? []}
               smokeCells={(perspective === "blue" ? frame.blue : frame.red).smoke_cells}
+              starShellZones={(perspective === "blue" ? frame.blue : frame.red).star_shell_zones}
+              searchlightBeams={(perspective === "blue" ? frame.blue : frame.red).searchlight_beams}
               selectedShipId={selectedShipId}
               inspectedEnemyId={inspectedEnemyId}
               targetLockLabel={dict.targetLockLabel}

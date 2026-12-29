@@ -240,6 +240,8 @@ export interface TranslationDict {
   emergencyPopSmoke: string;
   emergencyShiftFire: string;
   emergencyTorpedo: string;
+  emergencyExtinguishLight: string;
+  emergencySweepLight: string;
   emergencyClearShip: string;
   emergencyPickTarget: string;
   emergencyCeaseFire: string;
@@ -537,6 +539,8 @@ export interface TranslationDict {
     emergencyCeaseFire: string;
     emergencyShiftTarget: string;
     emergencyTorpedo: string;
+    emergencyExtinguishLight: string;
+    emergencySweepLight: string;
     emergencyClearShip: string;
     submitInterruptBtn: string;
     holdOrdersBtn: string;
@@ -758,4 +762,33 @@ export interface TranslationDict {
     summaryGun: string;
     summaryAir: string;
   };
+  illumSectionTitle: string;
+  illumStarShellAmmo: string;
+  illumStarShellAimBtn: string;
+  illumStarShellCancelBtn: string;
+  illumStarShellPlanned: string;
+  illumSearchlightLabel: string;
+  illumSearchlightOnBtn: string;
+  illumSearchlightAimBtn: string;
+  illumSearchlightOffBtn: string;
+  illumSearchlightStatusOn: string;
+  illumSearchlightStatusOff: string;
+  illumSearchlightPlannedOn: string;
+  illumSearchlightPlannedOff: string;
+  illumIlluminatedBadge: string;
+  illumBeaconWarning: string;
+  illumBlockedPrefix: string;
+  illumBlockReasons: Record<
+    "day" | "denseFog" | "cvOrMerchant" | "noAmmo" | "superstructureDamaged" | "severeFire" | "dcBoost",
+    string
+  >;
+  illumZoneTooltipTitle: string;
+  illumZoneTooltipBody: string;
+  illumBeamTooltipTitle: string;
+  illumBeamTooltipBody: string;
+  illumAimTooltipStarShell: string;
+  illumAimTooltipSearchlight: string;
+  illumAimOutOfRange: string;
+  stickyFooterReady: string;
+  stickyFooterInterrupt: string;
 }
