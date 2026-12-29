@@ -1231,7 +1231,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const wA = hexToWorld(sA.pos, HEX_RADIUS);
         const wB = hexToWorld(sB.pos, HEX_RADIUS);
         const [gx, gy] = toScreen(wA.x + (wB.x - wA.x) * tLerp, wA.y + (wB.y - wA.y) * tLerp);
-        const sprite = atlas.getShipSprite(sA.shipClass, sB.facing, sA.faction);
+        const sprite = atlas.getShipSprite(sA.shipClass, sB.facing, sA.faction, sA.hullId);
         ctx.save();
         ctx.globalAlpha = 0.62;
         ctx.drawImage(sprite, Math.round(gx - spriteSize / 2), Math.round(gy - spriteSize / 2), spriteSize, spriteSize);
@@ -1477,11 +1477,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       isTarget: boolean,
       onFire: boolean,
       isFlagship: boolean,
+      hullId?: string,
     ) => {
       const w = hexToWorld(pos, HEX_RADIUS);
       const [sx, sy] = toScreen(w.x, w.y);
-      const spriteSize = Math.max(24, Math.round(32 * zoom));
-      const sprite = atlas.getShipSprite(shipClass, facing, faction);
+      const spriteSize = Math.max(26, Math.round(36 * zoom));
+      const sprite = atlas.getShipSprite(shipClass, facing, faction, hullId);
 
       if (isSelected) {
         ctx.strokeStyle = PALETTE.brassLight;
@@ -1542,6 +1543,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           e.id === targetShipId,
           e.fire_stacks > 0,
           e.is_flagship,
+          e.design.hull.id,
         );
       } else {
         drawShipToken(
@@ -1556,6 +1558,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           e.id === targetShipId,
           e.visible_fire,
           false,
+          undefined,
         );
       }
     }
@@ -1574,6 +1577,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         s.id === targetShipId,
         s.fire_stacks > 0,
         s.is_flagship,
+        s.design.hull.id,
       );
     }
 

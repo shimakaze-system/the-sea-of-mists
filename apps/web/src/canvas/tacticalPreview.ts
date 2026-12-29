@@ -1478,6 +1478,7 @@ export interface PredictedShipFrame {
   facing: number;
   shipClass: ShipClass;
   faction: "blue" | "red" | "merchant";
+  hullId?: string;
   label: string;
 }
 
@@ -1539,6 +1540,7 @@ export function simulateTorpedoInterceptAnimation(
     rudderJamDir: TurnCmd;
     fireStacks: number;
     shipClass: ShipClass;
+    hullId?: string;
     faction: "blue" | "red" | "merchant";
     label: string;
   }
@@ -1557,6 +1559,7 @@ export function simulateTorpedoInterceptAnimation(
       rudderJamDir: s.rudder_jam_dir,
       fireStacks: s.fire_stacks,
       shipClass: s.design.hull.ship_class,
+      hullId: s.design.hull.id,
       faction: s.is_merchant ? "merchant" : s.side === 0 ? "blue" : "red",
       label: s.design.name,
     });
@@ -1575,6 +1578,7 @@ export function simulateTorpedoInterceptAnimation(
         rudderJamDir: e.rudder_jam_dir,
         fireStacks: e.fire_stacks,
         shipClass: e.design.hull.ship_class,
+        hullId: e.design.hull.id,
         faction: e.is_merchant ? "merchant" : e.side === 0 ? "blue" : "red",
         label: e.design.name,
       });
@@ -1590,6 +1594,7 @@ export function simulateTorpedoInterceptAnimation(
         rudderJamDir: "None",
         fireStacks: 0,
         shipClass: e.ship_class,
+        hullId: undefined,
         faction: mySide === 0 ? "red" : "blue",
         label: `${e.ship_class}#${e.id}`,
       });
@@ -1629,6 +1634,7 @@ export function simulateTorpedoInterceptAnimation(
         pos: { q: s.pos.q, r: s.pos.r },
         facing: s.facing,
         shipClass: s.shipClass,
+        hullId: s.hullId,
         faction: s.faction,
         label: s.label,
       })),

@@ -14,6 +14,7 @@ import {
   upsertLocalBlueprint,
   type LocalBlueprint,
 } from "../lib/storage";
+import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { computeBallistics, validateFleet, validateShip } from "../wasm/engine";
 
 interface DockyardPageProps {
@@ -293,7 +294,15 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     cursor: "pointer",
                   }}
                 >
-                  <div className="row">
+                  <div className="row" style={{ gap: 8 }}>
+                    {hullMeta && (
+                      <ShipPixelPortrait
+                        hull={hullMeta}
+                        variant="thumbnail"
+                        blueprint={s}
+                        flagship={s.flagship}
+                      />
+                    )}
                     {s.flagship && <span className="badge badge-brass">★</span>}
                     <strong>{s.name}</strong>
                     {hullMeta?.nation && <span className="badge badge-navy">{hullMeta.nation}</span>}
@@ -320,6 +329,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
 
           {selectedShip && selectedHull && selectedRedline && (
             <div style={{ borderTop: "2px solid #E5EDF2", paddingTop: 12 }}>
+              <ShipPixelPortrait
+                hull={selectedHull}
+                variant="plate"
+                blueprint={selectedShip}
+                dict={dict}
+              />
               <div className="grid-2">
                 <div className="field">
                   <label className="label">{dict.shipNameLabel}</label>
