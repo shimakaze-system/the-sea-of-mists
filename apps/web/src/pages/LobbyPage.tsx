@@ -342,7 +342,13 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             {dict.tutorialBannerDesc}
           </p>
         </div>
-        <button className="btn btn-primary" onClick={onStartTutorial}>
+        <button
+          className="btn btn-primary"
+          data-hint-title={dict.tutorialBannerTitle}
+          data-hint={dict.uiHints.tutorialStart}
+          data-hint-pos="left"
+          onClick={onStartTutorial}
+        >
           {dict.tutorialStartBtn}
         </button>
       </section>
@@ -445,7 +451,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           </div>
 
           <div className="grid-2">
-            <div className="field">
+            <div
+              className="field"
+              data-hint-title={dict.mapLabel}
+              data-hint={buildSelectHint(
+                dict.mapLabel,
+                ["random", ...mapPresetOptions],
+                pveMapId,
+                dict.mapPresets,
+                dict.mapPresetHints,
+              )}
+              data-hint-pos="top"
+            >
               <label className="label">{dict.mapLabel}</label>
               <select
                 className="select"
@@ -460,7 +477,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 ))}
               </select>
             </div>
-            <div className="field">
+            <div
+              className="field"
+              data-hint-title={dict.timeScheduleLabel}
+              data-hint={buildSelectHint(
+                dict.timeScheduleLabel,
+                timeScheduleOptions,
+                pveTimeScheduleId,
+                dict.timeSchedules,
+                dict.timeScheduleHints,
+              )}
+              data-hint-pos="top"
+            >
               <label className="label">{dict.timeScheduleLabel}</label>
               <select
                 className="select"
@@ -478,6 +506,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
 
           <button
             className="btn btn-primary"
+            data-hint-title={dict.startPveBtn}
+            data-hint={dict.uiHints.startPve}
+            data-hint-pos="top"
             onClick={() =>
               onStartLocalPve({
                 scenarioId: pveScenario,
@@ -519,7 +550,13 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 value={joinPassword}
                 onChange={(e) => setJoinPassword(e.target.value)}
               />
-              <button className="btn btn-navy" onClick={handleJoinByCode}>
+              <button
+                className="btn btn-navy"
+                data-hint-title={dict.joinBtn}
+                data-hint={dict.uiHints.joinByCode}
+                data-hint-pos="top"
+                onClick={handleJoinByCode}
+              >
                 {dict.joinBtn}
               </button>
             </div>
@@ -594,6 +631,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           </div>
           <button
             className="btn btn-primary btn-sm"
+            data-hint-title={dict.createRoomBtn}
+            data-hint={dict.uiHints.createRoom}
+            data-hint-pos="left"
             onClick={() => (user ? setShowCreate(true) : onOpenAccount())}
           >
             {dict.createRoomBtn}
@@ -778,7 +818,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               </div>
             </div>
             <div className="grid-2">
-              <div className="field">
+              <div
+                className="field"
+                data-hint-title={dict.mapLabel}
+                data-hint={buildSelectHint(
+                  dict.mapLabel,
+                  ["random", ...mapPresetOptions],
+                  roomMapId,
+                  dict.mapPresets,
+                  dict.mapPresetHints,
+                )}
+                data-hint-pos="top"
+              >
                 <label className="label">{dict.mapLabel}</label>
                 <select
                   className="select"
@@ -793,7 +844,18 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="field">
+              <div
+                className="field"
+                data-hint-title={dict.timeScheduleLabel}
+                data-hint={buildSelectHint(
+                  dict.timeScheduleLabel,
+                  timeScheduleOptions,
+                  roomTimeScheduleId,
+                  dict.timeSchedules,
+                  dict.timeScheduleHints,
+                )}
+                data-hint-pos="top"
+              >
                 <label className="label">{dict.timeScheduleLabel}</label>
                 <select
                   className="select"

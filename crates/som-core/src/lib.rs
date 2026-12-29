@@ -35,8 +35,8 @@ pub use model::{
     BattleState, CoordinatedAction, CpChangeReason, CpStatusSummary, EmergencyAction,
     EmergencyOrder, GodView, InterruptTrigger, LogEventPayload, Phase, PlayerView, PulseEvent,
     ScheduledTorpedo, ShipOrder, ShipState, SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders,
-    CP_BASE_CAP, CP_CAP, CP_INITIAL, CP_INTEL_REWARD_CAP_PER_TURN, CP_PER_TURN,
-    CP_RADIO_CAP_BONUS,
+    VpBreakdownSideView, VpCrippledEntry, VpSunkEntry, CP_BASE_CAP, CP_CAP, CP_INITIAL,
+    CP_INTEL_REWARD_CAP_PER_TURN, CP_PER_TURN, CP_RADIO_CAP_BONUS,
 };
 pub use refit::{
     iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
@@ -4138,5 +4138,207 @@ hull_id = "dd_raubtier"
         assert_eq!(sum2.tier, 2);
         assert!(sum2.air_recon_synergy);
         assert_eq!(det2[3].confidence_pct, 90);
+    }
+
+    #[test]
+    fn realtime_vp_breakdown_settles_spotted_sinks_and_hides_unspotted_until_end() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &km_raider_squadron_fleet(),
+            &mn_force_de_raid_fleet(),
+            600,
+            600,
+            909,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Day;
+
+        // 1. Spotted warship sunk by gunfire settles live in attacker's PlayerView & breakdown
+        let km_ca_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA)
+            .unwrap();
+        let mn_dd_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.design.hull.ship_class == ShipClass::DD)
+            .unwrap();
+        let km_ca_id = eng.state.ships[km_ca_idx].id;
+        let mn_dd_id = eng.state.ships[mn_dd_idx].id;
+        let mn_dd_expected_vp = BattleEngine::ship_sink_vp_value(&eng.state.ships[mn_dd_idx]);
+
+        eng.state.ships[km_ca_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[km_ca_idx].facing = Facing(1);
+        eng.state.ships[km_ca_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[km_ca_idx].speed_hex = 0;
+        eng.state.ships[mn_dd_idx].pos = Hex::from_offset(12, 10);
+        eng.state.ships[mn_dd_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[mn_dd_idx].speed_hex = 0;
+        eng.state.ships[mn_dd_idx].structure = 1.0;
+        eng.state.intel[0].insert(mn_dd_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let mut ord = ShipOrder::hold(km_ca_id);
+        ord.primary_target = Some(mn_dd_id);
+        ord.telegraph = Some(Telegraph::Stop);
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        for _ in 0..30 {
+            if !eng.state.ships.iter().find(|s| s.id == mn_dd_id).unwrap().alive {
+                break;
+            }
+            match eng.phase().clone() {
+                Phase::InterruptPause { pending_sides, .. } => {
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            eng.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                }
+                Phase::Planning | Phase::Finished { .. } => break,
+                _ => {
+                    eng.step().unwrap();
+                }
+            }
+        }
+        assert!(!eng.state.ships.iter().find(|s| s.id == mn_dd_id).unwrap().alive);
+
+        let v0_after_spotted = eng.view_for(0);
+        assert!(v0_after_spotted.vp_breakdown.has_fog_caveat);
+        assert_eq!(v0_after_spotted.vp_breakdown.sunk_vp, mn_dd_expected_vp);
+        assert_eq!(v0_after_spotted.vp, v0_after_spotted.vp_breakdown.total_vp);
+        assert!(v0_after_spotted
+            .vp_breakdown
+            .sunk_ships
+            .iter()
+            .any(|e| e.ship_id == mn_dd_id && e.points == mn_dd_expected_vp && e.ship_name.is_none()));
+
+        // 2. Unspotted enemy ship sinking at EOT flooding stays hidden from attacker VP until Finished
+        let mn_cl_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.alive && s.design.hull.ship_class == ShipClass::CL)
+            .unwrap();
+        let mn_cl_id = eng.state.ships[mn_cl_idx].id;
+        let mn_cl_expected_vp = BattleEngine::ship_sink_vp_value(&eng.state.ships[mn_cl_idx]);
+        eng.state.intel[0].remove(&mn_cl_id);
+        eng.state.ships[mn_cl_idx].buoyancy = 1.0;
+        eng.state.ships[mn_cl_idx].flooding_severity = 3;
+        eng.state.ships[mn_cl_idx].pos = Hex::from_offset(28, 18);
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+
+        let v0_mid = eng.view_for(0);
+        let v1_mid = eng.view_for(1);
+        let god_mid = eng.god_view();
+        assert_eq!(
+            v0_mid.vp_breakdown.sunk_vp, mn_dd_expected_vp,
+            "unspotted enemy EOT sink must NOT appear in attacker live VP"
+        );
+        assert!(v0_mid
+            .vp_breakdown
+            .sunk_ships
+            .iter()
+            .all(|e| e.ship_id != mn_cl_id));
+        assert_eq!(
+            v1_mid.enemy_vp_breakdown.sunk_vp,
+            mn_dd_expected_vp + mn_cl_expected_vp,
+            "victim always sees their own sunk ships without leaking enemy vision"
+        );
+        assert_eq!(
+            god_mid.vp_breakdowns[0].sunk_vp,
+            mn_dd_expected_vp + mn_cl_expected_vp
+        );
+
+        // 3. Finishing the battle settles all sunk ships + crippled surviving ships with zero double counting
+        let mn_alive_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.alive && !s.is_merchant)
+            .unwrap();
+        let max_s = eng.state.ships[mn_alive_idx].max_structure;
+        eng.state.ships[mn_alive_idx].structure = max_s * 0.25;
+        let expected_crippled = BattleEngine::ship_crippled_vp_value(&eng.state.ships[mn_alive_idx]);
+        assert!(expected_crippled > 0);
+        eng.state.turn = eng.state.turn_limit;
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert!(matches!(eng.phase(), Phase::Finished { .. }));
+
+        let v0_end = eng.view_for(0);
+        assert!(!v0_end.vp_breakdown.has_fog_caveat);
+        assert_eq!(
+            v0_end.vp_breakdown.sunk_vp,
+            mn_dd_expected_vp + mn_cl_expected_vp
+        );
+        assert_eq!(v0_end.vp_breakdown.crippled_vp, expected_crippled);
+        assert_eq!(v0_end.vp, v0_end.vp_breakdown.total_vp);
+        assert_eq!(eng.god_view().vp[0], v0_end.vp);
+    }
+
+    #[test]
+    fn catapult_damage_blocks_floatplane_launch() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &km_raider_squadron_fleet(),
+            &mn_force_de_raid_fleet(),
+            600,
+            600,
+            42,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Day;
+
+        let ca_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 0 && s.design.floatplanes > 0 && s.design.hull.ship_class != ShipClass::CV)
+            .expect("KM raider fleet should include a floatplane-equipped ship");
+        let ca_id = eng.state.ships[ca_idx].id;
+        eng.state.ships[ca_idx].flight_deck_damaged_turns = 2;
+        let before_fp = eng.state.ships[ca_idx].floatplanes_left;
+
+        let mut ord = ShipOrder::hold(ca_id);
+        ord.launch_air = Some(crate::aviation::AirMission::SectorRecon {
+            center: Hex::from_offset(15, 10),
+        });
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        eng.step().unwrap();
+
+        let after_fp = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.id == ca_id)
+            .unwrap()
+            .floatplanes_left;
+        assert_eq!(after_fp, before_fp, "damaged catapult must block floatplane launch");
     }
 }

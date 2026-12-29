@@ -19,6 +19,7 @@ import type {
   ShellPreference,
   ShipBlueprintConfig,
   ShipOrder,
+  ShipState,
   Telegraph,
   TorpedoLaunchOrder,
   TorpedoSalvoMode,
@@ -27,6 +28,7 @@ import type {
   TurnCmd,
   TurnOrders,
   UserProfile,
+  VpBreakdownSideView,
 } from "@som/protocol";
 import { broadsideSideForDir12, hexDistance, hexToOffset } from "../canvas/hexMath";
 import {
@@ -58,6 +60,9 @@ import {
   emergencyActionCpCost,
   estimateGunneryHit,
   evaluateCarrierFlightDeck,
+  evaluateCarrierMissionBlockReasons,
+  evaluateCountdownHalfAlert,
+  evaluateFloatplaneBlockReasons,
   findShipTorpedoDef,
   getChainReachableShipIds,
   getNextTelegraphDown,
@@ -71,6 +76,7 @@ import {
   secondaryEffectiveRange,
   simulateShipPath,
   simulateTorpedoInterceptAnimation,
+  type AviationBlockReason,
   type EmergencyMapPreview,
   type GunneryHitEstimate,
   type ReachableMoveOption,
@@ -147,6 +153,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [pulseNum, setPulseNum] = useState(0);
   const [syncMask, setSyncMask] = useState(false);
   const [deadlineMs, setDeadlineMs] = useState<number | null>(null);
+  const [phaseTotalMs, setPhaseTotalMs] = useState<number | null>(null);
+  const syncPhaseTimer = (
+    nextDeadline: number | null,
+    nextPhase: "waiting" | "planning" | "resolving" | "interrupt" | "finished",
+  ) => {
+    setDeadlineMs(nextDeadline);
+    if (nextDeadline !== null && (nextPhase === "planning" || nextPhase === "interrupt")) {
+      const defaultMs = nextPhase === "interrupt" ? 20_000 : 90_000;
+      const observedMs = Math.max(1_000, nextDeadline - Date.now());
+      setPhaseTotalMs(Math.max(defaultMs, observedMs));
+    } else {
+      setPhaseTotalMs(null);
+    }
+  };
   const [nowMs, setNowMs] = useState(Date.now());
   const [submittedWait, setSubmittedWait] = useState(false);
   const [selectedShipId, setSelectedShipId] = useState<number | null>(null);
@@ -162,6 +182,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   } | null>(null);
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
   const [cpPopoverOpen, setCpPopoverOpen] = useState(false);
+  const [vpPopoverOpen, setVpPopoverOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [roomClosedReason, setRoomClosedReason] = useState<
@@ -658,7 +679,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             setRoomHostId(msg.host_user_id ?? "");
             setMembers(msg.members);
             setOppConnected(msg.opponent_connected);
-            setDeadlineMs(msg.deadline_ms);
+            const nextPhaseKind =
+              msg.status === "waiting"
+                ? "waiting"
+                : msg.status === "finished"
+                  ? "finished"
+                  : msg.sync_mask || msg.view?.interrupt_pending_for_me
+                    ? "interrupt"
+                    : "planning";
+            syncPhaseTimer(msg.deadline_ms, nextPhaseKind);
             setSyncMask(msg.sync_mask);
             if (msg.my_side !== null) setMySide(msg.my_side);
             if (msg.view) {
@@ -694,9 +723,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             const apply = () => {
               setPulseNum(msg.pulse);
               setView(msg.view);
-              setDeadlineMs(msg.deadline_ms);
               setSyncMask(msg.sync_mask);
               if (msg.sync_mask || msg.view.interrupt_pending_for_me) {
+                syncPhaseTimer(msg.deadline_ms, "interrupt");
                 setPhaseKind("interrupt");
                 setEmergencyOrders({});
                 setInterruptMenuShipId(null);
@@ -704,6 +733,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 setHoveredEmergencyAction(null);
                 setPlanningAimMode("move");
               } else {
+                syncPhaseTimer(msg.deadline_ms, "resolving");
                 setPhaseKind("resolving");
               }
             };
@@ -719,7 +749,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           } else if (msg.type === "planning_ready") {
             clearJitterTimers();
             setView(msg.view);
-            setDeadlineMs(msg.deadline_ms);
+            syncPhaseTimer(msg.deadline_ms, "planning");
             setSyncMask(false);
             setSubmittedWait(false);
             setShipOrders({});
@@ -737,12 +767,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             finished = true;
             clearJitterTimers();
             setRoomClosedReason(msg.reason);
-            setDeadlineMs(null);
+            syncPhaseTimer(null, "finished");
             setPhaseKind("finished");
           } else if (msg.type === "match_finished") {
             finished = true;
             clearJitterTimers();
             setView(msg.view);
+            syncPhaseTimer(null, "finished");
             setPhaseKind("finished");
             setSyncMask(false);
             setInterruptMenuShipId(null);
@@ -2672,8 +2703,21 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     );
   };
 
+  const isEmergencyAlert =
+    phaseKind === "interrupt" && !syncMask && Boolean(view?.interrupt_pending_for_me);
+  const remainingMs = deadlineMs !== null ? Math.max(0, deadlineMs - nowMs) : null;
+  const halfAlert = evaluateCountdownHalfAlert(
+    remainingMs,
+    phaseTotalMs,
+    (phaseKind === "planning" && !submittedWait) || isEmergencyAlert,
+  );
+  const formatAirReason = (reason: AviationBlockReason, ship: ShipState): string => {
+    const raw = dict.airBlockReasons[reason] ?? reason;
+    return raw.replace("{turns}", String(ship.flight_deck_damaged_turns));
+  };
+
   return (
-    <div className="battle-container">
+    <div className={`battle-container${isEmergencyAlert ? " eva-emergency-active" : ""}`}>
       {error && <div className="alert alert-error" style={{ marginBottom: 0 }}>{error}</div>}
       {mode === "online" && !oppConnected && phaseKind !== "finished" && (
         <div className="alert alert-warn" style={{ marginBottom: 0 }}>{dict.opponentDisconnected}</div>
@@ -2683,7 +2727,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       <div className="battle-hud">
         <div className="row">
           <span className="badge badge-brass">{mode === "local" ? dict.localPveBadge : roomTitle}</span>
-          <span>
+          <span
+            data-hint-title={dict.turnLabel}
+            data-hint={dict.uiHints.turn}
+            data-hint-pos="bottom"
+          >
             {dict.turnLabel}: <strong>{view?.turn ?? 1}/{view?.turn_limit ?? 12}</strong>
           </span>
           {pulseNum > 0 && (
@@ -2691,7 +2739,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               {dict.pulseLabel}: <strong>{pulseNum}</strong>
             </span>
           )}
-          <span className="badge badge-fog">
+          <span
+            className={`badge ${isEmergencyAlert ? "badge-crimson" : "badge-fog"}`}
+            data-hint-title={dict.phasePlanning}
+            data-hint={dict.uiHints.phase}
+            data-hint-pos="bottom"
+          >
             {phaseKind === "planning"
               ? dict.phasePlanning
               : phaseKind === "interrupt"
@@ -2701,7 +2754,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   : dict.phaseFinished}
           </span>
           {secondsLeft !== null && phaseKind !== "finished" && (
-            <span className={`badge ${secondsLeft <= 10 ? "badge-crimson" : "badge-green"}`}>
+            <span
+              className={`badge ${secondsLeft <= 10 || halfAlert.urgent ? "badge-crimson" : halfAlert.show ? "badge-brass" : "badge-green"}`}
+              data-hint-title={dict.countdownHalfTitle}
+              data-hint={dict.uiHints.timer}
+              data-hint-pos="bottom"
+            >
               {secondsLeft}s
             </span>
           )}
@@ -2775,15 +2833,150 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             )}
           </div>
 
-          <span>
-            {dict.vpLabel}: <strong>{view?.vp ?? 0}</strong> : {view?.enemy_vp ?? 0}
-          </span>
+          <div
+            className="vp-meter-wrap"
+            onMouseEnter={() => setVpPopoverOpen(true)}
+            onMouseLeave={() => setVpPopoverOpen(false)}
+          >
+            <button
+              type="button"
+              className="vp-meter"
+              aria-label={dict.vpBreakdownTitle}
+              aria-expanded={vpPopoverOpen}
+              onClick={() => setVpPopoverOpen((v) => !v)}
+            >
+              <span className="vp-side friendly">
+                <span className="vp-side-tag">{dict.vpMySideShort}</span>
+                <span className={`vp-side-score${(view?.vp ?? 0) > (view?.enemy_vp ?? 0) ? " leading" : ""}`}>
+                  {view?.vp ?? 0}
+                </span>
+              </span>
+              <span className="vp-center-badge">{dict.vpLabel}</span>
+              <span className="vp-side enemy">
+                <span className={`vp-side-score${(view?.enemy_vp ?? 0) > (view?.vp ?? 0) ? " leading" : ""}`}>
+                  {view?.enemy_vp ?? 0}
+                </span>
+                <span className="vp-side-tag">{dict.vpEnemySideShort}</span>
+              </span>
+            </button>
+            {vpPopoverOpen && (() => {
+              const formatShipEntryName = (entry: {
+                ship_id: number;
+                ship_class: string | null;
+                hull_id?: string | null;
+                ship_name?: string | null;
+                is_merchant?: boolean;
+              }) => {
+                if (entry.ship_name) return entry.ship_name;
+                if (entry.is_merchant) return `${dict.vpMerchantLabel} #${entry.ship_id}`;
+                const hullLabel = entry.hull_id ? dict.hulls[entry.hull_id] : undefined;
+                const clsLabel = entry.ship_class ? (dict.shipClasses[entry.ship_class] ?? entry.ship_class) : undefined;
+                const label = hullLabel ?? clsLabel;
+                return label ? `${label} #${entry.ship_id}` : `#${entry.ship_id}`;
+              };
+              const renderCol = (
+                cls: "friendly" | "enemy",
+                header: string,
+                total: number,
+                bd?: VpBreakdownSideView,
+              ) => {
+                const sunkList = bd?.sunk_ships ?? [];
+                const crippledList = bd?.crippled_ships ?? [];
+                const showConvoy = (bd?.convoy_vp ?? 0) > 0 || view?.scenario_mode === "Convoy";
+                const showBreakthrough = (bd?.breakthrough_vp ?? 0) > 0 || view?.scenario_mode === "Breakthrough";
+                const hasAny =
+                  (bd?.objective_vp ?? 0) > 0 ||
+                  (bd?.convoy_vp ?? 0) > 0 ||
+                  (bd?.breakthrough_vp ?? 0) > 0 ||
+                  (bd?.sunk_vp ?? 0) > 0 ||
+                  (bd?.crippled_vp ?? 0) > 0;
+                return (
+                  <div className={`vp-breakdown-col ${cls}`}>
+                    <div className="vp-breakdown-col-head">
+                      <span>{header}</span>
+                      <strong>{bd?.total_vp ?? total}</strong>
+                    </div>
+                    {!hasAny && !showConvoy && !showBreakthrough ? (
+                      <div className="vp-breakdown-empty">{dict.vpNoEntries}</div>
+                    ) : (
+                      <>
+                        <div className="vp-breakdown-row">
+                          <span>{dict.vpObjectiveRow}</span>
+                          <span>+{bd?.objective_vp ?? 0}</span>
+                        </div>
+                        {showConvoy && (
+                          <div className="vp-breakdown-row">
+                            <span>{dict.vpConvoyRow}</span>
+                            <span>+{bd?.convoy_vp ?? 0}</span>
+                          </div>
+                        )}
+                        {showBreakthrough && (
+                          <div className="vp-breakdown-row">
+                            <span>{dict.vpBreakthroughRow}</span>
+                            <span>+{bd?.breakthrough_vp ?? 0}</span>
+                          </div>
+                        )}
+                        <div className="vp-breakdown-row">
+                          <span>{dict.vpSunkRow}</span>
+                          <span>+{bd?.sunk_vp ?? 0}</span>
+                        </div>
+                        {sunkList.length > 0 && (
+                          <div className="vp-breakdown-sublist">
+                            {sunkList.map((entry) => (
+                              <div key={`sunk-${entry.ship_id}`} className="vp-breakdown-subrow">
+                                <span>
+                                  {formatShipEntryName(entry)}
+                                  {entry.bonus_flagship_or_cv && (
+                                    <span className="vp-bonus-tag">{dict.vpFlagshipCvBonusTag}</span>
+                                  )}
+                                </span>
+                                <span className="mono">+{entry.points}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {(bd?.crippled_vp ?? 0) > 0 && (
+                          <>
+                            <div className="vp-breakdown-row">
+                              <span>{dict.vpCrippledRow}</span>
+                              <span>+{bd?.crippled_vp ?? 0}</span>
+                            </div>
+                            <div className="vp-breakdown-sublist">
+                              {crippledList.map((entry) => (
+                                <div key={`crip-${entry.ship_id}`} className="vp-breakdown-subrow">
+                                  <span>{formatShipEntryName(entry)}</span>
+                                  <span className="mono">+{entry.points}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </div>
+                );
+              };
+              const showFogCaveat = view?.vp_breakdown?.has_fog_caveat ?? (phaseKind !== "finished");
+              return (
+                <div className="vp-meter-popover" role="tooltip">
+                  <div className="cp-meter-popover-title">{dict.vpBreakdownTitle}</div>
+                  <div className="vp-breakdown-grid">
+                    {renderCol("friendly", dict.vpMyBreakdownHeader, view?.vp ?? 0, view?.vp_breakdown)}
+                    {renderCol("enemy", dict.vpEnemyBreakdownHeader, view?.enemy_vp ?? 0, view?.enemy_vp_breakdown)}
+                  </div>
+                  {showFogCaveat && <div className="vp-fog-note">{dict.vpFogCaveatNote}</div>}
+                </div>
+              );
+            })()}
+          </div>
           {view ? (
             <button
               type="button"
               className={`weather-hud-pill${showMetChart ? " active" : ""}`}
               onClick={() => setShowMetChart((v) => !v)}
-              title={dict.metChartTitle}
+              data-hint-title={dict.metChartTitle}
+              data-hint={dict.uiHints.weatherPill}
+              data-hint-pos="bottom"
             >
               <span>
                 {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
@@ -2831,11 +3024,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <button
               className="btn btn-sm btn-danger"
               onClick={() => sendRoom({ type: "forfeit" })}
+              data-hint-title={dict.forfeitBtn}
+              data-hint={dict.uiHints.forfeit}
+              data-hint-pos="bottom"
             >
               {dict.forfeitBtn}
             </button>
           )}
-          <button className="btn btn-sm" onClick={onExit}>{dict.returnLobbyBtn}</button>
+          <button
+            className="btn btn-sm"
+            onClick={onExit}
+            data-hint-title={dict.returnLobbyBtn}
+            data-hint={dict.uiHints.returnLobby}
+            data-hint-pos="bottom"
+          >
+            {dict.returnLobbyBtn}
+          </button>
         </div>
       </div>
 
@@ -2867,15 +3071,32 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           </div>
           <div className="met-chart-body">
             <div className="met-intel-bar">
-              <span className="badge badge-navy">
+              <span
+                className="badge badge-navy"
+                data-hint-title={dict.metTierLabel}
+                data-hint={dict.uiHints.metTier}
+                data-hint-pos="top"
+              >
                 {dict.metTierLabel} {view.met_intel?.tier ?? 0}
               </span>
-              <span className="badge badge-fog">
+              <span
+                className="badge badge-fog"
+                data-hint-title={dict.metStationsLabel}
+                data-hint={dict.uiHints.metStations}
+                data-hint-pos="top"
+              >
                 {dict.metStationsLabel}: {view.met_intel?.surviving_stations ?? 0}/
                 {view.met_intel?.total_stations ?? 0}
               </span>
               {view.met_intel?.air_recon_synergy && (
-                <span className="badge badge-green">{dict.metReconSynergy}</span>
+                <span
+                  className="badge badge-green"
+                  data-hint-title={dict.metReconSynergy}
+                  data-hint={dict.uiHints.metReconSynergy}
+                  data-hint-pos="top"
+                >
+                  {dict.metReconSynergy}
+                </span>
               )}
             </div>
             <div style={{ fontSize: 11, color: "#365063" }}>
@@ -2960,6 +3181,49 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       {/* Main Split: Canvas + Command Dock */}
       <div className="battle-main">
         <div ref={canvasFrameRef} className="canvas-frame">
+          {isEmergencyAlert && (
+            <div className="eva-emergency-overlay" aria-hidden="true">
+              <div className="eva-hazard-bar top" />
+              <div className="eva-hazard-bar bottom" />
+              <div className="eva-corner tl" />
+              <div className="eva-corner tr" />
+              <div className="eva-corner bl" />
+              <div className="eva-corner br" />
+              <div className="eva-emergency-stamp">
+                <span className="eva-emergency-dot" />
+                <span>{dict.evaEmergencyStamp}</span>
+                <span className="eva-emergency-dot" />
+              </div>
+            </div>
+          )}
+
+          {halfAlert.show && secondsLeft !== null && (
+            <div
+              className={`countdown-half-alert${halfAlert.urgent || isEmergencyAlert ? " urgent" : ""}`}
+              role="status"
+              aria-live="polite"
+            >
+              <div className="countdown-half-stripe" />
+              <div className="countdown-half-body">
+                <div className="countdown-half-head">
+                  <span className="countdown-half-title">{dict.countdownHalfTitle}</span>
+                  <span className="countdown-half-sec">{secondsLeft}s</span>
+                </div>
+                <div className="countdown-half-desc">
+                  {isEmergencyAlert
+                    ? dict.countdownHalfInterruptDesc
+                    : dict.countdownHalfPlanningDesc}
+                </div>
+                <div className="countdown-half-bar">
+                  <div
+                    className="countdown-half-bar-fill"
+                    style={{ width: `${Math.round(halfAlert.ratio * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
           {view && (
             <HexCanvas
               mapWidth={view.map_width}
@@ -3004,6 +3268,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               incomingWeatherWarnings={view.incoming_weather_warnings}
               minimapLabel={dict.minimapTitle}
               windCompassLabel={dict.windLabel}
+              minimapHint={dict.uiHints.minimapToggle}
+              zoomInHint={dict.uiHints.zoomIn}
+              zoomOutHint={dict.uiHints.zoomOut}
+              zoomFitHint={dict.uiHints.zoomFit}
               interactionMode={canvasInteractionMode}
               reachableMoves={reachableMoves}
               committedMovePaths={committedMovePaths}
@@ -3876,6 +4144,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     <div
                       key={s.id}
                       onClick={() => handleSelectShip(s.id)}
+                      data-hint-title={`${s.design.name} (${s.design.hull.ship_class})`}
+                      data-hint={dict.uiHints.shipRoster}
+                      data-hint-pos="left"
                       style={{
                         padding: "5px 8px",
                         border: `2px solid ${isSel ? "#A67C2E" : "#CBD7DF"}`,
@@ -4024,23 +4295,44 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             <span
                               key={zoneLabel}
                               className="badge badge-crimson"
+                              data-hint-title={`${zoneLabel} ${dict.zoneBurningTag}`}
+                              data-hint={dict.uiHints.damageFire}
+                              data-hint-pos="left"
                               style={{ fontSize: 9.5, padding: "1px 5px" }}
                             >
                               🔥 {zoneLabel} {dict.zoneBurningTag}
                             </span>
                           ))}
                           {(selectedShip.boiler_rooms_destroyed ?? 0) > 0 && (
-                            <span className="badge badge-crimson" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                            <span
+                              className="badge badge-crimson"
+                              data-hint-title={dict.crits.BoilerRoomDestroyed}
+                              data-hint={dict.uiHints.damageBoiler}
+                              data-hint-pos="left"
+                              style={{ fontSize: 9.5, padding: "1px 5px" }}
+                            >
                               {dict.crits.BoilerRoomDestroyed} ×{selectedShip.boiler_rooms_destroyed}
                             </span>
                           )}
                           {(selectedShip.shafts_damaged ?? 0) > 0 && (
-                            <span className="badge badge-crimson" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                            <span
+                              className="badge badge-crimson"
+                              data-hint-title={dict.crits.PropellerShaftHit}
+                              data-hint={dict.uiHints.damageShaft}
+                              data-hint-pos="left"
+                              style={{ fontSize: 9.5, padding: "1px 5px" }}
+                            >
                               {dict.crits.PropellerShaftHit} ×{selectedShip.shafts_damaged}
                             </span>
                           )}
                           {selectedShip.bow_trim_penalty && (
-                            <span className="badge badge-brass" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                            <span
+                              className="badge badge-brass"
+                              data-hint-title={`${dict.hullZonesShort.Bow} -Turn`}
+                              data-hint={dict.uiHints.damageBowTrim}
+                              data-hint-pos="left"
+                              style={{ fontSize: 9.5, padding: "1px 5px" }}
+                            >
                               {dict.hullZonesShort.Bow} -Turn
                             </span>
                           )}
@@ -4622,17 +4914,35 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   if (!isCv) {
                     const catapultCap = getShipCatapults(selectedShip);
                     const availFp = Math.max(0, selectedShip.floatplanes_left - queued.length);
-                    const weatherOk =
-                      view.weather !== "DenseFog" &&
-                      view.weather !== "Night" &&
-                      view.time_of_day !== "Night";
-                    const canQueueMore =
-                      canEdit &&
-                      weatherOk &&
-                      selectedShip.fire_stacks < 4 &&
-                      !lockedDcShips.has(selectedShip.id) &&
-                      queued.length < catapultCap &&
-                      availFp > 0;
+                    const fpReconReasons = evaluateFloatplaneBlockReasons({
+                      ship: selectedShip,
+                      weather: view.weather,
+                      timeOfDay: view.time_of_day,
+                      canEdit,
+                      dcLocked: lockedDcShips.has(selectedShip.id),
+                      queuedCount: queued.length,
+                      spottedEnemyCount: view.spotted_enemies.length,
+                      mission: "recon",
+                    });
+                    const fpSpotReasons = evaluateFloatplaneBlockReasons({
+                      ship: selectedShip,
+                      weather: view.weather,
+                      timeOfDay: view.time_of_day,
+                      canEdit,
+                      dcLocked: lockedDcShips.has(selectedShip.id),
+                      queuedCount: queued.length,
+                      spottedEnemyCount: view.spotted_enemies.length,
+                      mission: "spotting",
+                    });
+                    const fpOpBlocks = fpReconReasons.filter((r) => r !== "not_planning");
+                    const fpReconBlockedText =
+                      fpReconReasons.length > 0
+                        ? fpReconReasons.map((r) => formatAirReason(r, selectedShip)).join(" / ")
+                        : "";
+                    const fpSpotBlockedText =
+                      fpSpotReasons.length > 0
+                        ? fpSpotReasons.map((r) => formatAirReason(r, selectedShip)).join(" / ")
+                        : "";
                     const aimingFp = airAimKind === "fp_recon" || airAimKind === "fp_spot";
                     return (
                       <div
@@ -4678,6 +4988,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={f.id}
                                 className="mono"
+                                data-hint-title={dict.floatplanePanelTitle}
+                                data-hint={dict.uiHints.airborneChip}
+                                data-hint-pos="left"
                                 style={{
                                   fontSize: 9.5,
                                   padding: "1px 5px",
@@ -4693,6 +5006,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={`fp-rearm-${idx}`}
                                 className="mono"
+                                data-hint-title={dict.floatplanePanelTitle}
+                                data-hint={dict.uiHints.rearmingChip}
+                                data-hint-pos="left"
                                 style={{
                                   fontSize: 9.5,
                                   padding: "1px 5px",
@@ -4709,33 +5025,58 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         )}
 
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                          <button
-                            className={`btn btn-sm ${airAimKind === "fp_recon" ? "btn-primary" : ""}`}
+                          <span
+                            className="hint-btn-wrap"
                             data-hint-title={dict.airMissionRecon}
-                            data-hint={dict.actionHints.airRecon}
+                            data-hint-tag={fpReconReasons.length > 0 ? dict.airUnavailableTag : undefined}
+                            data-hint={
+                              fpReconReasons.length > 0
+                                ? `${dict.actionHints.airRecon}\n⚠ ${dict.airBlockedPrefix}${fpReconBlockedText}`
+                                : dict.actionHints.airRecon
+                            }
                             data-hint-pos="left"
-                            disabled={!canQueueMore}
-                            onClick={() => {
-                              setPlanningAimMode("move");
-                              setAirAimKind((k) => (k === "fp_recon" ? null : "fp_recon"));
-                            }}
                           >
-                            {dict.airMissionRecon}
-                          </button>
-                          <button
-                            className={`btn btn-sm ${airAimKind === "fp_spot" ? "btn-primary" : ""}`}
+                            <button
+                              className={`btn btn-sm ${airAimKind === "fp_recon" ? "btn-primary" : ""}`}
+                              disabled={fpReconReasons.length > 0}
+                              onClick={() => {
+                                setPlanningAimMode("move");
+                                setAirAimKind((k) => (k === "fp_recon" ? null : "fp_recon"));
+                              }}
+                            >
+                              {dict.airMissionRecon}
+                            </button>
+                          </span>
+                          <span
+                            className="hint-btn-wrap"
                             data-hint-title={dict.airMissionSpotting}
-                            data-hint={dict.actionHints.airSpotting}
+                            data-hint-tag={fpSpotReasons.length > 0 ? dict.airUnavailableTag : undefined}
+                            data-hint={
+                              fpSpotReasons.length > 0
+                                ? `${dict.actionHints.airSpotting}\n⚠ ${dict.airBlockedPrefix}${fpSpotBlockedText}`
+                                : dict.actionHints.airSpotting
+                            }
                             data-hint-pos="left"
-                            disabled={!canQueueMore || view.spotted_enemies.length === 0}
-                            onClick={() => {
-                              setPlanningAimMode("move");
-                              setAirAimKind((k) => (k === "fp_spot" ? null : "fp_spot"));
-                            }}
                           >
-                            {dict.airMissionSpotting}
-                          </button>
+                            <button
+                              className={`btn btn-sm ${airAimKind === "fp_spot" ? "btn-primary" : ""}`}
+                              disabled={fpSpotReasons.length > 0}
+                              onClick={() => {
+                                setPlanningAimMode("move");
+                                setAirAimKind((k) => (k === "fp_spot" ? null : "fp_spot"));
+                              }}
+                            >
+                              {dict.airMissionSpotting}
+                            </button>
+                          </span>
                         </div>
+
+                        {fpOpBlocks.length > 0 && (
+                          <div className="air-block-banner" role="status">
+                            ⚠ {dict.airBlockedPrefix}
+                            {fpOpBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
+                          </div>
+                        )}
 
                         {aimingFp && (
                           <div
@@ -4807,6 +5148,55 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     view.weather,
                     view.time_of_day,
                   );
+                  const cvDcLocked = lockedDcShips.has(selectedShip.id);
+                  const cvReconReasons = evaluateCarrierMissionBlockReasons({
+                    ship: selectedShip,
+                    order: currentOrder,
+                    weather: view.weather,
+                    timeOfDay: view.time_of_day,
+                    canEdit,
+                    dcLocked: cvDcLocked,
+                    spottedEnemyCount: view.spotted_enemies.length,
+                    mission: "recon",
+                  });
+                  const cvSpotReasons = evaluateCarrierMissionBlockReasons({
+                    ship: selectedShip,
+                    order: currentOrder,
+                    weather: view.weather,
+                    timeOfDay: view.time_of_day,
+                    canEdit,
+                    dcLocked: cvDcLocked,
+                    spottedEnemyCount: view.spotted_enemies.length,
+                    mission: "spotting",
+                  });
+                  const cvCapReasons = evaluateCarrierMissionBlockReasons({
+                    ship: selectedShip,
+                    order: currentOrder,
+                    weather: view.weather,
+                    timeOfDay: view.time_of_day,
+                    canEdit,
+                    dcLocked: cvDcLocked,
+                    spottedEnemyCount: view.spotted_enemies.length,
+                    mission: "cap",
+                  });
+                  const cvStrikeReasons = evaluateCarrierMissionBlockReasons({
+                    ship: selectedShip,
+                    order: currentOrder,
+                    weather: view.weather,
+                    timeOfDay: view.time_of_day,
+                    canEdit,
+                    dcLocked: cvDcLocked,
+                    spottedEnemyCount: view.spotted_enemies.length,
+                    mission: "strike",
+                  });
+                  const cvOpBlocks = Array.from(
+                    new Set(
+                      cvReconReasons.filter((r) => r !== "not_planning" && r !== "no_aircraft"),
+                    ),
+                  );
+                  const cvTorpOnlyBlocks = cvStrikeReasons.filter(
+                    (r) => r === "twilight_torpedo" || r === "weather_rain_torpedo",
+                  );
                   const queuedMission = queued[0] ?? null;
                   const queuedKind =
                     queuedMission && typeof queuedMission === "object"
@@ -4826,12 +5216,42 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   const currentBenId = resolveCvBeneficiaryId(selectedShip.id);
                   const aimingCv = Boolean(airAimKind && airAimKind.startsWith("cv_"));
 
-                  const checklist: Array<{ ok: boolean; label: string }> = [
-                    { ok: deck.deckIntact, label: dict.cvCheckDeck },
-                    { ok: deck.speedOk, label: dict.cvCheckSpeed },
-                    { ok: deck.courseStraight, label: dict.cvCheckCourse },
-                    { ok: deck.fireAndSmokeOk, label: dict.cvCheckFireSmoke },
-                    { ok: deck.weatherReconCapOk, label: dict.cvCheckWeather },
+                  const checklist: Array<{ ok: boolean; label: string; hint: string; failReason?: AviationBlockReason }> = [
+                    {
+                      ok: deck.deckIntact,
+                      label: dict.cvCheckDeck,
+                      hint: dict.uiHints.cvCheckDeck,
+                      failReason: "flight_deck_damaged",
+                    },
+                    {
+                      ok: deck.speedOk,
+                      label: dict.cvCheckSpeed,
+                      hint: dict.uiHints.cvCheckSpeed,
+                      failReason: "cv_speed",
+                    },
+                    {
+                      ok: deck.courseStraight,
+                      label: dict.cvCheckCourse,
+                      hint: dict.uiHints.cvCheckCourse,
+                      failReason: "cv_turning",
+                    },
+                    {
+                      ok: deck.fireAndSmokeOk,
+                      label: dict.cvCheckFireSmoke,
+                      hint: dict.uiHints.cvCheckFireSmoke,
+                      failReason: "cv_fire_or_smoke",
+                    },
+                    {
+                      ok: deck.weatherReconCapOk,
+                      label: dict.cvCheckWeather,
+                      hint: dict.uiHints.cvCheckWeather,
+                      failReason:
+                        view.time_of_day === "Night" || view.weather === "Night"
+                          ? "night"
+                          : view.weather === "DenseFog"
+                            ? "weather_dense_fog"
+                            : "weather_rough",
+                    },
                   ];
 
                   const squadrons = [
@@ -4858,6 +5278,36 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     },
                   ];
 
+                  const renderCvBtn = (
+                    kind: "cv_recon" | "cv_spot" | "cv_cap" | "cv_strike",
+                    label: string,
+                    baseHint: string,
+                    reasons: AviationBlockReason[],
+                  ) => (
+                    <span
+                      className="hint-btn-wrap"
+                      data-hint-title={label}
+                      data-hint-tag={reasons.length > 0 ? dict.airUnavailableTag : undefined}
+                      data-hint={
+                        reasons.length > 0
+                          ? `${baseHint}\n⚠ ${dict.airBlockedPrefix}${reasons.map((r) => formatAirReason(r, selectedShip)).join(" / ")}`
+                          : baseHint
+                      }
+                      data-hint-pos="left"
+                    >
+                      <button
+                        className={`btn btn-sm ${airAimKind === kind ? "btn-primary" : ""}`}
+                        disabled={reasons.length > 0}
+                        onClick={() => {
+                          setPlanningAimMode("move");
+                          setAirAimKind((k) => (k === kind ? null : kind));
+                        }}
+                      >
+                        {label}
+                      </button>
+                    </span>
+                  );
+
                   return (
                     <div
                       style={{
@@ -4872,19 +5322,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         </span>
                         <span
                           data-hint-title={dict.cvPanelTitle}
-                          data-hint={dict.actionHints.cvDeckStatus}
+                          data-hint={
+                            cvOpBlocks.length > 0
+                              ? `${dict.actionHints.cvDeckStatus}\n⚠ ${dict.airBlockedPrefix}${cvOpBlocks.map((r) => formatAirReason(r, selectedShip)).join(" / ")}`
+                              : dict.actionHints.cvDeckStatus
+                          }
                           data-hint-pos="left"
                           style={{
                             fontSize: 9.5,
                             fontWeight: 700,
                             padding: "1px 6px",
                             borderRadius: 99,
-                            background: deck.canLaunchAny ? "#E2F6EB" : "#FDEAEA",
-                            color: deck.canLaunchAny ? "#166534" : "#991B1B",
-                            border: `1px solid ${deck.canLaunchAny ? "#86EFAC" : "#FCA5A5"}`,
+                            background: deck.canLaunchAny && !cvDcLocked ? "#E2F6EB" : "#FDEAEA",
+                            color: deck.canLaunchAny && !cvDcLocked ? "#166534" : "#991B1B",
+                            border: `1px solid ${deck.canLaunchAny && !cvDcLocked ? "#86EFAC" : "#FCA5A5"}`,
                           }}
                         >
-                          {deck.canLaunchAny ? dict.cvDeckReady : dict.cvDeckBlocked}
+                          {deck.canLaunchAny && !cvDcLocked ? dict.cvDeckReady : dict.cvDeckBlocked}
                         </span>
                       </div>
 
@@ -4893,6 +5347,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         {checklist.map((item) => (
                           <span
                             key={item.label}
+                            data-hint-title={item.label}
+                            data-hint={
+                              !item.ok && item.failReason
+                                ? `${item.hint}\n⚠ ${formatAirReason(item.failReason, selectedShip)}`
+                                : item.hint
+                            }
+                            data-hint-pos="left"
                             style={{
                               fontSize: 9.5,
                               padding: "1px 5px",
@@ -4930,6 +5391,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={f.id}
                                 className="mono"
+                                data-hint-title={sq.label}
+                                data-hint={dict.uiHints.airborneChip}
+                                data-hint-pos="left"
                                 style={{
                                   fontSize: 9,
                                   padding: "0 4px",
@@ -4945,6 +5409,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               <span
                                 key={`${sq.kind}-rearm-${idx}`}
                                 className="mono"
+                                data-hint-title={sq.label}
+                                data-hint={dict.uiHints.rearmingChip}
+                                data-hint-pos="left"
                                 style={{
                                   fontSize: 9,
                                   padding: "0 4px",
@@ -4991,69 +5458,24 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                       {/* 4 map-aiming launch buttons (max 1 flight/turn) */}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                        <button
-                          className={`btn btn-sm ${airAimKind === "cv_recon" ? "btn-primary" : ""}`}
-                          data-hint-title={dict.airMissionRecon}
-                          data-hint={dict.actionHints.airRecon}
-                          data-hint-pos="left"
-                          disabled={!canEdit || !deck.canLaunchReconCap || selectedShip.recon_flights_left <= 0}
-                          onClick={() => {
-                            setPlanningAimMode("move");
-                            setAirAimKind((k) => (k === "cv_recon" ? null : "cv_recon"));
-                          }}
-                        >
-                          {dict.airMissionRecon}
-                        </button>
-                        <button
-                          className={`btn btn-sm ${airAimKind === "cv_spot" ? "btn-primary" : ""}`}
-                          data-hint-title={dict.airMissionSpotting}
-                          data-hint={dict.actionHints.airSpotting}
-                          data-hint-pos="left"
-                          disabled={
-                            !canEdit ||
-                            !deck.canLaunchReconCap ||
-                            selectedShip.recon_flights_left <= 0 ||
-                            view.spotted_enemies.length === 0
-                          }
-                          onClick={() => {
-                            setPlanningAimMode("move");
-                            setAirAimKind((k) => (k === "cv_spot" ? null : "cv_spot"));
-                          }}
-                        >
-                          {dict.airMissionSpotting}
-                        </button>
-                        <button
-                          className={`btn btn-sm ${airAimKind === "cv_cap" ? "btn-primary" : ""}`}
-                          data-hint-title={dict.airMissionCap}
-                          data-hint={dict.actionHints.airCap}
-                          data-hint-pos="left"
-                          disabled={!canEdit || !deck.canLaunchReconCap || selectedShip.fighter_flights_left <= 0}
-                          onClick={() => {
-                            setPlanningAimMode("move");
-                            setAirAimKind((k) => (k === "cv_cap" ? null : "cv_cap"));
-                          }}
-                        >
-                          {dict.airMissionCap}
-                        </button>
-                        <button
-                          className={`btn btn-sm ${airAimKind === "cv_strike" ? "btn-primary" : ""}`}
-                          data-hint-title={dict.airMissionStrike}
-                          data-hint={dict.actionHints.airStrike}
-                          data-hint-pos="left"
-                          disabled={
-                            !canEdit ||
-                            !deck.canLaunchTorpedo ||
-                            selectedShip.torpedo_flights_left <= 0 ||
-                            view.spotted_enemies.length === 0
-                          }
-                          onClick={() => {
-                            setPlanningAimMode("move");
-                            setAirAimKind((k) => (k === "cv_strike" ? null : "cv_strike"));
-                          }}
-                        >
-                          {dict.airMissionStrike}
-                        </button>
+                        {renderCvBtn("cv_recon", dict.airMissionRecon, dict.actionHints.airRecon, cvReconReasons)}
+                        {renderCvBtn("cv_spot", dict.airMissionSpotting, dict.actionHints.airSpotting, cvSpotReasons)}
+                        {renderCvBtn("cv_cap", dict.airMissionCap, dict.actionHints.airCap, cvCapReasons)}
+                        {renderCvBtn("cv_strike", dict.airMissionStrike, dict.actionHints.airStrike, cvStrikeReasons)}
                       </div>
+
+                      {cvOpBlocks.length > 0 ? (
+                        <div className="air-block-banner" role="status">
+                          ⚠ {dict.airBlockedPrefix}
+                          {cvOpBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
+                        </div>
+                      ) : (
+                        cvTorpOnlyBlocks.length > 0 && (
+                          <div className="air-block-banner warn" role="status">
+                            ⚠ {cvTorpOnlyBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
+                          </div>
+                        )
+                      )}
 
                       {aimingCv && (
                         <div

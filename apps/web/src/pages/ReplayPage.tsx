@@ -194,6 +194,35 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
             <span className="mono" style={{ fontSize: 12 }}>
               {frameIdx + 1}/{frames.length} · {frame?.label}
             </span>
+            {frame && (() => {
+              const blueVp = perspective === "god" ? frame.god.vp[0] : perspective === "blue" ? frame.blue.vp : frame.red.enemy_vp;
+              const redVp = perspective === "god" ? frame.god.vp[1] : perspective === "blue" ? frame.blue.enemy_vp : frame.red.vp;
+              const b0 = perspective === "god" ? frame.god.vp_breakdowns?.[0] : perspective === "blue" ? frame.blue.vp_breakdown : frame.red.enemy_vp_breakdown;
+              const b1 = perspective === "god" ? frame.god.vp_breakdowns?.[1] : perspective === "blue" ? frame.blue.enemy_vp_breakdown : frame.red.vp_breakdown;
+              const summary = (label: string, b: typeof b0) =>
+                b
+                  ? `${label}: ${dict.vpObjectiveRow} ${b.objective_vp} · ${dict.vpSunkRow} ${b.sunk_vp}${b.crippled_vp > 0 ? ` · ${dict.vpCrippledRow} ${b.crippled_vp}` : ""}`
+                  : "";
+              return (
+                <span
+                  className="vp-meter"
+                  style={{ cursor: "help" }}
+                  data-hint-title={dict.vpBreakdownTitle}
+                  data-hint={b0 && b1 ? `${summary(dict.viewBlue, b0)}\n${summary(dict.viewRed, b1)}` : dict.uiHints.vp}
+                  data-hint-pos="bottom"
+                >
+                  <span className="vp-side friendly">
+                    <span className="vp-side-tag">{dict.viewBlue}</span>
+                    <span className={`vp-side-score${blueVp > redVp ? " leading" : ""}`}>{blueVp}</span>
+                  </span>
+                  <span className="vp-center-badge">{dict.vpLabel}</span>
+                  <span className="vp-side enemy">
+                    <span className={`vp-side-score${redVp > blueVp ? " leading" : ""}`}>{redVp}</span>
+                    <span className="vp-side-tag">{dict.viewRed}</span>
+                  </span>
+                </span>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -237,6 +266,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               squallCells={frame.god.squall_cells}
               minimapLabel={dict.minimapTitle}
               windCompassLabel={dict.windLabel}
+              minimapHint={dict.uiHints.minimapToggle}
+              zoomInHint={dict.uiHints.zoomIn}
+              zoomOutHint={dict.uiHints.zoomOut}
+              zoomFitHint={dict.uiHints.zoomFit}
               zoomResetLabel={dict.zoomResetBtn}
             />
           ) : (
@@ -276,6 +309,10 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               squallCells={(perspective === "blue" ? frame.blue : frame.red).squall_cells}
               minimapLabel={dict.minimapTitle}
               windCompassLabel={dict.windLabel}
+              minimapHint={dict.uiHints.minimapToggle}
+              zoomInHint={dict.uiHints.zoomIn}
+              zoomOutHint={dict.uiHints.zoomOut}
+              zoomFitHint={dict.uiHints.zoomFit}
               zoomResetLabel={dict.zoomResetBtn}
             />
           )}
