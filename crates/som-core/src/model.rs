@@ -145,6 +145,8 @@ pub struct ShipState {
     pub alive: bool,
     pub disengaged: bool,
     pub magazine_detonated: bool,
+    #[serde(default)]
+    pub sunk_spotted_by_enemy: bool,
 
     // Modules & damage timers
     pub fore_turrets_ok: u32,
@@ -326,6 +328,7 @@ impl ShipState {
             alive: true,
             disengaged: false,
             magazine_detonated: false,
+            sunk_spotted_by_enemy: false,
             fore_turrets_ok,
             aft_turrets_ok,
             rudder_jam_turns: 0,
@@ -1161,6 +1164,12 @@ pub struct SideState {
     pub cue_cp_used_turn: bool,
     #[serde(default)]
     pub intel_cp_earned_turn: u32,
+    #[serde(default)]
+    pub objective_vp: u32,
+    #[serde(default)]
+    pub convoy_vp: u32,
+    #[serde(default)]
+    pub breakthrough_vp: u32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1291,6 +1300,48 @@ pub struct SpottedEnemyFlightView {
     pub max_strength: u8,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpSunkEntry {
+    pub ship_id: u32,
+    pub ship_class: Option<ShipClass>,
+    #[serde(default)]
+    pub hull_id: Option<String>,
+    #[serde(default)]
+    pub ship_name: Option<String>,
+    pub points: u32,
+    #[serde(default)]
+    pub is_merchant: bool,
+    #[serde(default)]
+    pub bonus_flagship_or_cv: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpCrippledEntry {
+    pub ship_id: u32,
+    pub ship_class: ShipClass,
+    #[serde(default)]
+    pub hull_id: String,
+    #[serde(default)]
+    pub ship_name: Option<String>,
+    pub points: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpBreakdownSideView {
+    pub total_vp: u32,
+    pub objective_vp: u32,
+    pub sunk_vp: u32,
+    pub convoy_vp: u32,
+    pub breakthrough_vp: u32,
+    pub crippled_vp: u32,
+    #[serde(default)]
+    pub sunk_ships: Vec<VpSunkEntry>,
+    #[serde(default)]
+    pub crippled_ships: Vec<VpCrippledEntry>,
+    #[serde(default)]
+    pub has_fog_caveat: bool,
+}
+
 /// Strictly isolated Fog-of-War projection for one side (`engine.view_for(side)`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerView {
@@ -1315,6 +1366,10 @@ pub struct PlayerView {
     pub cp_status: CpStatusSummary,
     pub vp: u32,
     pub enemy_vp: u32,
+    #[serde(default)]
+    pub vp_breakdown: VpBreakdownSideView,
+    #[serde(default)]
+    pub enemy_vp_breakdown: VpBreakdownSideView,
     pub weather: WeatherKind,
     #[serde(default)]
     pub time_of_day: TimeOfDay,
@@ -1384,6 +1439,8 @@ pub struct GodView {
     #[serde(default)]
     pub cp_cap: [u32; 2],
     pub vp: [u32; 2],
+    #[serde(default)]
+    pub vp_breakdowns: [VpBreakdownSideView; 2],
     pub ships: Vec<ShipState>,
     pub torpedoes: Vec<TorpedoSpread>,
     pub flights: Vec<AirFlight>,

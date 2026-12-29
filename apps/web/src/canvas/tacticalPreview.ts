@@ -2290,3 +2290,116 @@ export function computeAirPreviewPath(
   };
 }
 
+export type AviationBlockReason =
+  | "night"
+  | "twilight_torpedo"
+  | "weather_dense_fog"
+  | "weather_rough"
+  | "weather_rain_torpedo"
+  | "flight_deck_damaged"
+  | "catapult_damaged"
+  | "catapult_cap_reached"
+  | "severe_fire"
+  | "cv_fire_or_smoke"
+  | "cv_speed"
+  | "cv_turning"
+  | "dc_locked"
+  | "no_aircraft"
+  | "no_spotted_enemy"
+  | "not_planning";
+
+export function evaluateFloatplaneBlockReasons(params: {
+  ship: ShipState;
+  weather: WeatherKind;
+  timeOfDay?: TimeOfDay;
+  canEdit: boolean;
+  dcLocked: boolean;
+  queuedCount: number;
+  spottedEnemyCount: number;
+  mission: "recon" | "spotting";
+}): AviationBlockReason[] {
+  const { ship, weather, timeOfDay = "Day", canEdit, dcLocked, queuedCount, spottedEnemyCount, mission } = params;
+  const reasons: AviationBlockReason[] = [];
+  if (!canEdit) reasons.push("not_planning");
+  if (timeOfDay === "Night" || weather === "Night") {
+    reasons.push("night");
+  } else if (weather === "DenseFog") {
+    reasons.push("weather_dense_fog");
+  }
+  const catapultCap = getShipCatapults(ship);
+  if (ship.flight_deck_damaged_turns > 0 || catapultCap === 0) {
+    reasons.push("catapult_damaged");
+  }
+  if (ship.fire_stacks >= 4) reasons.push("severe_fire");
+  if (dcLocked) reasons.push("dc_locked");
+  if (Math.max(0, ship.floatplanes_left - queuedCount) <= 0) {
+    reasons.push("no_aircraft");
+  } else if (catapultCap > 0 && queuedCount >= catapultCap) {
+    reasons.push("catapult_cap_reached");
+  }
+  if (mission === "spotting" && spottedEnemyCount === 0) {
+    reasons.push("no_spotted_enemy");
+  }
+  return reasons;
+}
+
+export function evaluateCarrierMissionBlockReasons(params: {
+  ship: ShipState;
+  order: ShipOrder | undefined;
+  weather: WeatherKind;
+  timeOfDay?: TimeOfDay;
+  canEdit: boolean;
+  dcLocked: boolean;
+  spottedEnemyCount: number;
+  mission: "recon" | "spotting" | "cap" | "strike";
+}): AviationBlockReason[] {
+  const { ship, order, weather, timeOfDay = "Day", canEdit, dcLocked, spottedEnemyCount, mission } = params;
+  const deck = evaluateCarrierFlightDeck(ship, order, weather, timeOfDay);
+  const reasons: AviationBlockReason[] = [];
+  if (!canEdit) reasons.push("not_planning");
+  if (timeOfDay === "Night" || weather === "Night") {
+    reasons.push("night");
+  } else if (weather === "DenseFog") {
+    reasons.push("weather_dense_fog");
+  } else if (weather === "Rough") {
+    reasons.push("weather_rough");
+  } else if (mission === "strike" && timeOfDay === "Twilight") {
+    reasons.push("twilight_torpedo");
+  } else if (mission === "strike" && weather === "Rain") {
+    reasons.push("weather_rain_torpedo");
+  }
+  if (!deck.deckIntact) reasons.push("flight_deck_damaged");
+  if (!deck.speedOk) reasons.push("cv_speed");
+  if (!deck.courseStraight) reasons.push("cv_turning");
+  if (!deck.fireAndSmokeOk) reasons.push("cv_fire_or_smoke");
+  if (dcLocked) reasons.push("dc_locked");
+  const readyCount =
+    mission === "cap"
+      ? ship.fighter_flights_left
+      : mission === "strike"
+        ? ship.torpedo_flights_left
+        : ship.recon_flights_left;
+  if (readyCount <= 0) reasons.push("no_aircraft");
+  if ((mission === "spotting" || mission === "strike") && spottedEnemyCount === 0) {
+    reasons.push("no_spotted_enemy");
+  }
+  return reasons;
+}
+
+export function evaluateCountdownHalfAlert(
+  remainingMs: number | null,
+  totalMs: number | null,
+  active: boolean,
+): { show: boolean; ratio: number; urgent: boolean } {
+  if (!active || remainingMs === null || totalMs === null || totalMs <= 0) {
+    return { show: false, ratio: 1, urgent: false };
+  }
+  const ratio = Math.max(0, Math.min(1, remainingMs / totalMs));
+  return {
+    show: ratio <= 0.5,
+    ratio,
+    urgent: ratio <= 0.25 || remainingMs <= 5_000,
+  };
+}
+
+

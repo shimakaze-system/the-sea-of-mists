@@ -482,8 +482,11 @@ export class BattleRoomDO extends DurableObject<Env> {
     const blue = this.meta.members.find((m) => m.side === 0)!;
     const red = this.meta.members.find((m) => m.side === 1)!;
     const view0 = this.engine ? (JSON.parse(this.engine.view_for(0)) as PlayerView) : null;
-    const blueVp = view0?.vp ?? 0;
-    const redVp = view0?.enemy_vp ?? 0;
+    const god = this.engine
+      ? (JSON.parse(this.engine.god_view()) as { vp?: [number, number] })
+      : null;
+    const blueVp = god?.vp?.[0] ?? view0?.vp ?? 0;
+    const redVp = god?.vp?.[1] ?? view0?.enemy_vp ?? 0;
     const turns = view0?.turn ?? 1;
 
     let blueDelta = 0;

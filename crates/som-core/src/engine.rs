@@ -420,6 +420,8 @@ impl BattleEngine {
             .map(|c| (c.pos, c.density))
             .collect();
         let squall_cells: Vec<Hex> = self.state.mist.squall_cells.keys().copied().collect();
+        let vp_b0 = self.vp_breakdown_for_side(0, None, false);
+        let vp_b1 = self.vp_breakdown_for_side(1, None, false);
         GodView {
             scenario_id: self.state.scenario_id.clone(),
             scenario_mode: self.state.scenario_mode,
@@ -443,7 +445,8 @@ impl BattleEngine {
                 self.cp_status_for_side(0).cp_cap,
                 self.cp_status_for_side(1).cp_cap,
             ],
-            vp: [self.state.sides[0].vp, self.state.sides[1].vp],
+            vp: [vp_b0.total_vp, vp_b1.total_vp],
+            vp_breakdowns: [vp_b0, vp_b1],
             ships: self.state.ships.clone(),
             torpedoes: self.state.torpedoes.clone(),
             flights: self.state.flights.clone(),
@@ -451,6 +454,120 @@ impl BattleEngine {
             events: self.state.events.clone(),
             stats: self.state.stats.clone(),
         }
+    }
+
+    pub fn ship_sink_vp_value(s: &ShipState) -> u32 {
+        if s.is_merchant {
+            if s.side == 0 { 150 } else { 0 }
+        } else {
+            let mult = if s.is_flagship || s.design.hull.ship_class == ShipClass::CV {
+                1.1
+            } else {
+                1.0
+            };
+            ((s.design.total_tp as f64) * mult).round() as u32
+        }
+    }
+
+    pub fn ship_crippled_vp_value(s: &ShipState) -> u32 {
+        if s.alive && !s.is_merchant && s.is_crippled() {
+            ((s.design.total_tp as f64) * 0.45).round() as u32
+        } else {
+            0
+        }
+    }
+
+    pub fn vp_breakdown_for_side(
+        &self,
+        scored_side: usize,
+        viewer_side: Option<usize>,
+        force_finished: bool,
+    ) -> VpBreakdownSideView {
+        let is_finished = force_finished || matches!(self.state.phase, Phase::Finished { .. });
+        let omniscient = is_finished || viewer_side.is_none();
+        let objective_vp = self.state.sides[scored_side].objective_vp;
+        let convoy_vp = if scored_side == 0 {
+            self.state.sides[0].convoy_vp
+        } else {
+            0
+        };
+        let breakthrough_vp = if scored_side == 0 {
+            self.state.sides[0].breakthrough_vp
+        } else {
+            0
+        };
+        let mut sunk_vp = 0u32;
+        let mut crippled_vp = 0u32;
+        let mut sunk_ships = Vec::new();
+        let mut crippled_ships = Vec::new();
+
+        for s in &self.state.ships {
+            if s.side != 1 - scored_side {
+                continue;
+            }
+            if !s.alive {
+                let (include, reveal_custom_name) = if omniscient {
+                    (true, true)
+                } else if viewer_side == Some(scored_side) {
+                    // Viewer sees enemy ships sunk while in viewer's Tier-2 vision; custom name stays hidden mid-match.
+                    (s.sunk_spotted_by_enemy, false)
+                } else {
+                    // Viewer always knows their own lost ships (prevents leaking enemy vision status).
+                    (true, true)
+                };
+                if include {
+                    let points = Self::ship_sink_vp_value(s);
+                    if points > 0 {
+                        sunk_vp = sunk_vp.saturating_add(points);
+                        sunk_ships.push(VpSunkEntry {
+                            ship_id: s.id,
+                            ship_class: Some(s.design.hull.ship_class),
+                            hull_id: Some(s.design.hull.id.clone()),
+                            ship_name: reveal_custom_name.then(|| s.design.name.clone()),
+                            points,
+                            is_merchant: s.is_merchant,
+                            bonus_flagship_or_cv: !s.is_merchant
+                                && (s.is_flagship || s.design.hull.ship_class == ShipClass::CV),
+                        });
+                    }
+                }
+            } else if is_finished {
+                let points = Self::ship_crippled_vp_value(s);
+                if points > 0 {
+                    crippled_vp = crippled_vp.saturating_add(points);
+                    crippled_ships.push(VpCrippledEntry {
+                        ship_id: s.id,
+                        ship_class: s.design.hull.ship_class,
+                        hull_id: s.design.hull.id.clone(),
+                        ship_name: Some(s.design.name.clone()),
+                        points,
+                    });
+                }
+            }
+        }
+
+        let total_vp = objective_vp
+            .saturating_add(convoy_vp)
+            .saturating_add(breakthrough_vp)
+            .saturating_add(sunk_vp)
+            .saturating_add(crippled_vp);
+        let has_fog_caveat = !omniscient && viewer_side == Some(scored_side);
+        VpBreakdownSideView {
+            total_vp,
+            objective_vp,
+            sunk_vp,
+            convoy_vp,
+            breakthrough_vp,
+            crippled_vp,
+            sunk_ships,
+            crippled_ships,
+            has_fog_caveat,
+        }
+    }
+
+    fn sync_true_vp(&mut self) {
+        self.state.sides[0].vp = self.vp_breakdown_for_side(0, None, false).total_vp;
+        self.state.sides[1].vp = self.vp_breakdown_for_side(1, None, false).total_vp;
     }
 
     /// Submits secret turn orders for `side` (0 or 1). When both sides submit, transitions to `Resolving { pulse: 1 }`.
@@ -988,6 +1105,8 @@ impl BattleEngine {
             })
             .collect();
         let cp_status = self.cp_status_for_side(side);
+        let vp_breakdown = self.vp_breakdown_for_side(side, Some(side), false);
+        let enemy_vp_breakdown = self.vp_breakdown_for_side(enemy_side, Some(side), false);
         PlayerView {
             side,
             turn: self.state.turn,
@@ -1002,8 +1121,10 @@ impl BattleEngine {
             cp_cap: cp_status.cp_cap,
             cp_regen_preview: cp_status.regen_preview,
             cp_status,
-            vp: self.state.sides[side].vp,
-            enemy_vp: self.state.sides[enemy_side].vp,
+            vp: vp_breakdown.total_vp,
+            enemy_vp: enemy_vp_breakdown.total_vp,
+            vp_breakdown,
+            enemy_vp_breakdown,
             weather: self.state.weather,
             time_of_day: self.state.time_of_day,
             wind_dir: self.state.wind_dir,
@@ -2561,6 +2682,9 @@ impl BattleEngine {
                     if ship.structure <= 0.0 || ship.buoyancy <= 0.0 {
                         ship.alive = false;
                         self.state.stats.ships_sunk[ship.side] += 1;
+                        if ship.is_merchant {
+                            self.state.convoy_sunk_count += 1;
+                        }
                         grounding_sunk.push((
                             ship.id,
                             ship.side,
@@ -2587,6 +2711,9 @@ impl BattleEngine {
                     if ship.structure <= 0.0 || ship.buoyancy <= 0.0 {
                         ship.alive = false;
                         self.state.stats.ships_sunk[ship.side] += 1;
+                        if ship.is_merchant {
+                            self.state.convoy_sunk_count += 1;
+                        }
                         grounding_sunk.push((
                             ship.id,
                             ship.side,
@@ -2613,7 +2740,8 @@ impl BattleEngine {
             }
             if escaped_merchant {
                 self.state.convoy_escaped_count += 1;
-                self.state.sides[0].vp += 120;
+                self.state.sides[0].convoy_vp += 120;
+                self.sync_true_vp();
             }
             if escaped_breakthrough_tonnage > 0 {
                 self.state.breakthrough_escaped_tonnage += escaped_breakthrough_tonnage;
@@ -2623,7 +2751,8 @@ impl BattleEngine {
                         >= self.state.breakthrough_initial_tonnage
                 {
                     self.state.breakthrough_bonus_awarded = true;
-                    self.state.sides[0].vp += 350;
+                    self.state.sides[0].breakthrough_vp += 350;
+                    self.sync_true_vp();
                 }
             }
         }
@@ -2750,7 +2879,6 @@ impl BattleEngine {
             }
             if sunk_merchant {
                 self.state.convoy_sunk_count += 1;
-                self.state.sides[1].vp += 150;
             }
         }
 
@@ -3326,7 +3454,6 @@ impl BattleEngine {
                     }
                     if sunk_merchant {
                         self.state.convoy_sunk_count += 1;
-                        self.state.sides[1].vp += 150;
                     }
                     self.log_event(
                         pulse,
@@ -3580,7 +3707,10 @@ impl BattleEngine {
             if kind != AirKind::Recon {
                 return;
             }
-            if ship_snap.design.catapults == 0 && ship_snap.design.floatplanes == 0 {
+            if ship_snap.design.catapults == 0
+                || ship_snap.design.floatplanes == 0
+                || ship_snap.flight_deck_damaged_turns > 0
+            {
                 return;
             }
         }
@@ -5141,6 +5271,11 @@ impl BattleEngine {
                         || res.structure_dmg >= 60.0)
                 {
                     tgt.flight_deck_damaged_turns = tgt.flight_deck_damaged_turns.max(2);
+                } else if (tgt.design.catapults > 0 || tgt.design.floatplanes > 0)
+                    && matches!(res.zone, HullZone::Superstructure | HullZone::MidshipsCitadel)
+                    && (res.structure_dmg >= 60.0 || tgt.zone_hp[res.zone.index()] < 25.0)
+                {
+                    tgt.flight_deck_damaged_turns = tgt.flight_deck_damaged_turns.max(2);
                 }
 
                 // Ch. 02 L85: Magazine fire danger warning interrupt when crossing into 3+ fire stacks
@@ -5481,7 +5616,6 @@ impl BattleEngine {
             }
             if sunk_merchant {
                 self.state.convoy_sunk_count += 1;
-                self.state.sides[1].vp += 150;
             }
         }
 
@@ -5596,7 +5730,6 @@ impl BattleEngine {
             self.state.stats.ships_sunk[side] += 1;
             if is_m {
                 self.state.convoy_sunk_count += 1;
-                self.state.sides[1].vp += 150;
             }
             self.emit_ship_sunk(pulse, sid, side, cls, &name, "shockwave");
         }
@@ -5956,7 +6089,6 @@ impl BattleEngine {
             self.state.stats.ships_sunk[side] += 1;
             if is_m {
                 self.state.convoy_sunk_count += 1;
-                self.state.sides[1].vp += 150;
             }
         }
         for (sid, side, cls, name, cause) in eot_sunk_logs {
@@ -5998,6 +6130,7 @@ impl BattleEngine {
             ScenarioMode::Meeting | ScenarioMode::SeaControl
         ) {
             let zones = self.state.objective_hexes.clone();
+            let mut objective_changed = false;
             for obj_hex in zones {
                 let mut near_obj = [0usize; 2];
                 for s in &self.state.ships {
@@ -6006,10 +6139,15 @@ impl BattleEngine {
                     }
                 }
                 if near_obj[0] > near_obj[1] {
-                    self.state.sides[0].vp += self.state.objective_vp_per_turn;
+                    self.state.sides[0].objective_vp += self.state.objective_vp_per_turn;
+                    objective_changed = true;
                 } else if near_obj[1] > near_obj[0] {
-                    self.state.sides[1].vp += self.state.objective_vp_per_turn;
+                    self.state.sides[1].objective_vp += self.state.objective_vp_per_turn;
+                    objective_changed = true;
                 }
+            }
+            if objective_changed {
+                self.sync_true_vp();
             }
         }
 
@@ -6306,26 +6444,10 @@ impl BattleEngine {
     }
 
     fn compute_final_vp_result(&mut self) -> (Option<usize>, String) {
-        let mut totals = [self.state.sides[0].vp, self.state.sides[1].vp];
-        for s in &self.state.ships {
-            // Merchant sink/escape VPs are already tallied directly in Convoy scenario
-            if s.is_merchant {
-                continue;
-            }
-            let opp = 1 - s.side;
-            let tp = s.design.total_tp as f64;
-            if !s.alive {
-                // Ch. 07 L73: Flagship or CV grants +10% VP bonus when sunk
-                let mult = if s.is_flagship || s.design.hull.ship_class == ShipClass::CV {
-                    1.1
-                } else {
-                    1.0
-                };
-                totals[opp] += (tp * mult).round() as u32;
-            } else if s.is_crippled() {
-                totals[opp] += (tp * 0.45).round() as u32;
-            }
-        }
+        let totals = [
+            self.vp_breakdown_for_side(0, None, true).total_vp,
+            self.vp_breakdown_for_side(1, None, true).total_vp,
+        ];
         self.state.sides[0].vp = totals[0];
         self.state.sides[1].vp = totals[1];
 
@@ -6533,6 +6655,10 @@ impl BattleEngine {
             .copied()
             .unwrap_or(DetectionTier::Undetected)
             == DetectionTier::Tier2Spotted;
+        if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == ship_id) {
+            s.sunk_spotted_by_enemy = spotted_by_opp;
+        }
+        self.sync_true_vp();
         let visible_to_side =
             if matches!(cause, "gunfire" | "torpedo" | "shockwave") || spotted_by_opp {
                 None
@@ -6553,7 +6679,9 @@ impl BattleEngine {
                 cause: cause.to_string(),
             }),
         );
-        self.award_sink_cp_for_ship(pulse, ship_id);
+        if visible_to_side.is_none() {
+            self.award_sink_cp_for_ship(pulse, ship_id);
+        }
     }
 }
 

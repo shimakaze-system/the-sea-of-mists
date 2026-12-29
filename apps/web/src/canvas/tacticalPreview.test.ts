@@ -28,6 +28,9 @@ import {
   computeTorpedoPreview,
   estimateGunneryHit,
   evaluateArmorZone,
+  evaluateCarrierMissionBlockReasons,
+  evaluateCountdownHalfAlert,
+  evaluateFloatplaneBlockReasons,
   findShipTorpedoDef,
   getEligibleMountsForDir12,
   groupTorpedoMounts,
@@ -659,4 +662,170 @@ describe("tacticalPreview rules parity", () => {
     expect(opts.canShiftFire.enabled).toBe(false);
     expect(opts.canTorpedo.enabled).toBe(false);
   });
+
+  it("explains floatplane and carrier launch unavailability reasons", () => {
+    const baseHull = makeShip().design.hull;
+    const fpShip = makeShip({
+      floatplanes_left: 2,
+      flight_deck_damaged_turns: 0,
+      design: { ...makeShip().design, catapults: 1, floatplanes: 2, hull: { ...baseHull, catapults: 1, floatplanes: 2 } },
+    });
+
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: fpShip,
+        weather: "Clear",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 0,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toEqual([]);
+
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: fpShip,
+        weather: "Clear",
+        timeOfDay: "Night",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 0,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toContain("night");
+
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: fpShip,
+        weather: "DenseFog",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 0,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toContain("weather_dense_fog");
+
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: { ...fpShip, flight_deck_damaged_turns: 2 },
+        weather: "Clear",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 0,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toContain("catapult_damaged");
+
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: fpShip,
+        weather: "Clear",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 1,
+        spottedEnemyCount: 0,
+        mission: "spotting",
+      }),
+    ).toEqual(["catapult_cap_reached", "no_spotted_enemy"]);
+
+    const cvShip = makeShip({
+      telegraph: "Half",
+      recon_flights_left: 2,
+      fighter_flights_left: 2,
+      torpedo_flights_left: 2,
+      flight_deck_damaged_turns: 0,
+      design: { ...makeShip().design, hull: { ...baseHull, ship_class: "CV" } },
+    });
+
+    expect(
+      evaluateCarrierMissionBlockReasons({
+        ship: cvShip,
+        order: undefined,
+        weather: "Clear",
+        timeOfDay: "Night",
+        canEdit: true,
+        dcLocked: false,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toContain("night");
+
+    expect(
+      evaluateCarrierMissionBlockReasons({
+        ship: cvShip,
+        order: undefined,
+        weather: "Clear",
+        timeOfDay: "Twilight",
+        canEdit: true,
+        dcLocked: false,
+        spottedEnemyCount: 1,
+        mission: "strike",
+      }),
+    ).toContain("twilight_torpedo");
+
+    expect(
+      evaluateCarrierMissionBlockReasons({
+        ship: cvShip,
+        order: undefined,
+        weather: "Rough",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        spottedEnemyCount: 1,
+        mission: "cap",
+      }),
+    ).toContain("weather_rough");
+
+    expect(
+      evaluateCarrierMissionBlockReasons({
+        ship: cvShip,
+        order: undefined,
+        weather: "Rain",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        spottedEnemyCount: 1,
+        mission: "strike",
+      }),
+    ).toContain("weather_rain_torpedo");
+
+    expect(
+      evaluateCarrierMissionBlockReasons({
+        ship: { ...cvShip, flight_deck_damaged_turns: 2, telegraph: "Stop" },
+        order: { ship_id: cvShip.id, turn: "Left" },
+        weather: "Clear",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toEqual(expect.arrayContaining(["flight_deck_damaged", "cv_speed", "cv_turning"]));
+  });
+
+  it("triggers halfway countdown alert at 50% and urgent alert at 25%", () => {
+    expect(evaluateCountdownHalfAlert(50_000, 90_000, true).show).toBe(false);
+    expect(evaluateCountdownHalfAlert(45_000, 90_000, true)).toEqual({
+      show: true,
+      ratio: 0.5,
+      urgent: false,
+    });
+    expect(evaluateCountdownHalfAlert(20_000, 90_000, true).urgent).toBe(true);
+    expect(evaluateCountdownHalfAlert(10_000, 20_000, true)).toEqual({
+      show: true,
+      ratio: 0.5,
+      urgent: false,
+    });
+    expect(evaluateCountdownHalfAlert(4_000, 20_000, true).urgent).toBe(true);
+    expect(evaluateCountdownHalfAlert(5_000, 90_000, false).show).toBe(false);
+  });
 });
+

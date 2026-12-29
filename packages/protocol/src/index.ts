@@ -781,6 +781,36 @@ export interface SpottedEnemyFlightView {
   heading_to?: Hex | null;
 }
 
+export interface VpSunkEntry {
+  ship_id: number;
+  ship_class: ShipClass | null;
+  hull_id?: string | null;
+  ship_name?: string | null;
+  points: number;
+  is_merchant?: boolean;
+  bonus_flagship_or_cv?: boolean;
+}
+
+export interface VpCrippledEntry {
+  ship_id: number;
+  ship_class: ShipClass;
+  hull_id?: string;
+  ship_name?: string | null;
+  points: number;
+}
+
+export interface VpBreakdownSideView {
+  total_vp: number;
+  objective_vp: number;
+  sunk_vp: number;
+  convoy_vp: number;
+  breakthrough_vp: number;
+  crippled_vp: number;
+  sunk_ships?: VpSunkEntry[];
+  crippled_ships?: VpCrippledEntry[];
+  has_fog_caveat?: boolean;
+}
+
 export interface PlayerView {
   side: number;
   turn: number;
@@ -797,6 +827,8 @@ export interface PlayerView {
   cp_status?: CpStatusSummary;
   vp: number;
   enemy_vp: number;
+  vp_breakdown?: VpBreakdownSideView;
+  enemy_vp_breakdown?: VpBreakdownSideView;
   weather: WeatherKind;
   time_of_day?: TimeOfDay;
   wind_dir: number;
@@ -846,6 +878,7 @@ export interface GodView {
   cp: [number, number];
   cp_cap?: [number, number];
   vp: [number, number];
+  vp_breakdowns?: [VpBreakdownSideView, VpBreakdownSideView];
   ships: ShipState[];
   torpedoes: TorpedoSpread[];
   flights: AirFlight[];

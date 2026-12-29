@@ -211,6 +211,10 @@ export interface HexCanvasProps {
   incomingWeatherWarnings?: ReadonlyArray<IncomingWeatherWarning>;
   minimapLabel?: string;
   windCompassLabel?: string;
+  minimapHint?: string;
+  zoomInHint?: string;
+  zoomOutHint?: string;
+  zoomFitHint?: string;
   atlas?: SpriteAtlasProvider;
   interactionMode?: CanvasInteractionMode;
   reachableMoves?: ReachableMoveOption[];
@@ -399,6 +403,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   incomingWeatherWarnings = [],
   minimapLabel = "MAP",
   windCompassLabel = "WIND",
+  minimapHint,
+  zoomInHint,
+  zoomOutHint,
+  zoomFitHint,
   atlas = defaultPixelAtlas,
   interactionMode = "view",
   reachableMoves = [],
@@ -3458,6 +3466,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           type="button"
           className="btn btn-sm btn-navy tactical-minimap-toggle"
           onClick={() => setMinimapOpen((v) => !v)}
+          data-hint-title={minimapLabel}
+          data-hint={minimapHint}
+          data-hint-pos="top"
         >
           {minimapLabel} {minimapOpen ? "▾" : "▴"}
         </button>
@@ -3474,10 +3485,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           zIndex: 10,
         }}
       >
-        <button className="btn btn-sm" onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}>
+        <button
+          className="btn btn-sm"
+          onClick={() => setZoom((z) => Math.min(2.2, +(z + 0.15).toFixed(2)))}
+          data-hint-title="+"
+          data-hint={zoomInHint}
+          data-hint-pos="top"
+        >
           +
         </button>
-        <button className="btn btn-sm" onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}>
+        <button
+          className="btn btn-sm"
+          onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+          data-hint-title="-"
+          data-hint={zoomOutHint}
+          data-hint-pos="top"
+        >
           -
         </button>
         <button
@@ -3486,6 +3509,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             setZoom(computeFitZoom());
             setPan({ x: 0, y: 0 });
           }}
+          data-hint-title={zoomResetLabel}
+          data-hint={zoomFitHint}
+          data-hint-pos="top"
         >
           {zoomResetLabel}
         </button>
