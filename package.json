@@ -10,6 +10,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "dev:worker": "pnpm --filter @som/worker dev",
-    "dev:web": "pnpm --filter @som/web dev"
+    "dev:web": "pnpm --filter @som/web dev",
+    "replays:clear": "pnpm --filter @som/worker run replays:clear"
   }
 }
