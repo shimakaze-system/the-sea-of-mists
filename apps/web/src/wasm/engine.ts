@@ -1,6 +1,7 @@
 import init, {
   compute_ballistics_json,
   get_catalog_json,
+  validate_campaign_fleet_json,
   validate_fleet_json,
   validate_ship_json,
   WasmBattleEngine,
@@ -55,6 +56,15 @@ export function validateFleet(
   tpBudget: number,
 ): ValidateFleetResult {
   return JSON.parse(validate_fleet_json(JSON.stringify(fleet), tpBudget)) as ValidateFleetResult;
+}
+
+export function validateCampaignFleet(
+  stageId: string,
+  fleet: ShipBlueprintConfig[],
+): ValidateFleetResult {
+  return JSON.parse(
+    validate_campaign_fleet_json(stageId, JSON.stringify(fleet)),
+  ) as ValidateFleetResult;
 }
 
 export function computeBallistics(

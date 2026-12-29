@@ -275,6 +275,58 @@ export interface ShipBlueprintConfig {
   armor_scheme?: ArmorScheme;
   equipment_ids: string[];
   flagship: boolean;
+  campaign_slot_id?: string | null;
+}
+
+export interface CampaignDef {
+  id: string;
+  name: string;
+  description: string;
+  order: number;
+}
+
+export interface CampaignStageRules {
+  require_screen_ship: boolean;
+  allow_add_ships: boolean;
+  max_added_ships: number | null;
+  allow_remove_ships: boolean;
+  allow_change_initial_hull: boolean;
+  allowed_new_hulls: string[];
+  allowed_new_classes: ShipClass[];
+  allowed_new_nations: string[];
+  allowed_equipment: string[] | null;
+  forbidden_equipment: string[];
+  new_ship_allowed_equipment: string[] | null;
+  new_ship_forbidden_equipment: string[];
+  new_ship_max_equipment_slots: number | null;
+  forbidden_secondary_packages: SecondaryPackage[];
+  forbidden_torpedo_packages: TorpedoPackage[];
+  forbidden_propulsion_packages: PropulsionPackage[];
+  allow_main_gun_swap: boolean;
+  allow_armor_refit: boolean;
+}
+
+export interface CampaignShipSlot {
+  slot_id: string;
+  blueprint: ShipBlueprintConfig;
+  removable: boolean | null;
+  locked_fitting: boolean;
+}
+
+export interface CampaignStageDef {
+  id: string;
+  campaign_id: string;
+  order: number;
+  prerequisite_stage_ids: string[];
+  name: string;
+  briefing: string;
+  scenario_id: string;
+  blue_tp_budget: number;
+  red_tp_budget: number;
+  seed: number | null;
+  rules: CampaignStageRules;
+  initial_blue_fleet: CampaignShipSlot[];
+  red_fleet: ShipBlueprintConfig[];
 }
 
 export interface ValidatedShipDesign {
@@ -332,6 +384,8 @@ export interface CatalogData {
   hulls: HullDef[];
   equipment: EquipmentDef[];
   scenarios: ScenarioDef[];
+  campaigns?: CampaignDef[];
+  campaign_stages?: CampaignStageDef[];
   presets: PresetFleet[];
 }
 

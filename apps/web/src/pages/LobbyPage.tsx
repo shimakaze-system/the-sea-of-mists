@@ -19,6 +19,8 @@ export interface LocalPveLaunchConfig {
   tpBudget: number;
   blueFleet: ShipBlueprintConfig[];
   redFleet: ShipBlueprintConfig[];
+  campaignStageId?: string;
+  seed?: number;
 }
 
 interface LobbyPageProps {
@@ -44,7 +46,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const [online, setOnline] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
-  const skirmishScenarios = catalog.scenarios.filter((s) => s.id !== "tutorial");
+  const skirmishScenarios = catalog.scenarios.filter(
+    (s) => s.id !== "tutorial" && !s.id.startsWith("campaign_"),
+  );
 
   // Local PvE setup
   const [pveScenario, setPveScenario] = useState(skirmishScenarios[0]?.id ?? "meeting");

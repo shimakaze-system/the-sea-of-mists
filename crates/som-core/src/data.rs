@@ -338,20 +338,26 @@ pub struct DataRegistry {
     pub hulls: BTreeMap<String, HullDef>,
     pub equipment: BTreeMap<String, EquipmentDef>,
     pub scenarios: BTreeMap<String, ScenarioDef>,
+    #[serde(default)]
+    pub campaigns: BTreeMap<String, crate::campaign::CampaignDef>,
+    #[serde(default)]
+    pub campaign_stages: BTreeMap<String, crate::campaign::CampaignStageDef>,
 }
 
 pub const DEFAULT_WEAPONS_TOML: &str = include_str!("../../../data/weapons.toml");
 pub const DEFAULT_HULLS_TOML: &str = include_str!("../../../data/hulls.toml");
 pub const DEFAULT_EQUIPMENT_TOML: &str = include_str!("../../../data/equipment.toml");
 pub const DEFAULT_SCENARIOS_TOML: &str = include_str!("../../../data/scenarios.toml");
+pub const DEFAULT_CAMPAIGNS_TOML: &str = include_str!("../../../data/campaigns.toml");
 
 impl DataRegistry {
     pub fn load_default() -> Result<Self, String> {
-        Self::from_toml_strs(
+        Self::from_toml_strs_with_campaigns(
             DEFAULT_WEAPONS_TOML,
             DEFAULT_HULLS_TOML,
             DEFAULT_EQUIPMENT_TOML,
             DEFAULT_SCENARIOS_TOML,
+            DEFAULT_CAMPAIGNS_TOML,
         )
     }
 
@@ -360,6 +366,22 @@ impl DataRegistry {
         hulls_toml: &str,
         equipment_toml: &str,
         scenarios_toml: &str,
+    ) -> Result<Self, String> {
+        Self::from_toml_strs_with_campaigns(
+            weapons_toml,
+            hulls_toml,
+            equipment_toml,
+            scenarios_toml,
+            "",
+        )
+    }
+
+    pub fn from_toml_strs_with_campaigns(
+        weapons_toml: &str,
+        hulls_toml: &str,
+        equipment_toml: &str,
+        scenarios_toml: &str,
+        campaigns_toml: &str,
     ) -> Result<Self, String> {
         let wdoc = parse_toml(weapons_toml)?;
         let hdoc = parse_toml(hulls_toml)?;
@@ -618,6 +640,8 @@ impl DataRegistry {
             }
         }
 
+        let (campaigns, campaign_stages) = crate::campaign::parse_campaigns_toml(campaigns_toml)?;
+
         let reg = Self {
             guns,
             torpedoes,
@@ -625,8 +649,11 @@ impl DataRegistry {
             hulls,
             equipment,
             scenarios,
+            campaigns,
+            campaign_stages,
         };
         reg.validate_cross_refs()?;
+        crate::campaign::validate_campaign_cross_refs(&reg)?;
         Ok(reg)
     }
 

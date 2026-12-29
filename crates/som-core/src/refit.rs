@@ -16,6 +16,23 @@ pub enum ArmorScheme {
     Distributed,
 }
 
+impl ArmorScheme {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        match s {
+            "AllOrNothing" => Ok(Self::AllOrNothing),
+            "Distributed" => Ok(Self::Distributed),
+            other => Err(format!("unknown armor_scheme '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AllOrNothing => "AllOrNothing",
+            Self::Distributed => "Distributed",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecondaryPackage {
     #[default]
@@ -26,6 +43,29 @@ pub enum SecondaryPackage {
     Removed,
 }
 
+impl SecondaryPackage {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        match s {
+            "Stock" => Ok(Self::Stock),
+            "HeavyAntiSurface" => Ok(Self::HeavyAntiSurface),
+            "DualPurposeAa" => Ok(Self::DualPurposeAa),
+            "CloseInAaBoost" => Ok(Self::CloseInAaBoost),
+            "Removed" => Ok(Self::Removed),
+            other => Err(format!("unknown secondary_package '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock",
+            Self::HeavyAntiSurface => "HeavyAntiSurface",
+            Self::DualPurposeAa => "DualPurposeAa",
+            Self::CloseInAaBoost => "CloseInAaBoost",
+            Self::Removed => "Removed",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TorpedoPackage {
     #[default]
@@ -34,12 +74,50 @@ pub enum TorpedoPackage {
     Removed,
 }
 
+impl TorpedoPackage {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        match s {
+            "Stock" => Ok(Self::Stock),
+            "HeavyOrOxygen" => Ok(Self::HeavyOrOxygen),
+            "Removed" => Ok(Self::Removed),
+            other => Err(format!("unknown torpedo_package '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock",
+            Self::HeavyOrOxygen => "HeavyOrOxygen",
+            Self::Removed => "Removed",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PropulsionPackage {
     #[default]
     Stock,
     HighPressureBoost,
     CompartmentalizedRedundancy,
+}
+
+impl PropulsionPackage {
+    pub fn parse_str(s: &str) -> Result<Self, String> {
+        match s {
+            "Stock" => Ok(Self::Stock),
+            "HighPressureBoost" => Ok(Self::HighPressureBoost),
+            "CompartmentalizedRedundancy" => Ok(Self::CompartmentalizedRedundancy),
+            other => Err(format!("unknown propulsion_package '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "Stock",
+            Self::HighPressureBoost => "HighPressureBoost",
+            Self::CompartmentalizedRedundancy => "CompartmentalizedRedundancy",
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +166,9 @@ pub struct ShipBlueprintConfig {
     /// Optional flagship designation (+10% VP if sunk).
     #[serde(default)]
     pub flagship: bool,
+    /// Optional campaign initial-slot identifier used to distinguish stage-provided hulls from player-added hulls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campaign_slot_id: Option<String>,
 }
 
 impl ShipBlueprintConfig {
@@ -108,6 +189,7 @@ impl ShipBlueprintConfig {
             armor_scheme: ArmorScheme::AllOrNothing,
             equipment_ids: Vec::new(),
             flagship: false,
+            campaign_slot_id: None,
         }
     }
 
@@ -162,6 +244,11 @@ impl ShipBlueprintConfig {
 
     pub fn as_flagship(mut self) -> Self {
         self.flagship = true;
+        self
+    }
+
+    pub fn with_campaign_slot(mut self, slot_id: impl Into<String>) -> Self {
+        self.campaign_slot_id = Some(slot_id.into());
         self
     }
 }
@@ -934,11 +1021,20 @@ pub fn validate_ship_design(
     })
 }
 
-/// Validates a full squadron against TP budget, ship count cap (1..=10), mandatory screen ship, and CV cap.
+/// Validates a full squadron against TP budget, ship count cap (1..=10), optional mandatory screen ship, and CV cap.
 pub fn validate_fleet(
     reg: &DataRegistry,
     configs: &[ShipBlueprintConfig],
     tp_budget: u32,
+) -> Result<Vec<ValidatedShipDesign>, RefitError> {
+    validate_fleet_with_options(reg, configs, tp_budget, true)
+}
+
+pub fn validate_fleet_with_options(
+    reg: &DataRegistry,
+    configs: &[ShipBlueprintConfig],
+    tp_budget: u32,
+    require_screen_ship: bool,
 ) -> Result<Vec<ValidatedShipDesign>, RefitError> {
     if configs.is_empty() || configs.len() > 10 {
         return Err(RefitError::FleetSizeOutOfRange {
@@ -975,7 +1071,7 @@ pub fn validate_fleet(
             budget: tp_budget,
         });
     }
-    if !has_screen {
+    if require_screen_ship && !has_screen {
         return Err(RefitError::MissingScreenShip);
     }
     let max_cv = if tp_budget >= 1500 { 2 } else { 1 };

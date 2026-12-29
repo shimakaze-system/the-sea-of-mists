@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
+use crate::campaign::validate_campaign_fleet;
 use crate::combat::{
     is_severe_fire_shutdown, resolve_shell, sample_hit_zone, secondary_fire_detonation_chance,
     CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ShotContext,
@@ -18,8 +19,9 @@ use crate::gunnery::{
 use crate::hex::{DepthLayer, Dir12, Facing, FiringArc, Hex};
 use crate::model::*;
 use crate::refit::{
-    validate_fleet, ArmorScheme, PropulsionPackage, RefitError, SecondaryPackage,
-    ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign, BLUEPRINT_SCHEMA_VERSION,
+    validate_fleet, validate_fleet_with_options, ArmorScheme, PropulsionPackage, RefitError,
+    SecondaryPackage, ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign,
+    BLUEPRINT_SCHEMA_VERSION,
 };
 use crate::rng::DeterministicRng;
 use crate::spotting::{detect_from_aircraft, detect_from_ship, DetectionTier, SpotTargetInfo};
@@ -81,7 +83,36 @@ impl BattleEngine {
             .map_err(|e: RefitError| format!("Blue fleet invalid: {e}"))?;
         let red_designs = validate_fleet(&reg, fleet_red, red_tp_budget)
             .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
+        Self::from_validated_designs(reg, &scenario, blue_designs, red_designs, seed)
+    }
 
+    pub fn new_campaign(
+        reg: DataRegistry,
+        stage_id: &str,
+        fleet_blue: &[ShipBlueprintConfig],
+        seed: u64,
+    ) -> Result<Self, String> {
+        let stage = reg
+            .campaign_stages
+            .get(stage_id)
+            .ok_or_else(|| format!("UnknownStage: unknown campaign stage '{stage_id}'"))?
+            .clone();
+        let scenario = reg.scenario(&stage.scenario_id)?.clone();
+        let blue_designs = validate_campaign_fleet(&reg, stage_id, fleet_blue)
+            .map_err(|e| format!("{e}"))?;
+        let red_designs =
+            validate_fleet_with_options(&reg, &stage.red_fleet, stage.red_tp_budget, false)
+                .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
+        Self::from_validated_designs(reg, &scenario, blue_designs, red_designs, seed)
+    }
+
+    fn from_validated_designs(
+        reg: DataRegistry,
+        scenario: &crate::data::ScenarioDef,
+        blue_designs: Vec<ValidatedShipDesign>,
+        red_designs: Vec<ValidatedShipDesign>,
+        seed: u64,
+    ) -> Result<Self, String> {
         let mut ships = Vec::new();
         let mut used_hexes: BTreeSet<Hex> = BTreeSet::new();
         let mut next_id = 1u32;

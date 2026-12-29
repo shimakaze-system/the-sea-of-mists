@@ -149,6 +149,47 @@ pub fn opt_bool(t: &TomlTable, key: &str, default: bool) -> Result<bool, String>
     }
 }
 
+pub fn opt_str_array(t: &TomlTable, key: &str) -> Result<Option<Vec<String>>, String> {
+    match t.get(key) {
+        Some(v) => v
+            .as_str_array()
+            .map(Some)
+            .map_err(|e| format!("key '{key}': {e}")),
+        None => Ok(None),
+    }
+}
+
+pub fn opt_u32_some(t: &TomlTable, key: &str) -> Result<Option<u32>, String> {
+    match t.get(key) {
+        Some(v) => {
+            let n = v.as_i64().map_err(|e| format!("key '{key}': {e}"))?;
+            u32::try_from(n)
+                .map(Some)
+                .map_err(|_| format!("key '{key}': value {n} out of u32 range"))
+        }
+        None => Ok(None),
+    }
+}
+
+pub fn opt_u8_some(t: &TomlTable, key: &str) -> Result<Option<u8>, String> {
+    match opt_u32_some(t, key)? {
+        Some(v) => u8::try_from(v)
+            .map(Some)
+            .map_err(|_| format!("key '{key}': value {v} out of u8 range")),
+        None => Ok(None),
+    }
+}
+
+pub fn opt_bool_some(t: &TomlTable, key: &str) -> Result<Option<bool>, String> {
+    match t.get(key) {
+        Some(v) => v
+            .as_bool()
+            .map(Some)
+            .map_err(|e| format!("key '{key}': {e}")),
+        None => Ok(None),
+    }
+}
+
 pub fn parse_toml(input: &str) -> Result<TomlDoc, String> {
     let mut doc = TomlDoc::default();
     let mut current_section: Option<(String, usize)> = None;

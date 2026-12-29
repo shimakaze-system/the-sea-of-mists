@@ -91,3 +91,24 @@ weather_schedule = [
     "8:DenseFog",
     "11:LightMist",
 ]
+
+[[scenario]]
+id = "campaign_verify_01"
+name = "迷霧巡邏與受限整編"
+mode = "meeting"
+map_width = 36
+map_height = 26
+turn_limit = 18
+tp_budget = 520
+blue_tp_budget = 520
+red_tp_budget = 450
+wind_dir = 1
+wind_strength = 2
+objective_vp_per_turn = 15
+weather_schedule = [
+    "1:LightMist",
+    "5:Clear",
+    "10:DenseFog",
+    "14:LightMist",
+]
+
