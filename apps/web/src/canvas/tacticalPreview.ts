@@ -127,8 +127,10 @@ export function movementPulses(speedHex: number): ReadonlyArray<number> {
       return [2, 4, 6];
     case 4:
       return [1, 3, 4, 6];
-    default:
+    case 5:
       return [1, 2, 3, 5, 6];
+    default:
+      return [1, 2, 3, 4, 5, 6];
   }
 }
 
@@ -794,7 +796,17 @@ export interface EmergencyMapPreview {
 export function findShipTorpedoDef(ship: ShipState, catalog: CatalogData): TorpedoDef | null {
   const tid = ship.design.hull.torpedo_id;
   if (!tid) return null;
-  return catalog.torpedoes.find((t) => t.id === tid) ?? null;
+  const def = catalog.torpedoes.find((t) => t.id === tid) ?? null;
+  if (!def) return null;
+  if (ship.design.has_heavy_torpedo_upgrade) {
+    return {
+      ...def,
+      range_hex: def.range_hex + 1,
+      damage_structure: def.damage_structure * 1.15,
+      damage_buoyancy: def.damage_buoyancy * 1.15,
+    };
+  }
+  return def;
 }
 
 export function getNextTelegraphUp(cur: Telegraph): Telegraph | null {
@@ -837,18 +849,19 @@ export function computeEmergencyOptions(
   const up = getNextTelegraphUp(ship.telegraph);
   const down = getNextTelegraphDown(ship.telegraph);
   const torpDef = findShipTorpedoDef(ship, catalog);
-  const hasTorp = ship.torpedo_salvos_left > 0 && torpDef !== null && ship.fire_stacks < 4;
+  const shutdown = ship.fire_stacks >= 4 || ship.dc_boost_this_turn;
+  const hasTorp = ship.torpedo_salvos_left > 0 && torpDef !== null && !shutdown;
 
   const makeTurn = (dir: TurnCmd, id: string): EmergencyMenuOption => {
     const cost = 1;
-    if (!turnOk) return { id, action: { Turn: dir }, cpCost: cost, enabled: false, disabledReason: "turn" };
+    if (!turnOk || shutdown) return { id, action: { Turn: dir }, cpCost: cost, enabled: false, disabledReason: "turn" };
     if (availCp < cost) return { id, action: { Turn: dir }, cpCost: cost, enabled: false, disabledReason: "cp" };
     return { id, action: { Turn: dir }, cpCost: cost, enabled: true };
   };
 
   const makeTele = (tgt: Telegraph | null, id: string): EmergencyMenuOption => {
     const cost = 1;
-    if (!tgt || teleUsed) {
+    if (!tgt || teleUsed || shutdown) {
       return { id, action: tgt ? { ChangeTelegraph: tgt } : null, cpCost: cost, enabled: false, disabledReason: "telegraph_used" };
     }
     if (availCp < cost) {
@@ -863,15 +876,17 @@ export function computeEmergencyOptions(
     canAccel: makeTele(up, "accel"),
     canDecel: makeTele(down, "decel"),
     canSmoke:
-      ship.smoke_charges_left <= 0
+      ship.smoke_charges_left <= 0 || shutdown
         ? { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: false, disabledReason: "no_smoke" }
         : availCp < 1
           ? { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: false, disabledReason: "cp" }
           : { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: true },
     canShiftFire:
-      availCp < 1
-        ? { id: "shift_fire", action: null, cpCost: 1, enabled: false, disabledReason: "cp" }
-        : { id: "shift_fire", action: null, cpCost: 1, enabled: true },
+      shutdown
+        ? { id: "shift_fire", action: null, cpCost: 1, enabled: false, disabledReason: "turn" }
+        : availCp < 1
+          ? { id: "shift_fire", action: null, cpCost: 1, enabled: false, disabledReason: "cp" }
+          : { id: "shift_fire", action: null, cpCost: 1, enabled: true },
     canTorpedo: !hasTorp
       ? { id: "torpedo", action: null, cpCost: 2, enabled: false, disabledReason: "no_torpedo" }
       : availCp < 2
@@ -1233,6 +1248,7 @@ export function estimateGunneryHit(
   smokeCells: ReadonlyArray<[Hex, CoverDensity]>,
   friendlyFlights: ReadonlyArray<AirFlight>,
   secondaryGun?: GunDef | null,
+  catalog?: CatalogData | null,
 ): GunneryHitEstimate {
   const rangeHex = hexDistance(attacker.pos, target.pos);
   const maxRangeHex = gun.max_range_hex;
@@ -1255,9 +1271,15 @@ export function estimateGunneryHit(
         attacker.design.hull.barrels_per_turret;
 
   const targetClass = isFullShipState(target) ? target.design.hull.ship_class : target.ship_class;
+  const spottedHullDef =
+    !isFullShipState(target) && target.hull_id && catalog
+      ? catalog.hulls.find((h) => h.id === target.hull_id)
+      : undefined;
   const armor = isFullShipState(target)
     ? { belt: target.design.belt_armor_mm, deck: target.design.deck_armor_mm }
-    : DEFAULT_CLASS_ARMOR[targetClass];
+    : spottedHullDef
+      ? { belt: spottedHullDef.belt_armor_mm, deck: spottedHullDef.deck_armor_mm }
+      : DEFAULT_CLASS_ARMOR[targetClass];
   const relIncoming = (hexBearingTo(target.pos, attacker.pos) + 6 - normalizeFacing(target.facing)) % 6;
   const aspectCos = relIncoming === 0 || relIncoming === 3 ? 0.65 : 0.94;
   const physZone = evaluateArmorZone(gun, Math.max(1, rangeHex), armor.belt, armor.deck, aspectCos);
@@ -1344,8 +1366,15 @@ export function estimateGunneryHit(
   const fcDmgMod =
     (attacker.fc_damage_turns > 0 ? -0.15 : 0) +
     (attacker.fire_zones?.[1] ? -0.05 : 0);
-  const fcEqMod = attacker.design.has_enhanced_fc ? 0.03 : radarActive ? 0.02 : 0;
+  const fcEqMod =
+    attacker.fc_damage_turns === 0 && attacker.design.has_enhanced_fc
+      ? 0.03
+      : radarActive
+        ? 0.02
+        : 0;
   const crossTMod = crossingT ? 0.15 : 0;
+  const concMod = attacker.concentrated_fire_this_turn ? 0.15 : 0;
+  const hitCap = attacker.concentrated_fire_this_turn ? 0.75 : 0.65;
   const airSpotBonus = airSpotted ? 0.08 : 0;
   const targetSpeed = isFullShipState(target) ? target.speed_hex : target.approx_speed_hex;
   const speedMod =
@@ -1369,6 +1398,7 @@ export function estimateGunneryHit(
     fcDmgMod +
     fcEqMod +
     crossTMod +
+    concMod +
     speedMod -
     Math.max(0, smokePenalty);
 
@@ -1376,7 +1406,7 @@ export function estimateGunneryHit(
     rangeHex,
     maxRangeHex,
     inRange: true,
-    hitChance: Math.max(0.01, Math.min(0.65, raw)),
+    hitChance: Math.max(0.01, Math.min(hitCap, raw)),
     activeBarrels,
     crossingT,
     smokePenalty,
@@ -1970,7 +2000,12 @@ export function evaluateCarrierFlightDeck(
     !ship.pending_turn &&
     (!order?.turn || order.turn === "None") &&
     !order?.follow_leader_id;
-  const fireAndSmokeOk = ship.fire_stacks < 2 && !ship.smoke_active && !order?.emit_smoke;
+  const fireAndSmokeOk =
+    ship.fire_stacks < 2 &&
+    !ship.fire_zones?.[1] &&
+    !ship.fire_zones?.[2] &&
+    !ship.smoke_active &&
+    !order?.emit_smoke;
   const weatherReconCapOk =
     weather === "Clear" || weather === "LightMist" || weather === "Rain";
   const weatherTorpedoOk = weather === "Clear" || weather === "LightMist";

@@ -46,6 +46,13 @@ const REFIT_ERROR_KEYS = [
   "TdsOutOfRange",
   "InvalidSubsystemForHull",
   "InvalidCarrierAirWing",
+  "TooManyFlagships",
+  "InvalidShipName",
+  "torpedo_heavy_on_submerged",
+  "merchant_hull",
+  "invalid_room_params",
+  "invalid_queue_params",
+  "payload_too_large",
 ] as const;
 
 export function translateError(dict: TranslationDict, msg: string): string {

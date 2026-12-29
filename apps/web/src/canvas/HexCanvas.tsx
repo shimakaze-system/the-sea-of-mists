@@ -1474,7 +1474,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx,
           etx,
           ety,
-          dirToRadians(torpedoPrediction.dir),
+          dir12ToRadians(torpedoPrediction.dir),
           9,
           torpedoPrediction.isMine ? "#4AF2D0" : "#FF5A52",
           PALETTE.ink,
@@ -1972,11 +1972,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     }
 
     // Spotted enemy flights (FoW <= 6 hexes from friendly ships or flights)
+    const enemyFlightFaction = mySide === 0 ? "red" : "blue";
     for (const ef of enemyFlights) {
       const w = hexToWorld(ef.pos, HEX_RADIUS);
       const [sx, sy] = toScreen(w.x, w.y);
       const angle = ef.heading_to ? bearingRadBetween(ef.pos, ef.heading_to) : 0;
-      const sprite = getAirSpriteCanvas(ef.is_floatplane ? "floatplane" : "biplane", "red");
+      const sprite = getAirSpriteCanvas(ef.is_floatplane ? "floatplane" : "biplane", enemyFlightFaction);
       const sizePx = Math.max(18, Math.round(22 * zoom));
 
       ctx.save();
@@ -2098,7 +2099,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           e.id === targetShipId,
           e.visible_fire,
           false,
-          undefined,
+          e.hull_id && e.hull_id.length > 0 ? e.hull_id : undefined,
         );
       }
     }

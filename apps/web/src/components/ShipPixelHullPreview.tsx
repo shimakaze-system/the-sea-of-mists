@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type {
+  CatalogData,
   MainTurretState,
   SalvoMode,
   SecondaryStance,
@@ -19,6 +20,7 @@ import {
   canvasPixelSurface,
   drawShipSidePortrait,
   drawShipTopDownPlan,
+  getHullPixelSpec,
   type ShipPlanHitbox,
 } from "../canvas/shipPixelArt";
 
@@ -90,7 +92,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
   const effMaxBuoy = Math.max(ship.max_buoyancy * 0.2, ship.max_buoyancy - sealedLoss);
   const heavyDraft = ship.buoyancy / Math.max(1, ship.max_buoyancy) < 0.65;
   const effMaxSpd = effectiveMaxSpeed(ship);
-  const baseHullSpd = ship.design.hull.max_speed_hex;
+  const baseHullSpd = ship.design.max_speed_hex;
   const permBoilerPen = Math.max(
     0,
     (ship.boiler_rooms_destroyed ?? 0) - (ship.design.boiler_redundancy ?? 0),
@@ -118,7 +120,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
     });
 
     const hasFloatplane = ship.floatplanes_left > 0;
-    const hasBulge = (ship.design.tds_level ?? ship.design.hull.stock_tds_level ?? 0) >= 2 || ship.design.hull.torpedo_defense >= 0.25;
+    const hasBulge = (ship.design.tds_level ?? ship.design.hull.stock_tds_level ?? 0) >= 2 || ship.design.torpedo_defense >= 0.25;
     const faction = ship.is_merchant ? "merchant" : ship.side === 0 ? "blue" : "red";
 
     drawShipSidePortrait(surface, {
@@ -376,6 +378,8 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
 interface EnemyOpticalRecognitionCardProps {
   enemy: SpottedEnemyView;
   dict: TranslationDict;
+  catalog?: CatalogData | null;
+  faction?: "red" | "blue";
   onClose?: () => void;
 }
 
@@ -388,6 +392,8 @@ interface EnemyOpticalRecognitionCardProps {
 export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardProps> = ({
   enemy,
   dict,
+  catalog,
+  faction = "red",
   onClose,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -410,24 +416,48 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
     const surface = canvasPixelSurface(g, GRID_W, GRID_H);
 
     // Mask unknown turrets as generic intact positions; mark ONLY visibly destroyed turret labels
-    const opticalTurrets: MainTurretState[] = destroyedLabels.map((lbl, idx) => ({
-      id: idx,
-      label: lbl,
-      mount: lbl.startsWith("A") ? "Aft" : "Fore",
-      barrels: 2,
-      trained_side: "Center",
-      traverse_pulses_left: 0,
-      status: "Destroyed",
-    }));
+    const destroyedSet = new Set(destroyedLabels);
+    const hullMeta = catalog?.hulls.find((h) => h.id === resolvedHullId);
+    let opticalTurrets: MainTurretState[];
+    if (hullMeta?.main_turrets && hullMeta.main_turrets.length > 0) {
+      opticalTurrets = hullMeta.main_turrets.map((spec, idx) => ({
+        id: idx,
+        label: spec.label,
+        mount: spec.mount,
+        barrels: spec.barrels,
+        trained_side: "Center",
+        traverse_pulses_left: 0,
+        status: destroyedSet.has(spec.label) ? "Destroyed" : "Operational",
+      }));
+    } else {
+      const spec = getHullPixelSpec(resolvedHullId, enemy.ship_class);
+      opticalTurrets = spec.turretStations.map((st, idx) => {
+        const lbl = idx < destroyedLabels.length ? destroyedLabels[idx] : `T${idx + 1}`;
+        return {
+          id: idx,
+          label: lbl,
+          mount: st.x < (spec.sternX + spec.bowX) / 2 ? "Aft" : "Fore",
+          barrels: 2,
+          trained_side: "Center",
+          traverse_pulses_left: 0,
+          status: idx < destroyedLabels.length ? "Destroyed" : "Operational",
+        };
+      });
+    }
+    const destroyedIndices = new Set<number>();
+    opticalTurrets.forEach((t, idx) => {
+      if (t.status === "Destroyed") destroyedIndices.add(idx);
+    });
 
     drawShipSidePortrait(surface, {
       hullId: resolvedHullId,
       shipClass: enemy.ship_class,
-      faction: "red",
+      faction,
       fireStacks: enemy.visible_fire ? 1 : 0,
       fireZones,
       zoneAppearances,
       heavyDraft: Boolean(enemy.heavy_draft),
+      destroyedTurretIndices: destroyedIndices,
       compact: false,
       bandHeight: 24,
     });
@@ -447,7 +477,7 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
     ctx.imageSmoothingEnabled = false;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(off, 0, 0, GRID_W * SCALE, GRID_H * SCALE);
-  }, [enemy, resolvedHullId, destroyedLabels]);
+  }, [enemy, resolvedHullId, destroyedLabels, catalog, faction]);
 
   const clsName = dict.shipClasses[enemy.ship_class] ?? enemy.ship_class;
   const hullName = enemy.hull_id ? (dict.hulls[enemy.hull_id] ?? clsName) : clsName;

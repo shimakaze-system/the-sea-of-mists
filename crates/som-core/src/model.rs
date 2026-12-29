@@ -248,11 +248,11 @@ impl ShipState {
         } else {
             let fore = main_turrets
                 .iter()
-                .filter(|t| t.mount.counts_as_fore())
+                .filter(|t| t.counts_as_fore())
                 .count() as u32;
             let aft = main_turrets
                 .iter()
-                .filter(|t| t.mount.counts_as_aft())
+                .filter(|t| t.counts_as_aft())
                 .count() as u32;
             (fore, aft)
         };
@@ -389,12 +389,12 @@ impl ShipState {
         self.fore_turrets_ok = self
             .main_turrets
             .iter()
-            .filter(|t| t.status == TurretStatus::Operational && t.mount.counts_as_fore())
+            .filter(|t| t.status == TurretStatus::Operational && t.counts_as_fore())
             .count() as u32;
         self.aft_turrets_ok = self
             .main_turrets
             .iter()
-            .filter(|t| t.status == TurretStatus::Operational && t.mount.counts_as_aft())
+            .filter(|t| t.status == TurretStatus::Operational && t.counts_as_aft())
             .count() as u32;
     }
 
@@ -535,7 +535,7 @@ impl ShipState {
         if self.main_turrets.is_empty() {
             self.design.hull.fore_turrets > 0
         } else {
-            self.main_turrets.iter().any(|t| t.mount.counts_as_fore())
+            self.main_turrets.iter().any(|t| t.counts_as_fore())
         }
     }
 
@@ -543,7 +543,7 @@ impl ShipState {
         if self.main_turrets.is_empty() {
             self.design.hull.aft_turrets > 0
         } else {
-            self.main_turrets.iter().any(|t| t.mount.counts_as_aft())
+            self.main_turrets.iter().any(|t| t.counts_as_aft())
         }
     }
 
@@ -718,6 +718,9 @@ pub struct ShipOrder {
     /// Optional secondary target fallback if `primary_target` is dead/unspotted/out of range.
     #[serde(default)]
     pub secondary_target: Option<u32>,
+    /// Explicitly clear `secondary_target` fallback.
+    #[serde(default)]
+    pub clear_secondary_target: bool,
     #[serde(default)]
     pub shell_pref: Option<ShellPreference>,
     #[serde(default)]
@@ -762,6 +765,7 @@ impl ShipOrder {
             clear_primary_target: false,
             cease_fire: false,
             secondary_target: None,
+            clear_secondary_target: false,
             shell_pref: None,
             salvo_mode: None,
             secondary_stance: None,

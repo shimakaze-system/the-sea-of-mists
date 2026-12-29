@@ -22,13 +22,16 @@ import {
 import {
   canTurretFireArc,
   computeBallistics,
+  computeEmergencyOptions,
   computeEmergencyPreview,
   computeReachableMoves,
   computeTorpedoPreview,
   estimateGunneryHit,
   evaluateArmorZone,
+  findShipTorpedoDef,
   getEligibleMountsForDir12,
   groupTorpedoMounts,
+  movementPulses,
   secondaryEffectiveRange,
   simulateTorpedoInterceptAnimation,
   stepTelegraph,
@@ -611,5 +614,49 @@ describe("tacticalPreview rules parity", () => {
     );
     expect(wrongSidePreview.valid).toBe(false);
     expect(wrongSidePreview.mountCount).toBe(0);
+  });
+
+  it("matches Rust speed-6 movement schedule, heavy torpedo upgrade, and 4-fire emergency block", () => {
+    expect(movementPulses(5)).toEqual([1, 2, 3, 5, 6]);
+    expect(movementPulses(6)).toEqual([1, 2, 3, 4, 5, 6]);
+
+    const baseTorp: TorpedoDef = {
+      id: "torp_test",
+      name: "Test Torp",
+      speed_hex_per_turn: 4,
+      range_hex: 8,
+      damage_structure: 100,
+      damage_buoyancy: 200,
+      crit_chance: 0.25,
+      is_oxygen: false,
+    };
+    const mockCatalog = {
+      guns: [],
+      torpedoes: [baseTorp],
+      redlines: [],
+      hulls: [],
+      equipment: [],
+      scenarios: [],
+      presets: [],
+    } satisfies CatalogData;
+    const ship = makeShip({
+      fire_stacks: 4,
+      smoke_charges_left: 2,
+      torpedo_salvos_left: 2,
+      design: {
+        ...makeShip().design,
+        has_heavy_torpedo_upgrade: true,
+        hull: { ...makeShip().design.hull, torpedo_id: "torp_test", torpedo_tubes: 4 },
+      },
+    });
+    const upgraded = findShipTorpedoDef(ship, mockCatalog);
+    expect(upgraded?.range_hex).toBe(9);
+    expect(upgraded?.damage_structure).toBeCloseTo(115, 5);
+    expect(upgraded?.damage_buoyancy).toBeCloseTo(230, 5);
+
+    const opts = computeEmergencyOptions(ship, 10, 0, mockCatalog);
+    expect(opts.canSmoke.enabled).toBe(false);
+    expect(opts.canShiftFire.enabled).toBe(false);
+    expect(opts.canTorpedo.enabled).toBe(false);
   });
 });

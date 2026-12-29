@@ -248,8 +248,12 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
                     structure -= fire_stacks as f64 * (def.structure * 0.02);
                 }
                 if structure > 0.0 && buoyancy > 0.0 && fire_stacks > 0 {
-                    let p_sec =
-                        secondary_fire_detonation_chance(fire_stacks, anti_flash_upgrade, false);
+                    let p_sec = secondary_fire_detonation_chance(
+                        fire_stacks,
+                        def.default_flash_protection,
+                        anti_flash_upgrade,
+                        false,
+                    );
                     if p_sec > 0.0 && rng.chance(p_sec) {
                         det_now = true;
                     }

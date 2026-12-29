@@ -129,12 +129,6 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             }
         } else {
             ord.telegraph = Some(Telegraph::Half);
-            if ship.design.hull.ship_class == ShipClass::CV
-                && ship.can_turn_now()
-                && diff.abs() <= 1
-            {
-                ord.turn = TurnCmd::Right;
-            }
         }
 
         if let Some((eid, epos)) = nearest {

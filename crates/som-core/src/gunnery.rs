@@ -83,6 +83,28 @@ pub struct MainTurretSpec {
     pub barrels: u32,
 }
 
+impl MainTurretSpec {
+    pub fn counts_as_fore(&self) -> bool {
+        match self.mount {
+            TurretMount::Fore | TurretMount::Midship => true,
+            TurretMount::Aft => false,
+            TurretMount::PortWing | TurretMount::StarboardWing => {
+                !(self.label.ends_with('2') || self.label.ends_with('3'))
+            }
+        }
+    }
+
+    pub fn counts_as_aft(&self) -> bool {
+        match self.mount {
+            TurretMount::Aft => true,
+            TurretMount::Fore | TurretMount::Midship => false,
+            TurretMount::PortWing | TurretMount::StarboardWing => {
+                self.label.ends_with('2') || self.label.ends_with('3')
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MainTurretState {
     pub id: u8,
@@ -95,6 +117,28 @@ pub struct MainTurretState {
     pub traverse_pulses_left: u8,
     #[serde(default)]
     pub status: TurretStatus,
+}
+
+impl MainTurretState {
+    pub fn counts_as_fore(&self) -> bool {
+        match self.mount {
+            TurretMount::Fore | TurretMount::Midship => true,
+            TurretMount::Aft => false,
+            TurretMount::PortWing | TurretMount::StarboardWing => {
+                !(self.label.ends_with('2') || self.label.ends_with('3'))
+            }
+        }
+    }
+
+    pub fn counts_as_aft(&self) -> bool {
+        match self.mount {
+            TurretMount::Aft => true,
+            TurretMount::Fore | TurretMount::Midship => false,
+            TurretMount::PortWing | TurretMount::StarboardWing => {
+                self.label.ends_with('2') || self.label.ends_with('3')
+            }
+        }
+    }
 }
 
 /// Cross-broadside turret traverse delay in sub-pulses.

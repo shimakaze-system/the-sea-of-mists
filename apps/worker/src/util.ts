@@ -56,3 +56,31 @@ export function randomSeedString(): string {
   const val = (BigInt(buf[0]) << 32n) | BigInt(buf[1]);
   return val.toString();
 }
+
+export const ALLOWED_TP_BUDGETS = new Set<number>([600, 1000, 1500]);
+export const ALLOWED_PVP_SCENARIOS = new Set<string>([
+  "meeting",
+  "convoy",
+  "breakthrough",
+  "sea_control",
+]);
+export const MAX_WS_MESSAGE_BYTES = 65_536;
+
+export function isValidTpBudget(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && ALLOWED_TP_BUDGETS.has(value);
+}
+
+export function isValidPvpScenario(value: unknown): value is string {
+  return typeof value === "string" && ALLOWED_PVP_SCENARIOS.has(value);
+}
+
+export function isRecordObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function formatErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === "string" && err.length > 0) return err;
+  if (err instanceof Error && err.message.length > 0) return err.message;
+  return fallback;
+}
+

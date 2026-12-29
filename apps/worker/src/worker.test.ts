@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { base64ToBytes, bytesToBase64, calculateEloDelta, randomCode, sha256Hex } from "./util";
+import {
+  MAX_WS_MESSAGE_BYTES,
+  base64ToBytes,
+  bytesToBase64,
+  calculateEloDelta,
+  formatErrorMessage,
+  isRecordObject,
+  isValidPvpScenario,
+  isValidTpBudget,
+  randomCode,
+  sha256Hex,
+} from "./util";
 
 describe("worker utilities", () => {
   it("calculates symmetric K=32 Elo deltas", () => {
@@ -33,5 +44,29 @@ describe("worker utilities", () => {
   it("generates unambiguous uppercase invite/share codes", () => {
     const code = randomCode(8);
     expect(code).toMatch(/^[A-HJ-NP-Z2-9]{8}$/);
+  });
+
+  it("whitelists tp_budget and PvP scenarios and guards JSON/error payloads", () => {
+    expect(isValidTpBudget(600)).toBe(true);
+    expect(isValidTpBudget(1000)).toBe(true);
+    expect(isValidTpBudget(1500)).toBe(true);
+    expect(isValidTpBudget(999999)).toBe(false);
+    expect(isValidTpBudget(1000.5)).toBe(false);
+    expect(isValidTpBudget("1000")).toBe(false);
+
+    expect(isValidPvpScenario("meeting")).toBe(true);
+    expect(isValidPvpScenario("sea_control")).toBe(true);
+    expect(isValidPvpScenario("tutorial")).toBe(false);
+    expect(isValidPvpScenario("")).toBe(false);
+
+    expect(isRecordObject({ type: "ping" })).toBe(true);
+    expect(isRecordObject(null)).toBe(false);
+    expect(isRecordObject(123)).toBe(false);
+    expect(isRecordObject(["ping"])).toBe(false);
+
+    expect(formatErrorMessage("wasm_string_err", "fallback")).toBe("wasm_string_err");
+    expect(formatErrorMessage(new Error("boom"), "fallback")).toBe("boom");
+    expect(formatErrorMessage({}, "fallback")).toBe("fallback");
+    expect(MAX_WS_MESSAGE_BYTES).toBe(65_536);
   });
 });

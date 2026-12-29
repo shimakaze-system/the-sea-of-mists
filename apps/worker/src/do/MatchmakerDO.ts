@@ -6,7 +6,15 @@ import type {
 } from "@som/protocol";
 import type { Env } from "../env";
 import { validateFleet } from "../wasm";
-import { randomCode, randomId } from "../util";
+import {
+  MAX_WS_MESSAGE_BYTES,
+  formatErrorMessage,
+  isRecordObject,
+  isValidPvpScenario,
+  isValidTpBudget,
+  randomCode,
+  randomId,
+} from "../util";
 import { QUEUE_TIMEOUT_MS, isTicketExpired } from "../timeouts";
 
 interface QueueTicket {
@@ -193,13 +201,22 @@ export class MatchmakerDO extends DurableObject<Env> {
     user: { userId: string; displayName: string; isGuest: boolean; elo: number },
     raw: string,
   ): Promise<void> {
-    let msg: MatchmakerClientMsg;
+    if (raw.length > MAX_WS_MESSAGE_BYTES) {
+      this.send(ws, { type: "error", message: "payload_too_large" });
+      return;
+    }
+    let parsed: unknown;
     try {
-      msg = JSON.parse(raw) as MatchmakerClientMsg;
+      parsed = JSON.parse(raw);
     } catch {
       this.send(ws, { type: "error", message: "invalid_json" });
       return;
     }
+    if (!isRecordObject(parsed) || typeof parsed.type !== "string") {
+      this.send(ws, { type: "error", message: "invalid_json" });
+      return;
+    }
+    const msg = parsed as unknown as MatchmakerClientMsg;
 
     if (msg.type === "ping") {
       this.send(ws, { type: "pong" });
@@ -217,6 +234,16 @@ export class MatchmakerDO extends DurableObject<Env> {
         this.send(ws, { type: "error", message: "passkey_required_for_ranked" });
         return;
       }
+      if (!isValidTpBudget(msg.tp_budget)) {
+        this.send(ws, { type: "error", message: "invalid_queue_params" });
+        return;
+      }
+      const rawScenarios =
+        Array.isArray(msg.scenarios) && msg.scenarios.length > 0 ? msg.scenarios : ["meeting"];
+      if (!rawScenarios.every((s) => isValidPvpScenario(s))) {
+        this.send(ws, { type: "error", message: "invalid_queue_params" });
+        return;
+      }
 
       try {
         const result = validateFleet(msg.fleet, msg.tp_budget);
@@ -230,15 +257,12 @@ export class MatchmakerDO extends DurableObject<Env> {
       } catch (err) {
         this.send(ws, {
           type: "error",
-          message: err instanceof Error ? err.message : "invalid_fleet",
+          message: formatErrorMessage(err, "invalid_fleet"),
         });
         return;
       }
 
-      const scenarios =
-        Array.isArray(msg.scenarios) && msg.scenarios.length > 0
-          ? msg.scenarios
-          : ["meeting"];
+      const scenarios = rawScenarios;
 
       const now = Date.now();
       const ticket: QueueTicket = {

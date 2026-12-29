@@ -122,14 +122,16 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
     });
 
     if (!isThumb) {
-      const portBarrels = Math.ceil(hull.secondary_barrels / 2);
-      const stbdBarrels = Math.floor(hull.secondary_barrels / 2);
+      const secRemoved = blueprint?.secondary_package === "Removed";
+      const torpRemoved = blueprint?.torpedo_package === "Removed";
+      const portBarrels = secRemoved ? 0 : Math.ceil(hull.secondary_barrels / 2);
+      const stbdBarrels = secRemoved ? 0 : Math.floor(hull.secondary_barrels / 2);
       drawShipTopDownPlan(surface, {
         hullId: hull.id,
         shipClass: hull.ship_class,
         yOffset: 24,
         turrets: buildStaticTurrets(hull),
-        torpMounts: buildStaticTorpMounts(hull),
+        torpMounts: torpRemoved ? [] : buildStaticTorpMounts(hull),
         secPort:
           portBarrels > 0
             ? {

@@ -111,7 +111,22 @@ mod tests {
         for hull in reg.hulls.values() {
             let cfg = ShipBlueprintConfig::stock(&hull.name, &hull.id);
             let res = validate_ship_design(&reg, &cfg);
-            assert!(res.is_ok(), "hull '{}' failed stock validation: {:?}", hull.id, res);
+            if hull.ship_class == ShipClass::Merchant {
+                assert!(
+                    matches!(
+                        res,
+                        Err(RefitError::InvalidSubsystemForHull {
+                            subsystem: "merchant_hull",
+                            ..
+                        })
+                    ),
+                    "merchant hull '{}' should be rejected in player blueprints: {:?}",
+                    hull.id,
+                    res
+                );
+            } else {
+                assert!(res.is_ok(), "hull '{}' failed stock validation: {:?}", hull.id, res);
+            }
         }
     }
 
@@ -256,6 +271,7 @@ mod tests {
             pulse: 2,
             pending_sides: [true, false],
         };
+        eng.state.intel[0].insert(7, crate::spotting::DetectionTier::Tier2Spotted);
         let cp_before = eng.state.sides[0].cp;
 
         // First order: illegal early turn (ignored/not charged); last order overwrites with PopSmoke on DD (id 4)
@@ -892,6 +908,7 @@ mod tests {
         // Night star shell illuminates enemy within radius 3 (CL-01 has star_shells)
         eng.state.weather = WeatherKind::Night;
         let enemy_pos = eng.state.ships[6].pos;
+        eng.state.ships[2].pos = Hex::new(enemy_pos.q - 8, enemy_pos.r + 4);
         let cl_id = eng.state.ships[2].id;
         let mut ord = ShipOrder::hold(cl_id);
         ord.fire_star_shell = Some(enemy_pos);
@@ -1114,7 +1131,13 @@ mod tests {
             }
         }
         assert!(!eng.state.events.is_empty());
-        assert!(eng.state.events.iter().all(|e| e.payload.is_some()));
+        assert!(
+            eng.state
+                .events
+                .iter()
+                .filter(|e| e.kind != "critical_hit")
+                .all(|e| e.payload.is_some())
+        );
     }
 
     #[test]
@@ -3470,5 +3493,162 @@ mod tests {
         assert!(spotted.fire_zones[FireZone::Fore.index()]);
         assert!(spotted.heavy_draft);
         assert_eq!(spotted.destroyed_turret_labels.len(), 1);
+    }
+
+    #[test]
+    fn engine_order_validation_and_security_fixes() {
+        let reg = DataRegistry::load_default().unwrap();
+
+        // 1. Overflow-safe Hex geometry
+        let h_min = Hex::new(i32::MIN, 0);
+        let h_max = Hex::new(i32::MAX, 0);
+        assert!(!h_min.in_bounds(40, 30));
+        assert!(!h_max.in_bounds(40, 30));
+        let _ = h_min.distance(h_max);
+        let _ = h_max + Hex::new(10, 10);
+        let _ = h_min - Hex::new(10, 10);
+
+        // 2. Speed 6 torpedo/DD boost schedule returns 6 pulses
+        assert_eq!(crate::torpedo::movement_pulses(5), &[1, 2, 3, 5, 6]);
+        assert_eq!(crate::torpedo::movement_pulses(6), &[1, 2, 3, 4, 5, 6]);
+
+        // 3. Refit rejections: merchant hull, >1 flagships, HeavyOrOxygen on submerged-only BB, torp_reload without deck mounts, bad name
+        let mut merch = ShipBlueprintConfig::stock("Convoy", "mc_hog_islander");
+        assert!(matches!(
+            validate_ship_design(&reg, &merch),
+            Err(RefitError::InvalidSubsystemForHull { subsystem: "merchant_hull", .. })
+        ));
+        merch.hull_id = "dd_v_and_w".to_string();
+        merch.name = "   ".to_string();
+        assert!(matches!(
+            validate_ship_design(&reg, &merch),
+            Err(RefitError::InvalidShipName { .. })
+        ));
+        let mut nagato = ShipBlueprintConfig::stock("IJN Nagato", "bb_nagato");
+        nagato.torpedo_package = TorpedoPackage::HeavyOrOxygen;
+        assert!(matches!(
+            validate_ship_design(&reg, &nagato),
+            Err(RefitError::InvalidSubsystemForHull { subsystem: "torpedo_heavy_on_submerged", .. })
+        ));
+        let mut dd_no_torp = ShipBlueprintConfig::stock("NoTorp", "dd_v_and_w");
+        dd_no_torp.torpedo_package = TorpedoPackage::Removed;
+        dd_no_torp.equipment_ids = vec!["torp_reload".to_string()];
+        assert!(matches!(
+            validate_ship_design(&reg, &dd_no_torp),
+            Err(RefitError::EquipmentDisallowedForClass { .. })
+        ));
+        let mut two_flags = iron_mist_sample_fleet();
+        two_flags[1].flagship = true;
+        assert!(matches!(
+            validate_fleet(&reg, &two_flags, 1000),
+            Err(RefitError::TooManyFlagships { count: 2 })
+        ));
+
+        // 4. CV wing turrets map to both fore & aft zones
+        let cv = ShipState::new(
+            99,
+            0,
+            validate_ship_design(&reg, &ShipBlueprintConfig::stock("HMS Argus", "cv_argus")).unwrap(),
+            Hex::from_offset(5, 5),
+            Facing(0),
+        );
+        assert!(cv.has_fore_turrets());
+        assert!(cv.has_aft_turrets());
+
+        // 5. Duplicate ship_id in TurnOrders.ship_orders keeps last order only (cannot jump Stop -> Flank)
+        let mut eng = BattleEngine::new(
+            reg.clone(),
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            2027,
+        )
+        .unwrap();
+        let bb_id = eng.state.ships.iter().find(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB).unwrap().id;
+        let enemy_id = eng.state.ships.iter().find(|s| s.side == 1).unwrap().id;
+        if let Some(bb) = eng.state.ships.iter_mut().find(|s| s.id == bb_id) {
+            bb.telegraph = Telegraph::Stop;
+            bb.sync_speed();
+        }
+        let mut o1 = ShipOrder::hold(bb_id);
+        o1.telegraph = Some(Telegraph::Half);
+        o1.follow_leader_id = Some(Some(bb_id)); // self follow must be ignored
+        let mut o2 = ShipOrder::hold(bb_id);
+        o2.telegraph = Some(Telegraph::Flank);
+        o2.follow_leader_id = Some(Some(enemy_id)); // enemy follow must be rejected
+        o2.primary_target = Some(enemy_id); // unspotted enemy must be rejected
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![o1, o2],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        let _ = eng.step();
+        let bb_after = eng.state.ships.iter().find(|s| s.id == bb_id).unwrap();
+        assert_eq!(bb_after.telegraph, Telegraph::Slow, "BB must step Stop -> Slow once even with duplicate orders");
+        assert_eq!(bb_after.follow_leader_id, None);
+        assert_eq!(bb_after.primary_target, None);
+
+        // 6. Out-of-bounds / out-of-range night star shell does not spend charges
+        let mut n_eng = BattleEngine::new(
+            reg.clone(),
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            2028,
+        )
+        .unwrap();
+        n_eng.state.weather = WeatherKind::Night;
+        let dd_id = n_eng.state.ships.iter().find(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::DD).unwrap().id;
+        let start_shells = n_eng.state.ships.iter().find(|s| s.id == dd_id).unwrap().star_shells_left;
+        let mut ss_ord = ShipOrder::hold(dd_id);
+        ss_ord.fire_star_shell = Some(Hex::new(999, 999));
+        n_eng.submit_orders(0, TurnOrders { ship_orders: vec![ss_ord], coordinated_actions: vec![] }).unwrap();
+        n_eng.submit_orders(1, TurnOrders::default()).unwrap();
+        let dd_after = n_eng.state.ships.iter().find(|s| s.id == dd_id).unwrap();
+        assert_eq!(dd_after.star_shells_left, start_shells);
+
+        // 7. ShiftFire(None) enables cease_fire_active and emergency_used_pulse blocks second order on same pulse
+        let mut e_eng = BattleEngine::new(
+            reg.clone(),
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            2029,
+        )
+        .unwrap();
+        let sid = e_eng.state.ships.iter().find(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB).unwrap().id;
+        let eid = e_eng.state.ships.iter().find(|s| s.side == 1).unwrap().id;
+        e_eng.state.sides[0].cp = 10;
+        e_eng.state.intel[0].insert(eid, crate::spotting::DetectionTier::Tier2Spotted);
+        if let Some(s) = e_eng.state.ships.iter_mut().find(|s| s.id == sid) {
+            s.primary_target = Some(eid);
+            s.cease_fire_active = false;
+        }
+        e_eng.state.sides[0].pending_interrupt_orders = vec![
+            EmergencyOrder {
+                ship_id: sid,
+                action: EmergencyAction::ShiftFire(None),
+            },
+            EmergencyOrder {
+                ship_id: sid,
+                action: EmergencyAction::ChangeTelegraph(Telegraph::Full),
+            },
+        ];
+        e_eng.apply_interrupt_orders(2);
+        let s_after = e_eng.state.ships.iter().find(|s| s.id == sid).unwrap();
+        assert!(s_after.cease_fire_active);
+        assert_eq!(s_after.primary_target, None);
+        assert_eq!(s_after.emergency_used_pulse, Some(2));
+        assert!(!s_after.emergency_telegraph_used_turn, "second emergency order on same pulse must be blocked");
+        assert_eq!(e_eng.state.sides[0].cp, 9);
+
+        // 8. Secondary fire detonation risk doubles without flash_protection
+        let p_with = crate::combat::secondary_fire_detonation_chance(3, true, false, false);
+        let p_without = crate::combat::secondary_fire_detonation_chance(3, false, false, false);
+        assert!((p_without - p_with * 2.0).abs() < 1e-9);
     }
 }

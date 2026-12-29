@@ -289,7 +289,7 @@ impl TorpedoSpread {
     }
 }
 
-/// Uniform sub-pulse movement schedule for speeds 1..=5 hexes/turn (`docs/rules` Ch. 4).
+/// Uniform sub-pulse movement schedule for speeds 1..=6 hexes/turn (`docs/rules` Ch. 4).
 pub fn movement_pulses(speed_hex: u8) -> &'static [u8] {
     match speed_hex {
         0 => &[],
@@ -297,7 +297,8 @@ pub fn movement_pulses(speed_hex: u8) -> &'static [u8] {
         2 => &[2, 5],
         3 => &[2, 4, 6],
         4 => &[1, 3, 4, 6],
-        _ => &[1, 2, 3, 5, 6],
+        5 => &[1, 2, 3, 5, 6],
+        _ => &[1, 2, 3, 4, 5, 6],
     }
 }
 

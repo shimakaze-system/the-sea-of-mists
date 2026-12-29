@@ -4,7 +4,7 @@ import type { Env } from "../env";
 import { getSessionUserFromRequest } from "../auth/session";
 import { validateFleet } from "../wasm";
 import { loadReplay } from "../storage/replayStore";
-import { randomCode, randomId } from "../util";
+import { formatErrorMessage, isValidTpBudget, randomCode, randomId } from "../util";
 
 interface BlueprintRow {
   id: string;
@@ -118,7 +118,7 @@ apiRoutes.post("/blueprints", async (c) => {
     is_public?: boolean;
   } | null;
 
-  if (!body || !Array.isArray(body.config_json) || typeof body.tp_budget !== "number") {
+  if (!body || !Array.isArray(body.config_json) || !isValidTpBudget(body.tp_budget)) {
     return c.json({ error: "invalid_blueprint_payload" }, 400);
   }
 
@@ -136,7 +136,7 @@ apiRoutes.post("/blueprints", async (c) => {
     totalTp = result.total_tp;
   } catch (err) {
     return c.json(
-      { error: "invalid_fleet", detail: err instanceof Error ? err.message : String(err) },
+      { error: "invalid_fleet", detail: formatErrorMessage(err, "Fleet invalid") },
       400,
     );
   }
@@ -206,7 +206,7 @@ apiRoutes.put("/blueprints/:id", async (c) => {
     is_public?: boolean;
   } | null;
 
-  if (!body || !Array.isArray(body.config_json) || typeof body.tp_budget !== "number") {
+  if (!body || !Array.isArray(body.config_json) || !isValidTpBudget(body.tp_budget)) {
     return c.json({ error: "invalid_blueprint_payload" }, 400);
   }
 
@@ -224,7 +224,7 @@ apiRoutes.put("/blueprints/:id", async (c) => {
     totalTp = result.total_tp;
   } catch (err) {
     return c.json(
-      { error: "invalid_fleet", detail: err instanceof Error ? err.message : String(err) },
+      { error: "invalid_fleet", detail: formatErrorMessage(err, "Fleet invalid") },
       400,
     );
   }

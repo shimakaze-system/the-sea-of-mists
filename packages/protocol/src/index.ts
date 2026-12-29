@@ -1,5 +1,13 @@
 export type ShipClass = "BB" | "BC" | "CA" | "CL" | "DD" | "CV" | "Merchant";
-export type ScenarioMode = "meeting" | "convoy" | "breakthrough" | "sea_control";
+export type ScenarioMode =
+  | "Meeting"
+  | "Convoy"
+  | "Breakthrough"
+  | "SeaControl"
+  | "meeting"
+  | "convoy"
+  | "breakthrough"
+  | "sea_control";
 export type WeatherKind = "Clear" | "LightMist" | "DenseFog" | "Rain" | "Rough" | "Night";
 export type CoverDensity = "Dense" | "Light";
 export type Telegraph = "Stop" | "Slow" | "Half" | "Full" | "Flank";
@@ -655,9 +663,11 @@ export interface SpottedTorpedoView {
 
 export interface SpottedEnemyFlightView {
   id: number;
+  owner_side: number;
   pos: Hex;
   is_floatplane: boolean;
   kind: AirKind;
+  mission_tag: string;
   strength: number;
   max_strength: number;
   heading_to?: Hex | null;
@@ -727,6 +737,7 @@ export interface ShipOrder {
   clear_primary_target?: boolean;
   cease_fire?: boolean;
   secondary_target?: number | null;
+  clear_secondary_target?: boolean;
   shell_pref?: ShellPreference | null;
   salvo_mode?: SalvoMode | null;
   secondary_stance?: SecondaryStance | null;
