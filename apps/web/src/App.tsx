@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { CatalogData, UserProfile } from "@som/protocol";
 import { AccountModal } from "./components/AccountModal";
+import { ActionHintTooltip } from "./components/ActionHintTooltip";
 import { HeaderBar, type RouteView } from "./components/HeaderBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { detectLang, DICTS, persistLang, type LangCode } from "./i18n";
@@ -213,6 +214,7 @@ export const App: React.FC = () => {
           onClose={() => setShowAccount(false)}
         />
       )}
+      <ActionHintTooltip />
     </div>
   );
 };

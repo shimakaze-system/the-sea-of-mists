@@ -71,6 +71,7 @@ import {
   type ReachableMoveOption,
   type TorpedoMountGroupKey,
 } from "../canvas/tacticalPreview";
+import { buildSelectHint } from "../components/ActionHintTooltip";
 import { ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { TutorialOverlay } from "../components/TutorialOverlay";
@@ -1446,6 +1447,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canPort}
                 onClick={() => applyAction({ Turn: "Left" })}
+                data-hint-title={dict.emergencyPort}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyPort}
+                data-hint-pos="left"
                 {...hoverProps({ Turn: "Left" }, canPort)}
               >
                 <span>{dict.emergencyPort}</span>
@@ -1455,6 +1460,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canStarboard}
                 onClick={() => applyAction({ Turn: "Right" })}
+                data-hint-title={dict.emergencyStarboard}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyStarboard}
+                data-hint-pos="left"
                 {...hoverProps({ Turn: "Right" }, canStarboard)}
               >
                 <span>{dict.emergencyStarboard}</span>
@@ -1464,6 +1473,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canAccel}
                 onClick={() => upTele && applyAction({ ChangeTelegraph: upTele })}
+                data-hint-title={dict.emergencyAccel}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyAccel}
+                data-hint-pos="left"
                 {...hoverProps(upTele ? { ChangeTelegraph: upTele } : null, canAccel)}
               >
                 <span>
@@ -1476,6 +1489,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canDecel}
                 onClick={() => downTele && applyAction({ ChangeTelegraph: downTele })}
+                data-hint-title={dict.emergencyDecel}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyDecel}
+                data-hint-pos="left"
                 {...hoverProps(downTele ? { ChangeTelegraph: downTele } : null, canDecel)}
               >
                 <span>
@@ -1488,6 +1505,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canSmoke}
                 onClick={() => applyAction("PopSmoke")}
+                data-hint-title={dict.emergencyPopSmoke}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyPopSmoke}
+                data-hint-pos="left"
                 {...hoverProps("PopSmoke", canSmoke)}
               >
                 <span>
@@ -1499,6 +1520,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canShiftFire}
                 onClick={() => setInterruptSubMode("shift_fire")}
+                data-hint-title={dict.emergencyShiftFire}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyShiftFire}
+                data-hint-pos="left"
               >
                 <span>{dict.emergencyShiftFire}</span>
                 <span className="badge badge-brass">1 {dict.cpShort}</span>
@@ -1507,6 +1532,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 className="popover-action-btn"
                 disabled={!canTorpedo}
                 onClick={() => setInterruptSubMode("torpedo")}
+                data-hint-title={dict.emergencyTorpedo}
+                data-hint-tag={`2 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyTorpedo}
+                data-hint-pos="left"
               >
                 <span>
                   {dict.emergencyTorpedo} ({ship.torpedo_salvos_left})
@@ -1517,6 +1546,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <button
                   className="popover-action-btn"
                   style={{ color: "#8E2A2A" }}
+                  data-hint-title={dict.emergencyClearShip}
+                  data-hint={dict.actionHints.emergencyClearShip}
+                  data-hint-pos="left"
                   onClick={() => {
                     setEmergencyOrders((prev) => {
                       const next = { ...prev };
@@ -1540,6 +1572,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               <button
                 className="popover-action-btn"
                 onClick={() => applyAction({ ShiftFire: null })}
+                data-hint-title={dict.emergencyCeaseFire}
+                data-hint-tag={`1 ${dict.cpShort}`}
+                data-hint={dict.actionHints.emergencyCeaseFire}
+                data-hint-pos="left"
                 {...hoverProps({ ShiftFire: null }, true)}
               >
                 <span>{dict.emergencyCeaseFire}</span>
@@ -1549,6 +1585,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   key={en.id}
                   className="popover-action-btn"
                   onClick={() => applyAction({ ShiftFire: en.id })}
+                  data-hint-title={`${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}`}
+                  data-hint-tag={`1 ${dict.cpShort}`}
+                  data-hint={dict.actionHints.emergencyShiftTarget}
+                  data-hint-pos="left"
                   {...hoverProps({ ShiftFire: en.id }, true)}
                 >
                   <span>
@@ -1573,6 +1613,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     key={m}
                     className={`btn btn-sm ${interruptTorpMode === m ? "btn-primary" : ""}`}
                     onClick={() => setInterruptTorpMode(m)}
+                    data-hint-title={dict.torpMode[m]}
+                    data-hint={dict.actionHints.torpSpreadModes[m]}
+                    data-hint-pos="left"
                   >
                     {dict.torpMode[m]}
                   </button>
@@ -1584,6 +1627,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     key={sp}
                     className={`btn btn-sm ${interruptTorpSpeed === sp ? "btn-navy" : ""}`}
                     onClick={() => setInterruptTorpSpeed(sp)}
+                    data-hint-title={dict.torpSpeed[sp]}
+                    data-hint={dict.actionHints.torpSpeedSettings[sp]}
+                    data-hint-pos="left"
                   >
                     {dict.torpSpeed[sp]}
                   </button>
@@ -2063,7 +2109,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     className={`torp-mount-card ${statusCls}`}
                     role="button"
                     tabIndex={mount.loaded && canEdit ? 0 : -1}
-                    title={`${dict.torpMountKinds[mount.kind] ?? mount.kind} · ${statusTitle}`}
+                    data-hint-title={dict.torpMountKinds[mount.kind] ?? mount.kind}
+                    data-hint-tag={statusTitle}
+                    data-hint={dict.actionHints.torpMountArc[mount.kind]}
+                    data-hint-pos={variant === "bar" ? "top" : "left"}
                     onClick={() => {
                       if (!mount.loaded || !canEdit) return;
                       setTorpDraftSalvoMode("SingleMount");
@@ -2509,6 +2558,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               className="combat-log-toggle"
               onClick={() => setLogPinned((p) => !p)}
               style={{ opacity: logPinned || logVisible ? 0.92 : 0.45 }}
+              data-hint-title={logPinned ? dict.combatLogHide : dict.combatLogShow}
+              data-hint={dict.actionHints.combatLogToggle}
+              data-hint-pos="right"
             >
               {logPinned ? dict.combatLogHide : dict.combatLogShow} ({eventCount})
             </button>
@@ -2593,7 +2645,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={idx}
                       className={`interrupt-trigger-pill${isActive ? " active" : ""}`}
                       onClick={() => handleClickTrigger(t)}
-                      title={dict.interruptLocateHint}
+                      data-hint-title={formatInterruptTrigger(dict, t, view.friendly_ships)}
+                      data-hint={dict.interruptLocateHint}
+                      data-hint-pos="top"
                     >
                       {formatInterruptTrigger(dict, t, view.friendly_ships)}
                     </button>
@@ -2619,6 +2673,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         key={sid}
                         className="badge badge-brass"
                         style={{ cursor: "pointer", gap: 4 }}
+                        data-hint-title={dict.emergencyClearShip}
+                        data-hint={dict.actionHints.emergencyClearShip}
+                        data-hint-pos="top"
                         onClick={() =>
                           setEmergencyOrders((prev) => {
                             const next = { ...prev };
@@ -2639,10 +2696,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               )}
 
               <div className="row">
-                <button className="btn btn-primary btn-sm" onClick={() => handleSubmitInterrupt(false)}>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => handleSubmitInterrupt(false)}
+                  data-hint-title={dict.submitInterruptBtn}
+                  data-hint={dict.actionHints.submitInterruptBtn}
+                  data-hint-pos="top"
+                >
                   {dict.submitInterruptBtn}
                 </button>
-                <button className="btn btn-sm" onClick={() => handleSubmitInterrupt(true)}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => handleSubmitInterrupt(true)}
+                  data-hint-title={dict.holdOrdersBtn}
+                  data-hint-tag={`0 ${dict.cpShort}`}
+                  data-hint={dict.actionHints.holdOrdersBtn}
+                  data-hint-pos="top"
+                >
                   {dict.holdOrdersBtn}
                 </button>
               </div>
@@ -2844,6 +2914,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           type="button"
                           className={`btn btn-sm ${coordDraft.pulse === p ? "btn-primary" : ""}`}
                           style={{ padding: "2px 5px", fontSize: 10.5 }}
+                          data-hint-title={`${dict.torpPulseLabel} P${p}`}
+                          data-hint={dict.actionHints.torpPulse.replace("{pulse}", String(p))}
+                          data-hint-pos="top"
                           onClick={() =>
                             setCoordDraft((prev) => (prev ? { ...prev, pulse: p } : prev))
                           }
@@ -2859,6 +2932,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           type="button"
                           className={`btn btn-sm ${coordDraft.speedSetting === sp ? "btn-navy" : ""}`}
                           style={{ padding: "2px 6px", fontSize: 10.5 }}
+                          data-hint-title={dict.torpSpeed[sp]}
+                          data-hint={dict.actionHints.torpSpeedSettings[sp]}
+                          data-hint-pos="top"
                           onClick={() =>
                             setCoordDraft((prev) => (prev ? { ...prev, speedSetting: sp } : prev))
                           }
@@ -2901,6 +2977,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     type="button"
                     className="btn btn-sm btn-primary"
                     disabled={!canConfirm}
+                    data-hint-title={dict.coordPlannerConfirmBtn}
+                    data-hint-tag={`2 ${dict.cpShort}`}
+                    data-hint={dict.actionHints.coordConfirmBtn}
+                    data-hint-pos="top"
                     onClick={() => {
                       const action: CoordinatedAction =
                         coordDraft.kind === "conc_fire"
@@ -2933,6 +3013,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    data-hint-title={dict.coordPlannerCancelBtn}
+                    data-hint={dict.actionHints.coordCancelBtn}
+                    data-hint-pos="top"
                     onClick={() => setCoordDraft(null)}
                   >
                     {dict.coordPlannerCancelBtn}
@@ -2968,6 +3051,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <button
                     className={`btn btn-sm ${planningAimMode === "torpedo" ? "btn-primary" : "btn-navy"}`}
                     disabled={submittedWait || readyCount === 0}
+                    data-hint-title={dict.torpAimBtn}
+                    data-hint={dict.actionHints.torpAimBtn}
+                    data-hint-pos="top"
                     onClick={() => setPlanningAimMode((m) => (m === "torpedo" ? "move" : "torpedo"))}
                   >
                     {planningAimMode === "torpedo" ? dict.cancel : dict.torpAimBtn}
@@ -2979,6 +3065,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={sm}
                       className={`btn btn-sm ${torpDraftSalvoMode === sm ? "btn-primary" : ""}`}
                       style={{ padding: "2px 6px", fontSize: 10.5 }}
+                      data-hint-title={dict.torpSalvoMode[sm]}
+                      data-hint={dict.actionHints.torpSalvoModes[sm]}
+                      data-hint-pos="top"
                       onClick={() => {
                         setTorpDraftSalvoMode(sm);
                         if (sm === "FullBroadside") setSelectedTorpMountId(null);
@@ -2994,6 +3083,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={m}
                       className={`btn btn-sm ${torpDraftMode === m ? "btn-primary" : ""}`}
                       style={{ padding: "2px 6px", fontSize: 10.5 }}
+                      data-hint-title={dict.torpMode[m]}
+                      data-hint={dict.actionHints.torpSpreadModes[m]}
+                      data-hint-pos="top"
                       onClick={() => setTorpDraftMode(m)}
                     >
                       {dict.torpMode[m]}
@@ -3006,6 +3098,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={sp}
                       className={`btn btn-sm ${torpDraftSpeed === sp ? "btn-navy" : ""}`}
                       style={{ padding: "2px 6px", fontSize: 10.5 }}
+                      data-hint-title={dict.torpSpeed[sp]}
+                      data-hint={dict.actionHints.torpSpeedSettings[sp]}
+                      data-hint-pos="top"
                       onClick={() => setTorpDraftSpeed(sp)}
                     >
                       {dict.torpSpeed[sp]}
@@ -3018,6 +3113,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={p}
                       className={`btn btn-sm ${torpDraftPulse === p ? "btn-navy" : ""}`}
                       style={{ padding: "2px 5px", fontSize: 10.5 }}
+                      data-hint-title={`${dict.torpPulseLabel} P${p}`}
+                      data-hint={dict.actionHints.torpPulse.replace("{pulse}", String(p))}
+                      data-hint-pos="top"
                       onClick={() => setTorpDraftPulse(p)}
                     >
                       P{p}
@@ -3048,6 +3146,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <button
                     className="btn btn-sm btn-danger"
                     style={{ padding: "2px 6px", fontSize: 10.5 }}
+                    data-hint-title={dict.torpClearBtn}
+                    data-hint={dict.actionHints.torpClearBtn}
+                    data-hint-pos="top"
                     onClick={() => {
                       setSelectedTorpMountId(null);
                       patchOrder(selectedShip.id, { launch_torpedoes: [] });
@@ -3251,7 +3352,22 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 )}
 
                 <div className="grid-2">
-                  <div className="field">
+                  <div
+                    className="field"
+                    data-hint-title={dict.telegraphLabel}
+                    data-hint={buildSelectHint(
+                      dict.actionHints.telegraphHeader,
+                      ["Stop", "Slow", "Half", "Full", "Flank"] as const,
+                      (lockedDcShips.has(selectedShip.id) &&
+                      ((currentOrder.telegraph ?? selectedShip.telegraph) === "Full" ||
+                        (currentOrder.telegraph ?? selectedShip.telegraph) === "Flank")
+                        ? "Half"
+                        : (currentOrder.telegraph ?? selectedShip.telegraph)) as Telegraph,
+                      dict.telegraph,
+                      dict.actionHints.telegraphOptions,
+                    )}
+                    data-hint-pos="left"
+                  >
                     <label className="label">{dict.telegraphLabel}</label>
                     <select
                       className="select"
@@ -3275,7 +3391,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="field">
+                  <div
+                    className="field"
+                    data-hint-title={dict.turnCmdLabel}
+                    data-hint={buildSelectHint(
+                      dict.actionHints.turnHeader,
+                      ["None", "Left", "Right"] as const,
+                      (currentOrder.turn ?? "None") as TurnCmd,
+                      dict.turnCmd,
+                      dict.actionHints.turnOptions,
+                    )}
+                    data-hint-pos="left"
+                  >
                     <label className="label">{dict.turnCmdLabel}</label>
                     <select
                       className="select"
@@ -3289,7 +3416,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </div>
                 </div>
 
-                <div className="field">
+                <div
+                  className="field"
+                  data-hint-title={dict.primaryTargetLabel}
+                  data-hint={dict.actionHints.primaryTarget}
+                  data-hint-pos="left"
+                >
                   <label className="label">{dict.primaryTargetLabel}</label>
                   <select
                     className="select"
@@ -3321,7 +3453,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </div>
 
                 <div className="grid-2">
-                  <div className="field">
+                  <div
+                    className="field"
+                    data-hint-title={dict.shellPrefLabel}
+                    data-hint={buildSelectHint(
+                      dict.actionHints.shellPrefHeader,
+                      ["Auto", "PreferAP", "PreferHE"] as const,
+                      (currentOrder.shell_pref ?? selectedShip.shell_pref) as ShellPreference,
+                      dict.shellPref,
+                      dict.actionHints.shellPrefOptions,
+                    )}
+                    data-hint-pos="left"
+                  >
                     <label className="label">{dict.shellPrefLabel}</label>
                     <select
                       className="select"
@@ -3335,7 +3478,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       ))}
                     </select>
                   </div>
-                  <div className="field">
+                  <div
+                    className="field"
+                    data-hint-title={dict.dcPriorityLabel}
+                    data-hint={buildSelectHint(
+                      dict.actionHints.dcPriorityHeader,
+                      ["Balanced", "Flooding", "Fire", "PropulsionAndFc"] as const,
+                      (currentOrder.dc_priority ?? selectedShip.dc_priority) as DcPriority,
+                      dict.dcPriority,
+                      dict.actionHints.dcPriorityOptions,
+                    )}
+                    data-hint-pos="left"
+                  >
                     <label className="label">{dict.dcPriorityLabel}</label>
                     <select
                       className="select"
@@ -3352,7 +3506,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </div>
 
                 <div className="row" style={{ marginBottom: 8 }}>
-                  <label className="row" style={{ cursor: "pointer" }}>
+                  <label
+                    className="row"
+                    style={{ cursor: "pointer" }}
+                    data-hint-title={dict.ceaseFireLabel}
+                    data-hint={dict.actionHints.ceaseFire}
+                    data-hint-pos="left"
+                  >
                     <input
                       type="checkbox"
                       disabled={lockedDcShips.has(selectedShip.id) || lockedConcShips.has(selectedShip.id)}
@@ -3369,7 +3529,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     />
                     {dict.ceaseFireLabel}
                   </label>
-                  <label className="row" style={{ cursor: "pointer" }}>
+                  <label
+                    className="row"
+                    style={{ cursor: "pointer" }}
+                    data-hint-title={dict.emitSmokeLabel}
+                    data-hint-tag={`${selectedShip.smoke_charges_left}`}
+                    data-hint={dict.actionHints.emitSmoke}
+                    data-hint-pos="left"
+                  >
                     <input
                       type="checkbox"
                       checked={Boolean(currentOrder.emit_smoke)}
@@ -3415,6 +3582,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               type="button"
                               className={`btn btn-sm ${activeSalvo === mode ? "btn-primary" : "btn-navy"}`}
                               style={{ padding: "1px 6px", fontSize: 10.5 }}
+                              data-hint-title={dict.salvoModes[mode] ?? mode}
+                              data-hint={dict.actionHints.salvoModes[mode]}
+                              data-hint-pos="left"
                               disabled={
                                 !canEdit || (mode === "HalfSalvo" && mainTurrets.length < 2)
                               }
@@ -3462,7 +3632,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 <span
                                   key={`${t.label}-${idx}`}
                                   className={`turret-chip ${cls}`}
-                                  title={`${t.label}×${t.barrels} · ${mountLbl} · ${stateLbl}`}
+                                  data-hint-title={`${t.label}×${t.barrels} · ${mountLbl}`}
+                                  data-hint-tag={stateLbl}
+                                  data-hint={dict.actionHints.turretChip}
+                                  data-hint-pos="left"
                                 >
                                   {t.label}×{t.barrels}
                                   {suffix}
@@ -3501,6 +3674,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 type="button"
                                 className={`btn btn-sm ${activeSecStance === stance ? "btn-primary" : "btn-navy"}`}
                                 style={{ padding: "1px 6px", fontSize: 10 }}
+                                data-hint-title={dict.secondaryStances[stance] ?? stance}
+                                data-hint={dict.actionHints.secondaryStances[stance]}
+                                data-hint-pos="left"
                                 disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                                 onClick={() =>
                                   patchOrder(selectedShip.id, { secondary_stance: stance })
@@ -3515,6 +3691,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             <select
                               className="select"
                               style={{ flex: 1, fontSize: 11, padding: "2px 4px" }}
+                              data-hint-title={dict.secondaryTargetLabel}
+                              data-hint={dict.actionHints.secondaryTarget}
+                              data-hint-pos="left"
                               disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                               value={activeSecTarget ?? ""}
                               onChange={(e) => {
@@ -3548,6 +3727,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               type="button"
                               className={`btn btn-sm ${planningAimMode === "secondary_target" ? "btn-primary" : "btn-navy"}`}
                               style={{ fontSize: 10.5, padding: "2px 6px", whiteSpace: "nowrap" }}
+                              data-hint-title={dict.secondaryPickBtn}
+                              data-hint={dict.actionHints.secondaryPickBtn}
+                              data-hint-pos="left"
                               disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                               onClick={() =>
                                 setPlanningAimMode((m) =>
@@ -3586,6 +3768,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         </span>
                         <button
                           className={`btn btn-sm ${planningAimMode === "torpedo" ? "btn-primary" : "btn-navy"}`}
+                          data-hint-title={dict.torpAimBtn}
+                          data-hint={dict.actionHints.torpAimBtn}
+                          data-hint-pos="left"
                           disabled={
                             phaseKind !== "planning" ||
                             submittedWait ||
@@ -3639,6 +3824,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {(selectedShip.recon_flights_left > 0 || selectedShip.floatplanes_left > 0) && (
                             <button
                               className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "SectorRecon" in activeAir ? "btn-primary" : ""}`}
+                              data-hint-title={dict.airMissionRecon}
+                              data-hint={dict.actionHints.airRecon}
+                              data-hint-pos="left"
                               disabled={!canEdit}
                               onClick={() => setAir({ SectorRecon: { center: reconTarget } })}
                             >
@@ -3648,6 +3836,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {selectedShip.fighter_flights_left > 0 && (
                             <button
                               className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "FighterIntercept" in activeAir ? "btn-primary" : ""}`}
+                              data-hint-title={dict.airMissionCap}
+                              data-hint={dict.actionHints.airCap}
+                              data-hint-pos="left"
                               disabled={!canEdit}
                               onClick={() => setAir({ FighterIntercept: { center: view.objective_hex } })}
                             >
@@ -3657,6 +3848,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {selectedShip.torpedo_flights_left > 0 && firstEnemy && (
                             <button
                               className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "TorpedoHarassment" in activeAir ? "btn-primary" : ""}`}
+                              data-hint-title={dict.airMissionStrike}
+                              data-hint={dict.actionHints.airStrike}
+                              data-hint-pos="left"
                               disabled={!canEdit}
                               onClick={() => setAir({ TorpedoHarassment: { target_ship_id: firstEnemy.id } })}
                             >
@@ -3666,6 +3860,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {activeAir && (
                             <button
                               className="btn btn-sm"
+                              data-hint-title={dict.cancel}
+                              data-hint={dict.actionHints.airCancel}
+                              data-hint-pos="left"
                               disabled={!canEdit}
                               onClick={() => setAir(null)}
                             >
@@ -3695,6 +3892,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         </span>
                         <button
                           className={`btn btn-sm ${currentOrder.fire_star_shell ? "btn-primary" : "btn-navy"}`}
+                          data-hint-title={dict.starShellLabel}
+                          data-hint-tag={`${selectedShip.star_shells_left}`}
+                          data-hint={dict.actionHints.starShellFire}
+                          data-hint-pos="left"
                           disabled={!canEdit}
                           onClick={() =>
                             patchOrder(selectedShip.id, {
@@ -3755,7 +3956,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm"
-                      title={dict.coordDcHint}
+                      data-hint-title={dict.coordDcPush}
+                      data-hint-tag={`1 ${dict.cpShort}`}
+                      data-hint={dict.actionHints.coordDcPush}
+                      data-hint-pos="left"
                       disabled={
                         !canEdit ||
                         availCp < 1 ||
@@ -3775,6 +3979,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     <button
                       type="button"
                       className={`btn btn-sm ${concOpen ? "btn-primary" : ""}`}
+                      data-hint-title={dict.coordConcFire}
+                      data-hint-tag={`2 ${dict.cpShort}`}
+                      data-hint={dict.actionHints.coordConcFire}
+                      data-hint-pos="left"
                       disabled={!concOpen && (!canEdit || availCp < 2 || concCandidates.length < 2)}
                       onClick={() => {
                         if (concOpen) {
@@ -3801,6 +4009,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     <button
                       type="button"
                       className={`btn btn-sm ${wallOpen ? "btn-primary" : ""}`}
+                      data-hint-title={dict.coordTorpWall}
+                      data-hint-tag={`2 ${dict.cpShort}`}
+                      data-hint={dict.actionHints.coordTorpWall}
+                      data-hint-pos="left"
                       disabled={!wallOpen && (!canEdit || availCp < 2 || torpCapable.length < 2)}
                       onClick={() => {
                         if (wallOpen) {
@@ -3859,6 +4071,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               style={{ width: "100%", marginTop: 6 }}
               disabled={phaseKind !== "planning" || submittedWait}
               onClick={handleSubmitOrders}
+              data-hint-title={dict.submitOrdersBtn}
+              data-hint={dict.actionHints.submitOrdersBtn}
+              data-hint-pos="left"
             >
               {submittedWait ? dict.submittedWaitBtn : dict.submitOrdersBtn}
             </button>
