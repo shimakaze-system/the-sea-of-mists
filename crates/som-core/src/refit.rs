@@ -71,6 +71,8 @@ pub struct ValidatedShipDesign {
     pub has_anti_flash_upgrade: bool,
     pub has_torpedo_bulge: bool,
     pub floatplanes: u8,
+    #[serde(default)]
+    pub catapults: u8,
     pub smoke_charges: u8,
     pub extra_smoke_duration: u8,
     pub has_met_station: bool,
@@ -244,6 +246,7 @@ pub fn validate_ship_design(
     let mut has_anti_flash_upgrade = false;
     let mut has_torpedo_bulge = false;
     let mut floatplanes = hull.floatplanes;
+    let mut catapults = hull.catapults;
     let mut smoke_charges = hull.smoke_charges;
     let mut extra_smoke_duration = 0u8;
     let mut torpedo_defense = hull.torpedo_defense;
@@ -279,7 +282,10 @@ pub fn validate_ship_design(
             EquipmentEffect::MeteorologicalStation => has_met_station = true,
             EquipmentEffect::AntiFlashDoors => has_anti_flash_upgrade = true,
             EquipmentEffect::EnhancedFireControl => has_enhanced_fc = true,
-            EquipmentEffect::CatapultFloatplane => floatplanes = floatplanes.saturating_add(1),
+            EquipmentEffect::CatapultFloatplane => {
+                floatplanes = floatplanes.saturating_add(1);
+                catapults = catapults.saturating_add(1).min(2);
+            }
             EquipmentEffect::HeavySmokeGenerator => {
                 smoke_charges = smoke_charges.saturating_add(2);
                 extra_smoke_duration = extra_smoke_duration.saturating_add(1);
@@ -326,6 +332,7 @@ pub fn validate_ship_design(
         has_anti_flash_upgrade,
         has_torpedo_bulge,
         floatplanes,
+        catapults,
         smoke_charges,
         extra_smoke_duration,
         has_met_station,

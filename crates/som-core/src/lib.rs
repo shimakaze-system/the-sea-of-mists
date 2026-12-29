@@ -301,7 +301,9 @@ mod tests {
         eng.state.ships[0].facing = Facing::new(0);
         eng.state.ships[0].telegraph = Telegraph::Stop;
         eng.state.ships[0].sync_speed();
-        eng.state.ships[0].straddle_bonus = 0.16;
+        eng.state.ships[0].primary_target = Some(7);
+        eng.state.ships[0].straddle_target = Some(7);
+        eng.state.ships[0].straddle_bonus = 0.21;
 
         eng.state.ships[6].pos = Hex::from_offset(26, 18);
         eng.state.ships[6].facing = Facing::new(0);
@@ -314,7 +316,8 @@ mod tests {
                 s.disengaged = true;
             }
         }
-        // Give Blue a recon flight spotting Red, and put Blue inside dense smoke so Red cannot spot Blue
+        // Give Blue a recon flight spotting Red from outside 4-hex AA envelope, and put Blue inside dense smoke so Red cannot spot Blue
+        let recon_hex = Hex::from_offset(31, 18);
         eng.state.mist.add_smoke(eng.state.ships[0].pos, 5, false);
         eng.state.intel[0].insert(7, crate::spotting::DetectionTier::Tier2Spotted);
         eng.state.intel[1].insert(1, crate::spotting::DetectionTier::Undetected);
@@ -325,15 +328,17 @@ mod tests {
             home_ship_id: 1,
             is_floatplane: true,
             kind: crate::aviation::AirKind::Recon,
-            pos: eng.state.ships[6].pos,
-            last_known_dest: eng.state.ships[6].pos,
+            pos: recon_hex,
+            last_known_dest: recon_hex,
             speed_hex_per_turn: 8,
             recon_radius: 5,
-            endurance_turns: 5,
-            mission: crate::aviation::AirMission::ArtillerySpotting { target_ship_id: 7 },
-            strength: 3,
+            endurance_turns: 4,
+            mission: crate::aviation::AirMission::SectorRecon { center: recon_hex },
+            strength: 2,
+            max_strength: 2,
             torpedo_loaded: false,
             active: true,
+            waiting_heavy_fire_recovery: false,
         });
 
         let mut ord = ShipOrder::hold(1);
@@ -2603,5 +2608,627 @@ mod tests {
             )),
             "safe arc cancel event must not leak to opponent"
         );
+    }
+
+    #[test]
+    fn aviation_catapult_caps_and_omnidirectional_cv_launch() {
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![
+            ShipBlueprintConfig::stock("BB Flag", "bb_queen_elizabeth")
+                .with_equipment(&["floatplane_rig"]),
+            ShipBlueprintConfig::stock("BB Stock", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("Myoko Dual", "ca_myoko"),
+            ShipBlueprintConfig::stock("Hosho CV", "cv_hosho"),
+            ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+        ];
+        let red = vec![
+            ShipBlueprintConfig::stock("Red BB", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+        ];
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &blue,
+            &red,
+            2000,
+            2000,
+            42,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.wind_dir = Facing::new(0); // Headwind is dir 3
+
+        let (bb_rig_id, bb_stock_id, myoko_id, cv_id, enemy_id) = {
+            let b0 = eng.state.ships.iter().find(|s| s.design.name == "BB Flag").unwrap().id;
+            let b1 = eng.state.ships.iter().find(|s| s.design.name == "BB Stock").unwrap().id;
+            let m = eng.state.ships.iter().find(|s| s.design.name == "Myoko Dual").unwrap().id;
+            let c = eng.state.ships.iter().find(|s| s.design.name == "Hosho CV").unwrap().id;
+            let e = eng.state.ships.iter().find(|s| s.design.name == "Red BB").unwrap().id;
+            (b0, b1, m, c, e)
+        };
+
+        // floatplane_rig upgrades bb_queen_elizabeth catapults from 1 -> 2
+        assert_eq!(
+            eng.state.ships.iter().find(|s| s.id == bb_rig_id).unwrap().design.catapults,
+            2
+        );
+        assert_eq!(
+            eng.state.ships.iter().find(|s| s.id == bb_stock_id).unwrap().design.catapults,
+            1
+        );
+        assert_eq!(
+            eng.state.ships.iter().find(|s| s.id == myoko_id).unwrap().design.catapults,
+            2
+        );
+
+        // Place CV downwind (facing dir 0 == wind_dir, 180 deg from headwind)
+        for s in &mut eng.state.ships {
+            if s.id == cv_id {
+                s.facing = Facing::new(0);
+                s.telegraph = Telegraph::Half;
+                s.sync_speed();
+            }
+        }
+        eng.state.intel[0].insert(enemy_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        let dest_a = Hex::from_offset(18, 12);
+        let dest_b = Hex::from_offset(22, 16);
+
+        let mut ord_myoko = ShipOrder::hold(myoko_id);
+        ord_myoko.launch_air_missions = vec![
+            crate::aviation::AirMission::SectorRecon { center: dest_a },
+            crate::aviation::AirMission::ArtillerySpotting {
+                target_ship_id: enemy_id,
+                spot_for_ship_id: Some(bb_rig_id), // floatplane must override to mother ship!
+            },
+        ];
+
+        let mut ord_bb_stock = ShipOrder::hold(bb_stock_id);
+        ord_bb_stock.launch_air_missions = vec![
+            crate::aviation::AirMission::SectorRecon { center: dest_a },
+            crate::aviation::AirMission::SectorRecon { center: dest_b },
+        ];
+
+        let mut ord_cv = ShipOrder::hold(cv_id);
+        ord_cv.telegraph = Some(Telegraph::Half);
+        ord_cv.launch_air_missions = vec![
+            crate::aviation::AirMission::ArtillerySpotting {
+                target_ship_id: enemy_id,
+                spot_for_ship_id: None, // CV defaults to alive flagship bb_rig_id
+            },
+            crate::aviation::AirMission::FighterIntercept { center: dest_a }, // capped to 1/turn
+        ];
+
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![ord_myoko, ord_bb_stock, ord_cv],
+                coordinated_actions: vec![],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        let myoko_flights: Vec<_> = eng
+            .state
+            .flights
+            .iter()
+            .filter(|f| f.home_ship_id == myoko_id)
+            .collect();
+        assert_eq!(myoko_flights.len(), 2, "dual-catapult ca_myoko launches 2 floatplanes in 1 turn");
+        let myoko_spot = myoko_flights
+            .iter()
+            .find(|f| matches!(f.mission, crate::aviation::AirMission::ArtillerySpotting { .. }))
+            .unwrap();
+        assert_eq!(
+            myoko_spot.active_artillery_spot(),
+            Some((enemy_id, myoko_id)),
+            "floatplane spotting beneficiary must lock to mother ship"
+        );
+        assert_eq!(myoko_spot.strength, 2);
+        assert_eq!(myoko_spot.max_strength, 2);
+        assert_eq!(myoko_spot.endurance_turns, 4);
+
+        let bb_stock_flights = eng
+            .state
+            .flights
+            .iter()
+            .filter(|f| f.home_ship_id == bb_stock_id)
+            .count();
+        assert_eq!(bb_stock_flights, 1, "single-catapult stock BB caps at 1 launch/turn");
+
+        let cv_flights: Vec<_> = eng
+            .state
+            .flights
+            .iter()
+            .filter(|f| f.home_ship_id == cv_id)
+            .collect();
+        assert_eq!(cv_flights.len(), 1, "CV launches omnidirectionally downwind and caps at 1/turn");
+        assert_eq!(
+            cv_flights[0].active_artillery_spot(),
+            Some((enemy_id, bb_rig_id)),
+            "CV spotting with None beneficiary defaults to alive flagship"
+        );
+
+        // Verify CV blocks launch when Slow or Turning without consuming airframes
+        let mut eng2 = BattleEngine::new_with_budgets(
+            DataRegistry::load_default().unwrap(),
+            "meeting",
+            &[
+                ShipBlueprintConfig::stock("Hosho CV", "cv_hosho"),
+                ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+            ],
+            &[
+                ShipBlueprintConfig::stock("Red BB", "bb_queen_elizabeth"),
+                ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+            ],
+            2000,
+            2000,
+            7,
+        )
+        .unwrap();
+        let cv2_id = eng2.state.ships.iter().find(|s| s.design.name == "Hosho CV").unwrap().id;
+        let recon_before = eng2.state.ships.iter().find(|s| s.id == cv2_id).unwrap().recon_flights_left;
+        {
+            let cv = eng2.state.ships.iter_mut().find(|s| s.id == cv2_id).unwrap();
+            cv.telegraph = Telegraph::Slow;
+            cv.sync_speed();
+        }
+        let mut slow_ord = ShipOrder::hold(cv2_id);
+        slow_ord.telegraph = Some(Telegraph::Slow);
+        slow_ord.launch_air_missions = vec![crate::aviation::AirMission::SectorRecon { center: dest_a }];
+        eng2.submit_orders(0, TurnOrders { ship_orders: vec![slow_ord], coordinated_actions: vec![] }).unwrap();
+        eng2.submit_orders(1, TurnOrders::default()).unwrap();
+        assert!(eng2.state.flights.is_empty(), "Slow telegraph blocks CV launch");
+        assert_eq!(
+            eng2.state.ships.iter().find(|s| s.id == cv2_id).unwrap().recon_flights_left,
+            recon_before
+        );
+
+        let mut eng3 = BattleEngine::new_with_budgets(
+            DataRegistry::load_default().unwrap(),
+            "meeting",
+            &[
+                ShipBlueprintConfig::stock("Hosho CV", "cv_hosho"),
+                ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+            ],
+            &[
+                ShipBlueprintConfig::stock("Red BB", "bb_queen_elizabeth"),
+                ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+            ],
+            2000,
+            2000,
+            8,
+        )
+        .unwrap();
+        let cv3_id = eng3.state.ships.iter().find(|s| s.design.name == "Hosho CV").unwrap().id;
+        let recon3_before = eng3.state.ships.iter().find(|s| s.id == cv3_id).unwrap().recon_flights_left;
+        let mut turn_ord = ShipOrder::hold(cv3_id);
+        turn_ord.telegraph = Some(Telegraph::Half);
+        turn_ord.turn = TurnCmd::Left;
+        turn_ord.launch_air_missions = vec![crate::aviation::AirMission::SectorRecon { center: dest_a }];
+        eng3.submit_orders(0, TurnOrders { ship_orders: vec![turn_ord], coordinated_actions: vec![] }).unwrap();
+        eng3.submit_orders(1, TurnOrders::default()).unwrap();
+        assert!(eng3.state.flights.is_empty(), "turning blocks CV launch");
+        assert_eq!(
+            eng3.state.ships.iter().find(|s| s.id == cv3_id).unwrap().recon_flights_left,
+            recon3_before
+        );
+    }
+
+    #[test]
+    fn artillery_spotting_beneficiary_smoke_bypass_and_straddle_gain() {
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![
+            ShipBlueprintConfig::stock("Spotter BB", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("Sibling BB", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+        ];
+        let red = vec![
+            ShipBlueprintConfig::stock("Target BB", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+        ];
+        let mut eng = BattleEngine::new_with_budgets(reg, "meeting", &blue, &red, 2000, 2000, 55).unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        let (bb0, bb1, tgt) = {
+            let b0 = eng.state.ships.iter().find(|s| s.design.name == "Spotter BB").unwrap().id;
+            let b1 = eng.state.ships.iter().find(|s| s.design.name == "Sibling BB").unwrap().id;
+            let t = eng.state.ships.iter().find(|s| s.design.name == "Target BB").unwrap().id;
+            (b0, b1, t)
+        };
+        let tpos = Hex::from_offset(20, 18);
+        for s in &mut eng.state.ships {
+            s.telegraph = Telegraph::Stop;
+            s.sync_speed();
+            if s.id == bb0 {
+                s.pos = Hex::from_offset(12, 18);
+                s.facing = Facing::new(0);
+            } else if s.id == bb1 {
+                s.pos = Hex::from_offset(12, 20);
+                s.facing = Facing::new(0);
+            } else if s.id == tgt {
+                s.pos = tpos;
+                s.facing = Facing::new(3);
+            } else {
+                s.disengaged = true;
+            }
+        }
+        // Light smoke over target: ignored by beneficiary spotting, penalizes sibling
+        eng.state.mist.add_smoke(tpos, 1, false);
+        eng.state.mist.cells.get_mut(&tpos).unwrap().density = crate::weather::CoverDensity::Light;
+        assert_eq!(eng.state.mist.smoke_gunnery_penalty(Hex::from_offset(12, 18), tpos, true), 0.0);
+        assert_eq!(eng.state.mist.smoke_gunnery_penalty(Hex::from_offset(12, 20), tpos, false), 0.20);
+
+        eng.state.intel[0].insert(tgt, crate::spotting::DetectionTier::Tier2Spotted);
+        let spot_hex = Hex::from_offset(17, 18); // distance 3 from (20,18)
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 700,
+            owner_side: 0,
+            home_ship_id: bb0,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: spot_hex,
+            last_known_dest: tpos,
+            speed_hex_per_turn: 8,
+            recon_radius: 3,
+            endurance_turns: 4,
+            mission: crate::aviation::AirMission::ArtillerySpotting {
+                target_ship_id: tgt,
+                spot_for_ship_id: Some(bb0),
+            },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+
+        let mut o0 = ShipOrder::hold(bb0);
+        o0.primary_target = Some(tgt);
+        let mut o1 = ShipOrder::hold(bb1);
+        o1.primary_target = Some(tgt);
+        eng.submit_orders(0, TurnOrders { ship_orders: vec![o0, o1], coordinated_actions: vec![] }).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+
+        let s0 = eng.state.ships.iter().find(|s| s.id == bb0).unwrap();
+        let s1 = eng.state.ships.iter().find(|s| s.id == bb1).unwrap();
+        assert!(
+            s0.straddle_bonus > s1.straddle_bonus,
+            "beneficiary ship ({}) should outpace sibling ({}) in straddle gain",
+            s0.straddle_bonus,
+            s1.straddle_bonus
+        );
+    }
+
+    #[test]
+    fn air_avoidance_fow_secondary_aa_and_floatplane_lifecycle() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &[
+                ShipBlueprintConfig::stock("Myoko", "ca_myoko"),
+                ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+            ],
+            &[
+                ShipBlueprintConfig::stock("Red BB", "bb_queen_elizabeth"),
+                ShipBlueprintConfig::stock("Red CV", "cv_hosho"),
+                ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+            ],
+            2000,
+            2000,
+            99,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        let blue_id = eng.state.ships.iter().find(|s| s.design.name == "Myoko").unwrap().id;
+        let red_bb_id = eng.state.ships.iter().find(|s| s.design.name == "Red BB").unwrap().id;
+        let red_cv_id = eng.state.ships.iter().find(|s| s.design.name == "Red CV").unwrap().id;
+
+        let blue_pos = Hex::from_offset(10, 18);
+        let red_pos = Hex::from_offset(20, 18);
+        for s in &mut eng.state.ships {
+            s.telegraph = Telegraph::Stop;
+            s.sync_speed();
+            if s.id == blue_id {
+                s.pos = blue_pos;
+            } else if s.id == red_bb_id {
+                s.pos = red_pos;
+                // Cease fire & HoldFire must NOT silence AA!
+                s.cease_fire_active = true;
+                s.secondary_stance = crate::gunnery::SecondaryStance::HoldFire;
+            } else if s.id == red_cv_id {
+                s.pos = Hex::from_offset(35, 18);
+            } else {
+                s.disengaged = true;
+            }
+        }
+        eng.state.intel[0].insert(red_bb_id, crate::spotting::DetectionTier::Tier2Spotted);
+        eng.state.intel[0].insert(red_cv_id, crate::spotting::DetectionTier::Undetected);
+
+        // Verify AA power ignores cease_fire / HoldFire
+        let red_bb = eng.state.ships.iter().find(|s| s.id == red_bb_id).unwrap();
+        let aa_full = eng.ship_secondary_aa_power(red_bb);
+        assert!(aa_full > 0.0, "secondary AA must ignore cease_fire and HoldFire");
+
+        // Verify 3-hex avoidance on spotted enemy vs NO avoidance on undetected enemy
+        let mut fp_spot = crate::aviation::AirFlight {
+            id: 801,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: Hex::from_offset(15, 18),
+            last_known_dest: red_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 3,
+            endurance_turns: 4,
+            mission: crate::aviation::AirMission::ArtillerySpotting {
+                target_ship_id: red_bb_id,
+                spot_for_ship_id: Some(blue_id),
+            },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        };
+        BattleEngine::step_flight_avoiding_enemies(&mut fp_spot, red_pos, 6, &[red_pos], 40, 36, false, true);
+        assert_eq!(fp_spot.pos.distance(red_pos), 3, "ArtillerySpotting holds at 3-hex standoff");
+
+        let mut strike = crate::aviation::AirFlight {
+            id: 802,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: false,
+            kind: crate::aviation::AirKind::Torpedo,
+            pos: Hex::from_offset(15, 18),
+            last_known_dest: red_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 2,
+            endurance_turns: 5,
+            mission: crate::aviation::AirMission::TorpedoHarassment { target_ship_id: red_bb_id },
+            strength: 3,
+            max_strength: 3,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: true,
+            active: true,
+        };
+        strike.step_toward(red_pos, 6);
+        assert!(strike.pos.distance(red_pos) <= 2, "TorpedoHarassment charges inside 2 hexes");
+
+        // Verify spotted_enemy_flights <= 6 hexes FoW
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 901,
+            owner_side: 1,
+            home_ship_id: red_cv_id,
+            is_floatplane: false,
+            kind: crate::aviation::AirKind::Recon,
+            pos: Hex::from_offset(16, 18), // distance 6 from blue_pos (10,18)
+            last_known_dest: blue_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 5,
+            mission: crate::aviation::AirMission::SectorRecon { center: blue_pos },
+            strength: 3,
+            max_strength: 3,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 902,
+            owner_side: 1,
+            home_ship_id: red_cv_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: Hex::from_offset(17, 18), // distance 7 from blue_pos (10,18)
+            last_known_dest: red_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 4,
+            mission: crate::aviation::AirMission::SectorRecon { center: red_pos },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        let view0 = eng.view_for(0);
+        assert!(view0.spotted_enemy_flights.iter().any(|f| f.id == 901));
+        assert!(!view0.spotted_enemy_flights.iter().any(|f| f.id == 902));
+
+        // Verify 2-HP floatplane AA: 1st hit damages & forces RTB, 2nd hit shoots down
+        eng.state.flights.clear();
+        let aa_hit_p = (aa_full * 0.018).clamp(0.0, 0.55);
+        let aa_hit_seed = (1u64..1000)
+            .find(|&sd| crate::rng::DeterministicRng::from_seed(sd).chance(aa_hit_p))
+            .unwrap();
+        let near_red = Hex::from_offset(20, 17); // dist 1 from red_pos (20,18) -> 1.0x AA
+        eng.state.intel[0].insert(red_bb_id, crate::spotting::DetectionTier::Undetected);
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 909,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: near_red,
+            last_known_dest: near_red,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 4,
+            mission: crate::aviation::AirMission::SectorRecon { center: near_red },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.rng = crate::rng::DeterministicRng::from_seed(aa_hit_seed);
+        eng.move_flights_on_pulse(2);
+        let f909 = eng.state.flights.iter().find(|f| f.id == 909).unwrap();
+        assert_eq!(f909.strength, 1, "first AA hit drops floatplane from 2 -> 1 HP");
+        assert!(matches!(f909.mission, crate::aviation::AirMission::ReturnToCarrier));
+        assert!(eng.view_for(0).events.iter().any(|e| matches!(
+            e.payload,
+            Some(LogEventPayload::AirDamagedByAa { flight_id: 909, is_floatplane: true, .. })
+        )));
+        // Place back inside red_bb AA envelope (still RTB) for 2nd hit -> shot down
+        eng.state.flights.iter_mut().find(|f| f.id == 909).unwrap().pos = near_red;
+        eng.rng = crate::rng::DeterministicRng::from_seed(aa_hit_seed);
+        eng.move_flights_on_pulse(4);
+        assert!(eng.state.flights.iter().all(|f| f.id != 909 || !f.active));
+        assert!(eng.view_for(0).events.iter().any(|e| matches!(
+            e.payload,
+            Some(LogEventPayload::AirShotDownByAa { flight_id: 909, is_floatplane: true, .. })
+        )));
+
+        // Verify floatplane auto-recovery regardless of speed (Flank), 2-turn rearm, and 4-fire 1-turn loiter
+        eng.state.flights.clear();
+        {
+            let m = eng.state.ships.iter_mut().find(|s| s.id == blue_id).unwrap();
+            m.floatplanes_left = 1;
+            m.telegraph = Telegraph::Flank;
+            m.turned_sharply_this_turn = true;
+            m.fire_stacks = 0;
+            m.sync_speed();
+        }
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 910,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: blue_pos,
+            last_known_dest: blue_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 1,
+            mission: crate::aviation::AirMission::ReturnToCarrier,
+            strength: 1,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        let m_after = eng.state.ships.iter().find(|s| s.id == blue_id).unwrap();
+        assert_eq!(m_after.rearming_floatplanes, vec![2], "floatplane auto-recovers into 2-turn rearm even at Flank");
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert_eq!(eng.state.ships.iter().find(|s| s.id == blue_id).unwrap().rearming_floatplanes, vec![1]);
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        let m_rearmed = eng.state.ships.iter().find(|s| s.id == blue_id).unwrap();
+        assert!(m_rearmed.rearming_floatplanes.is_empty());
+        assert_eq!(m_rearmed.floatplanes_left, 2);
+
+        // 4-fire mother ship: loiter 1 EoT, then ditch with heavy_fire on 2nd EoT
+        let hold_fire_seed = (1u64..500)
+            .find(|&sd| {
+                let mut r = crate::rng::DeterministicRng::from_seed(sd);
+                !r.chance(0.06) && !r.chance(0.45 * 0.75)
+            })
+            .unwrap();
+        let m_pos = eng.state.ships.iter().find(|s| s.id == blue_id).unwrap().pos;
+        {
+            let m = eng.state.ships.iter_mut().find(|s| s.id == blue_id).unwrap();
+            m.telegraph = Telegraph::Half;
+            m.dc_priority = crate::combat::DcPriority::Flooding;
+            m.fire_stacks = 4;
+            m.flooding_severity = 0;
+            m.sync_speed();
+        }
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 911,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: m_pos,
+            last_known_dest: m_pos,
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 2,
+            mission: crate::aviation::AirMission::ReturnToCarrier,
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.rng = crate::rng::DeterministicRng::from_seed(hold_fire_seed);
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert!(
+            eng.state.flights.iter().any(|f| f.id == 911 && f.active && f.waiting_heavy_fire_recovery),
+            "floatplane loiters 1 turn over 4-fire mother ship"
+        );
+        {
+            let m = eng.state.ships.iter_mut().find(|s| s.id == blue_id).unwrap();
+            m.telegraph = Telegraph::Half;
+            m.dc_priority = crate::combat::DcPriority::Flooding;
+            m.fire_stacks = 4;
+            m.flooding_severity = 0;
+            m.sync_speed();
+        }
+        eng.rng = crate::rng::DeterministicRng::from_seed(hold_fire_seed);
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert!(
+            eng.state.flights.iter().all(|f| f.id != 911 || !f.active),
+            "floatplane ditches after 2nd EoT at 4 fire stacks"
+        );
+        assert!(eng.view_for(0).events.iter().any(|e| matches!(
+            &e.payload,
+            Some(LogEventPayload::FlightLost { flight_id: 911, reason, .. }) if reason == "heavy_fire"
+        )));
+
+        // Sunk mother ship: continues mission until fuel runs out then ditches with no_home
+        for s in &mut eng.state.ships {
+            if s.design.name == "Blue DD" {
+                s.disengaged = false;
+                s.pos = Hex::from_offset(0, 0);
+            }
+            if s.id == blue_id {
+                s.alive = false;
+            }
+        }
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 912,
+            owner_side: 0,
+            home_ship_id: blue_id,
+            is_floatplane: true,
+            kind: crate::aviation::AirKind::Recon,
+            pos: Hex::from_offset(12, 12),
+            last_known_dest: Hex::from_offset(12, 12),
+            speed_hex_per_turn: 8,
+            recon_radius: 5,
+            endurance_turns: 2,
+            mission: crate::aviation::AirMission::SectorRecon { center: Hex::from_offset(12, 12) },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert!(
+            eng.state.flights.iter().any(|f| f.id == 912 && f.active && f.endurance_turns == 1),
+            "sunk home floatplane continues mission while fuel remains"
+        );
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert!(
+            eng.state.flights.iter().all(|f| f.id != 912 || !f.active),
+            "sunk home floatplane ditches when fuel expires"
+        );
+        assert!(eng.view_for(0).events.iter().any(|e| matches!(
+            &e.payload,
+            Some(LogEventPayload::FlightLost { flight_id: 912, reason, .. }) if reason == "no_home"
+        )));
     }
 }

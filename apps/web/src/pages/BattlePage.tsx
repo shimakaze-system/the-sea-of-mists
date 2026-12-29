@@ -31,6 +31,8 @@ import type {
 import { broadsideSideForDir12, hexDistance, hexToOffset } from "../canvas/hexMath";
 import {
   HexCanvas,
+  type AirAimDraft,
+  type AirCommittedPreview,
   type CanvasInteractionMode,
   type CommittedCoordOverlay,
   type CommittedMovePath,
@@ -46,6 +48,7 @@ import {
   areShipsChainConnected,
   canMountFireDir12,
   collectVisibleTorpedoes,
+  computeAirPreviewPath,
   computeCoordTorpedoWallPreview,
   computeEmergencyOptions,
   computeEmergencyPreview,
@@ -54,11 +57,13 @@ import {
   computeTorpedoPreview,
   emergencyActionCpCost,
   estimateGunneryHit,
+  evaluateCarrierFlightDeck,
   findShipTorpedoDef,
   getChainReachableShipIds,
   getNextTelegraphDown,
   getNextTelegraphUp,
   getPredictedLaunchPose,
+  getShipCatapults,
   getShipMainTurrets,
   getShipSecondaryState,
   getShipTorpedoMounts,
@@ -155,6 +160,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   // Interactive map planning state
   const [planningAimMode, setPlanningAimMode] = useState<"move" | "torpedo" | "secondary_target">("move");
+  const [airAimKind, setAirAimKind] = useState<
+    "fp_recon" | "fp_spot" | "cv_recon" | "cv_spot" | "cv_cap" | "cv_strike" | null
+  >(null);
+  const [cvSpotBeneficiaryByShip, setCvSpotBeneficiaryByShip] = useState<Record<number, number>>({});
   const [torpDraftMode, setTorpDraftMode] = useState<TorpedoSpreadMode>("Narrow");
   const [torpDraftSpeed, setTorpDraftSpeed] = useState<TorpedoSpeedSetting>("Standard");
   const [torpDraftSalvoMode, setTorpDraftSalvoMode] = useState<TorpedoSalvoMode>("SingleMount");
@@ -367,6 +376,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       if (planningAimMode === "torpedo" || planningAimMode === "secondary_target") {
         setPlanningAimMode("move");
       }
+      if (airAimKind !== null) {
+        setAirAimKind(null);
+      }
       if (selectedTorpedoId !== null) {
         setSelectedTorpedoId(null);
       }
@@ -383,7 +395,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [planningAimMode, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
+  }, [planningAimMode, airAimKind, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
+
+  useEffect(() => {
+    if (phaseKind !== "planning" || submittedWait) {
+      setAirAimKind(null);
+    }
+  }, [phaseKind, submittedWait]);
 
   const secondsLeft = deadlineMs ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : null;
 
@@ -730,7 +748,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           patch.secondary_stance !== undefined ||
           (patch.secondary_priority_target !== undefined && patch.secondary_priority_target !== null),
         touchedSmoke: prev.touchedSmoke || Boolean(patch.emit_smoke),
-        touchedAviation: prev.touchedAviation || Boolean(patch.launch_air),
+        touchedAviation:
+          prev.touchedAviation ||
+          Boolean(patch.launch_air) ||
+          Boolean(patch.launch_air_missions && patch.launch_air_missions.length > 0),
         touchedDc: prev.touchedDc || patch.dc_priority !== undefined,
         firedStarShell: prev.firedStarShell || Boolean(patch.fire_star_shell),
         touchedTorpedoMulti:
@@ -742,6 +763,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const handleSelectShip = (id: number) => {
     setSelectedShipId(id);
+    setAirAimKind(null);
     if (phaseKind === "interrupt" && !syncMask && view?.interrupt_pending_for_me) {
       setInterruptMenuShipId((prev) => (prev === id ? null : id));
       setInterruptSubMode("menu");
@@ -753,6 +775,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const handleSubmitOrders = () => {
     setError(null);
+    setAirAimKind(null);
     setPlanningAimMode("move");
     setCoordDraft(null);
     if (isTutorial) {
@@ -1284,9 +1307,242 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return list;
   }, [view, phaseKind, coordActions, shipOrders, catalog]);
 
+  const getQueuedAirMissions = (ord: ShipOrder | undefined): AirMission[] => {
+    if (!ord) return [];
+    if (ord.launch_air_missions && ord.launch_air_missions.length > 0) {
+      return ord.launch_air_missions;
+    }
+    return ord.launch_air ? [ord.launch_air] : [];
+  };
+
+  const resolveCvBeneficiaryId = (cvShipId: number): number => {
+    const aliveFriendly = (view?.friendly_ships ?? []).filter(
+      (s) => s.alive && !s.disengaged && !s.is_merchant,
+    );
+    const chosen = cvSpotBeneficiaryByShip[cvShipId];
+    if (chosen != null && aliveFriendly.some((s) => s.id === chosen)) {
+      return chosen;
+    }
+    const flagship = aliveFriendly.find((s) => s.is_flagship);
+    if (flagship) return flagship.id;
+    return cvShipId;
+  };
+
+  const airAimDraft = useMemo((): AirAimDraft | null => {
+    if (phaseKind !== "planning" || submittedWait || !selectedShip || !airAimKind) {
+      return null;
+    }
+    if (airAimKind === "fp_recon" || airAimKind === "cv_recon") {
+      return {
+        shipId: selectedShip.id,
+        origin: selectedShip.pos,
+        mode: "hex",
+        missionLabel: dict.airMissionRecon,
+        tag: dict.airTagRecon,
+        radius: 5,
+        isStrike: false,
+        isSpotting: false,
+      };
+    }
+    if (airAimKind === "fp_spot") {
+      return {
+        shipId: selectedShip.id,
+        origin: selectedShip.pos,
+        mode: "enemy",
+        missionLabel: dict.airMissionSpotting,
+        tag: dict.airTagSpot,
+        radius: 3,
+        isStrike: false,
+        isSpotting: true,
+        spotForShipId: selectedShip.id,
+      };
+    }
+    if (airAimKind === "cv_spot") {
+      return {
+        shipId: selectedShip.id,
+        origin: selectedShip.pos,
+        mode: "enemy",
+        missionLabel: dict.airMissionSpotting,
+        tag: dict.airTagSpot,
+        radius: 3,
+        isStrike: false,
+        isSpotting: true,
+        spotForShipId: resolveCvBeneficiaryId(selectedShip.id),
+      };
+    }
+    if (airAimKind === "cv_cap") {
+      return {
+        shipId: selectedShip.id,
+        origin: selectedShip.pos,
+        mode: "hex",
+        missionLabel: dict.airMissionCap,
+        tag: dict.airTagCap,
+        radius: 3,
+        isStrike: false,
+        isSpotting: false,
+      };
+    }
+    return {
+      shipId: selectedShip.id,
+      origin: selectedShip.pos,
+      mode: "enemy",
+      missionLabel: dict.airMissionStrike,
+      tag: dict.airTagStrike,
+      radius: 2,
+      isStrike: true,
+      isSpotting: false,
+    };
+  }, [phaseKind, submittedWait, selectedShip, airAimKind, cvSpotBeneficiaryByShip, view, dict]);
+
+  const committedAirPreviews = useMemo((): AirCommittedPreview[] => {
+    if (!view || phaseKind !== "planning") return [];
+    const enemyPositions = view.spotted_enemies.map((e) => e.pos);
+    const out: AirCommittedPreview[] = [];
+    for (const ship of view.friendly_ships) {
+      if (!ship.alive || ship.disengaged) continue;
+      const missions = getQueuedAirMissions(shipOrders[ship.id]);
+      for (const m of missions) {
+        if (m === "ReturnToCarrier") continue;
+        if ("SectorRecon" in m) {
+          const pv = computeAirPreviewPath(
+            ship.pos,
+            m.SectorRecon.center,
+            enemyPositions,
+            view.map_width,
+            view.map_height,
+            "avoid",
+          );
+          out.push({
+            shipId: ship.id,
+            origin: ship.pos,
+            dest: m.SectorRecon.center,
+            path: pv.path,
+            tag: dict.airTagRecon,
+            radius: 5,
+            isStrike: false,
+          });
+        } else if ("FighterIntercept" in m) {
+          const pv = computeAirPreviewPath(
+            ship.pos,
+            m.FighterIntercept.center,
+            enemyPositions,
+            view.map_width,
+            view.map_height,
+            "avoid",
+          );
+          out.push({
+            shipId: ship.id,
+            origin: ship.pos,
+            dest: m.FighterIntercept.center,
+            path: pv.path,
+            tag: dict.airTagCap,
+            radius: 3,
+            isStrike: false,
+          });
+        } else if ("ArtillerySpotting" in m) {
+          const enemy = view.spotted_enemies.find((e) => e.id === m.ArtillerySpotting.target_ship_id);
+          if (!enemy) continue;
+          const pv = computeAirPreviewPath(
+            ship.pos,
+            enemy.pos,
+            enemyPositions,
+            view.map_width,
+            view.map_height,
+            "spot3",
+          );
+          out.push({
+            shipId: ship.id,
+            origin: ship.pos,
+            dest: enemy.pos,
+            path: pv.path,
+            tag: dict.airTagSpot,
+            radius: 3,
+            isStrike: false,
+            targetEnemyId: enemy.id,
+            spotForShipId: m.ArtillerySpotting.spot_for_ship_id ?? ship.id,
+          });
+        } else if ("TorpedoHarassment" in m) {
+          const enemy = view.spotted_enemies.find((e) => e.id === m.TorpedoHarassment.target_ship_id);
+          if (!enemy) continue;
+          const pv = computeAirPreviewPath(
+            ship.pos,
+            enemy.pos,
+            enemyPositions,
+            view.map_width,
+            view.map_height,
+            "strike",
+          );
+          out.push({
+            shipId: ship.id,
+            origin: ship.pos,
+            dest: enemy.pos,
+            path: pv.path,
+            tag: dict.airTagStrike,
+            radius: 2,
+            isStrike: true,
+            targetEnemyId: enemy.id,
+          });
+        }
+      }
+    }
+    return out;
+  }, [view, phaseKind, shipOrders, dict]);
+
+  const queueAirMission = (mission: AirMission) => {
+    if (!selectedShip || phaseKind !== "planning" || submittedWait) return;
+    const isCv = selectedShip.design.hull.ship_class === "CV";
+    const existing = getQueuedAirMissions(shipOrders[selectedShip.id]);
+    let next: AirMission[];
+    if (isCv) {
+      next = [mission];
+    } else {
+      const cap = Math.min(getShipCatapults(selectedShip), selectedShip.floatplanes_left);
+      if (existing.length >= cap) {
+        setAirAimKind(null);
+        return;
+      }
+      next = [...existing, mission];
+    }
+    patchOrder(selectedShip.id, { launch_air_missions: next, launch_air: null });
+    setAirAimKind(null);
+  };
+
+  const handleSelectAirHex = (hex: Hex) => {
+    if (!airAimKind) return;
+    if (airAimKind === "fp_recon" || airAimKind === "cv_recon") {
+      queueAirMission({ SectorRecon: { center: hex } });
+    } else if (airAimKind === "cv_cap") {
+      queueAirMission({ FighterIntercept: { center: hex } });
+    }
+  };
+
+  const handleSelectAirEnemy = (enemyId: number) => {
+    if (!selectedShip || !airAimKind) return;
+    if (airAimKind === "fp_spot") {
+      queueAirMission({
+        ArtillerySpotting: {
+          target_ship_id: enemyId,
+          spot_for_ship_id: selectedShip.id,
+        },
+      });
+    } else if (airAimKind === "cv_spot") {
+      queueAirMission({
+        ArtillerySpotting: {
+          target_ship_id: enemyId,
+          spot_for_ship_id: resolveCvBeneficiaryId(selectedShip.id),
+        },
+      });
+    } else if (airAimKind === "cv_strike") {
+      queueAirMission({ TorpedoHarassment: { target_ship_id: enemyId } });
+    }
+  };
+
   const canvasInteractionMode: CanvasInteractionMode = (() => {
     if (phaseKind === "planning" && !submittedWait && coordDraft) {
       return coordDraft.kind === "conc_fire" ? "coord_conc_fire" : "coord_torp_wall";
+    }
+    if (phaseKind === "planning" && !submittedWait && airAimDraft) {
+      return airAimDraft.mode === "hex" ? "air_hex" : "air_enemy";
     }
     if (phaseKind === "planning" && !submittedWait && selectedShip) {
       if (planningAimMode === "torpedo") return "torpedo";
@@ -1302,6 +1558,27 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   })();
 
   const renderCursorTooltip = (ctx: CursorTooltipContext) => {
+    if (ctx.kind === "air") {
+      const warnText = ctx.entersInnerAa
+        ? dict.airAaWarnInner
+        : ctx.entersOuterAa
+          ? dict.airAaWarnOuter
+          : dict.airAvoidSafe;
+      const warnColor = ctx.entersInnerAa ? "#FF7C70" : ctx.entersOuterAa ? "#F4C259" : "#8EFCE6";
+      return (
+        <div>
+          <div style={{ fontWeight: 700, color: "#68D8F8" }}>
+            {ctx.missionLabel} · ({ctx.targetHex.q}, {ctx.targetHex.r})
+          </div>
+          {!ctx.validEnemy && (
+            <div style={{ fontSize: 10, color: "#FFAD66", fontWeight: 600 }}>
+              {dict.airAimPromptEnemy}
+            </div>
+          )}
+          <div style={{ fontSize: 10, color: warnColor, fontWeight: 600 }}>{warnText}</div>
+        </div>
+      );
+    }
     if (ctx.kind === "move") {
       const { option } = ctx;
       return (
@@ -1944,6 +2221,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               {est.crossingT ? ` · ${dict.crossingTTag}` : ""}
               {est.smokePenalty > 0 ? ` · ${dict.smokePenaltyTag}` : ""}
               {est.straddleBonus > 0 ? ` · ${dict.straddleTag} +${Math.round(est.straddleBonus * 100)}%` : ""}
+              {est.airSpotted ? ` · ${dict.airMissionSpotting} +8%` : ""}
             </div>
           </>
         )}
@@ -2313,6 +2591,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               torpedoes={view.spotted_enemy_torpedoes}
               visibleTorpedoes={visibleTorpedoes}
               flights={view.friendly_flights}
+              enemyFlights={view.spotted_enemy_flights ?? []}
+              airTagLabels={{
+                recon: dict.airTagRecon,
+                spot: dict.airTagSpot,
+                cap: dict.airTagCap,
+                strike: dict.airTagStrike,
+                rtb: dict.airTagRtb,
+              }}
+              committedAirPreviews={committedAirPreviews}
+              airAimDraft={airAimDraft}
+              onSelectAirHex={handleSelectAirHex}
+              onSelectAirEnemy={handleSelectAirEnemy}
               smokeCells={view.smoke_cells}
               selectedShipId={phaseKind === "interrupt" ? interruptMenuShipId : selectedShipId}
               inspectedEnemyId={inspectedEnemyId}
@@ -2529,6 +2819,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               }}
               onCancelAimMode={() => {
                 setPlanningAimMode("move");
+                setAirAimKind(null);
                 setCoordDraft(null);
                 setInterruptSubMode("menu");
                 setHoveredEmergencyAction(null);
@@ -3792,18 +4083,58 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   );
                 })()}
 
-                {/* Aviation Launch Controls */}
-                {view && selectedShip &&
-                  (selectedShip.floatplanes_left > 0 ||
-                    selectedShip.recon_flights_left > 0 ||
-                    selectedShip.fighter_flights_left > 0 ||
-                    selectedShip.torpedo_flights_left > 0) && (() => {
-                    const canEdit = phaseKind === "planning" && !submittedWait;
-                    const firstEnemy = view.spotted_enemies[0] ?? null;
-                    const reconTarget = firstEnemy?.pos ?? view.objective_hex;
-                    const setAir = (mission: AirMission | null) =>
-                      patchOrder(selectedShip.id, { launch_air: mission });
-                    const activeAir = currentOrder.launch_air;
+                {/* Floatplane Catapult Panel & Early Carrier Flight Deck/Hangar Panel */}
+                {view && selectedShip && (() => {
+                  const isCv = selectedShip.design.hull.ship_class === "CV";
+                  const myShipFlights = view.friendly_flights.filter(
+                    (f) => f.active && f.home_ship_id === selectedShip.id,
+                  );
+                  const fpRearming = selectedShip.rearming_floatplanes ?? [];
+                  const hasFloatplaneCap =
+                    !isCv && (selectedShip.design.floatplanes > 0 || myShipFlights.length > 0 || fpRearming.length > 0);
+                  if (!isCv && !hasFloatplaneCap) return null;
+
+                  const canEdit = phaseKind === "planning" && !submittedWait;
+                  const queued = getQueuedAirMissions(currentOrder);
+                  const missionTag = (m: AirMission): string => {
+                    if (m === "ReturnToCarrier") return dict.airTagRtb;
+                    if ("SectorRecon" in m) return dict.airTagRecon;
+                    if ("ArtillerySpotting" in m) return dict.airTagSpot;
+                    if ("FighterIntercept" in m) return dict.airTagCap;
+                    return dict.airTagStrike;
+                  };
+                  const missionTitle = (m: AirMission): string => {
+                    if (m === "ReturnToCarrier") return dict.airTagRtb;
+                    if ("SectorRecon" in m) return `${dict.airMissionRecon} (${m.SectorRecon.center.q},${m.SectorRecon.center.r})`;
+                    if ("ArtillerySpotting" in m) {
+                      const en = view.spotted_enemies.find((e) => e.id === m.ArtillerySpotting.target_ship_id);
+                      const enLabel = en ? `${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}` : `#${m.ArtillerySpotting.target_ship_id}`;
+                      const benShip = view.friendly_ships.find((s) => s.id === (m.ArtillerySpotting.spot_for_ship_id ?? selectedShip.id));
+                      return `${dict.airMissionSpotting} → ${enLabel}${benShip ? ` (${benShip.design.name})` : ""}`;
+                    }
+                    if ("FighterIntercept" in m) return `${dict.airMissionCap} (${m.FighterIntercept.center.q},${m.FighterIntercept.center.r})`;
+                    const en = view.spotted_enemies.find((e) => e.id === m.TorpedoHarassment.target_ship_id);
+                    const enLabel = en ? `${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}` : `#${m.TorpedoHarassment.target_ship_id}`;
+                    return `${dict.airMissionStrike} → ${enLabel}`;
+                  };
+                  const removeQueuedAt = (idx: number) => {
+                    const next = queued.filter((_, i) => i !== idx);
+                    patchOrder(selectedShip.id, { launch_air_missions: next, launch_air: null });
+                  };
+                  const formatAirborne = (f: (typeof myShipFlights)[number]) =>
+                    dict.airborneChip
+                      .replace("{id}", String(f.id))
+                      .replace("{tag}", missionTag(f.mission))
+                      .replace("{turns}", String(f.endurance_turns))
+                      .replace("{hp}", String(f.strength))
+                      .replace("{max}", String(f.max_strength ?? (f.is_floatplane ? 2 : 3)));
+
+                  if (!isCv) {
+                    const catapultCap = getShipCatapults(selectedShip);
+                    const availFp = Math.max(0, selectedShip.floatplanes_left - queued.length);
+                    const weatherOk = view.weather !== "DenseFog" && view.weather !== "Night";
+                    const canQueueMore = canEdit && weatherOk && queued.length < catapultCap && availFp > 0;
+                    const aimingFp = airAimKind === "fp_recon" || airAimKind === "fp_spot";
                     return (
                       <div
                         style={{
@@ -3812,67 +4143,475 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           marginBottom: 8,
                         }}
                       >
-                        <div className="between" style={{ marginBottom: 4 }}>
+                        <div className="between" style={{ marginBottom: 4, gap: 6 }}>
                           <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
-                            {dict.aviationLabel}
+                            {dict.floatplanePanelTitle}
                           </span>
-                          <span className="mono" style={{ fontSize: 10, color: "#4A6572" }}>
-                            R:{selectedShip.recon_flights_left + selectedShip.floatplanes_left} F:{selectedShip.fighter_flights_left} T:{selectedShip.torpedo_flights_left}
-                          </span>
+                          <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                            <span
+                              className="mono"
+                              data-hint-title={dict.floatplanePanelTitle}
+                              data-hint={dict.actionHints.floatplaneCatapult}
+                              data-hint-pos="left"
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                padding: "1px 5px",
+                                borderRadius: 4,
+                                background: queued.length >= catapultCap && catapultCap > 0 ? "#E6F4F1" : "#EEF4F8",
+                                color: "#183046",
+                                border: "1px solid #C6D6E2",
+                              }}
+                            >
+                              {dict.catapultCapBadge
+                                .replace("{used}", String(queued.length))
+                                .replace("{cap}", String(catapultCap))}
+                            </span>
+                            <span className="mono" style={{ fontSize: 10, color: "#4A6572" }}>
+                              ✈ {availFp}/{selectedShip.design.floatplanes}
+                            </span>
+                          </div>
                         </div>
+
+                        {(myShipFlights.length > 0 || fpRearming.length > 0) && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginBottom: 5 }}>
+                            {myShipFlights.map((f) => (
+                              <span
+                                key={f.id}
+                                className="mono"
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: "1px 5px",
+                                  borderRadius: 4,
+                                  background: "#0F2537",
+                                  color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
+                                }}
+                              >
+                                {formatAirborne(f)}
+                              </span>
+                            ))}
+                            {fpRearming.map((rem, idx) => (
+                              <span
+                                key={`fp-rearm-${idx}`}
+                                className="mono"
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: "1px 5px",
+                                  borderRadius: 4,
+                                  background: "#FBF3DE",
+                                  color: "#7C5A08",
+                                  border: "1px solid #E5CE8F",
+                                }}
+                              >
+                                {dict.airRearmingChip.replace("{turns}", String(rem))}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                          {(selectedShip.recon_flights_left > 0 || selectedShip.floatplanes_left > 0) && (
-                            <button
-                              className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "SectorRecon" in activeAir ? "btn-primary" : ""}`}
-                              data-hint-title={dict.airMissionRecon}
-                              data-hint={dict.actionHints.airRecon}
-                              data-hint-pos="left"
-                              disabled={!canEdit}
-                              onClick={() => setAir({ SectorRecon: { center: reconTarget } })}
-                            >
-                              {dict.airMissionRecon}
+                          <button
+                            className={`btn btn-sm ${airAimKind === "fp_recon" ? "btn-primary" : ""}`}
+                            data-hint-title={dict.airMissionRecon}
+                            data-hint={dict.actionHints.airRecon}
+                            data-hint-pos="left"
+                            disabled={!canQueueMore}
+                            onClick={() => {
+                              setPlanningAimMode("move");
+                              setAirAimKind((k) => (k === "fp_recon" ? null : "fp_recon"));
+                            }}
+                          >
+                            {dict.airMissionRecon}
+                          </button>
+                          <button
+                            className={`btn btn-sm ${airAimKind === "fp_spot" ? "btn-primary" : ""}`}
+                            data-hint-title={dict.airMissionSpotting}
+                            data-hint={dict.actionHints.airSpotting}
+                            data-hint-pos="left"
+                            disabled={!canQueueMore || view.spotted_enemies.length === 0}
+                            onClick={() => {
+                              setPlanningAimMode("move");
+                              setAirAimKind((k) => (k === "fp_spot" ? null : "fp_spot"));
+                            }}
+                          >
+                            {dict.airMissionSpotting}
+                          </button>
+                        </div>
+
+                        {aimingFp && (
+                          <div
+                            style={{
+                              marginTop: 4,
+                              padding: "3px 6px",
+                              borderRadius: 4,
+                              background: "#E8F6FC",
+                              border: "1px solid #8AD2EC",
+                              fontSize: 10,
+                              color: "#0F3D57",
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: 4,
+                            }}
+                          >
+                            <span>{airAimKind === "fp_recon" ? dict.airAimPromptHex : dict.airAimPromptEnemy}</span>
+                            <button className="btn btn-sm" style={{ padding: "0 5px", fontSize: 9.5 }} onClick={() => setAirAimKind(null)}>
+                              {dict.cancel}
                             </button>
-                          )}
-                          {selectedShip.fighter_flights_left > 0 && (
-                            <button
-                              className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "FighterIntercept" in activeAir ? "btn-primary" : ""}`}
-                              data-hint-title={dict.airMissionCap}
-                              data-hint={dict.actionHints.airCap}
-                              data-hint-pos="left"
-                              disabled={!canEdit}
-                              onClick={() => setAir({ FighterIntercept: { center: view.objective_hex } })}
-                            >
-                              {dict.airMissionCap}
-                            </button>
-                          )}
-                          {selectedShip.torpedo_flights_left > 0 && firstEnemy && (
-                            <button
-                              className={`btn btn-sm ${activeAir && typeof activeAir === "object" && "TorpedoHarassment" in activeAir ? "btn-primary" : ""}`}
-                              data-hint-title={dict.airMissionStrike}
-                              data-hint={dict.actionHints.airStrike}
-                              data-hint-pos="left"
-                              disabled={!canEdit}
-                              onClick={() => setAir({ TorpedoHarassment: { target_ship_id: firstEnemy.id } })}
-                            >
-                              {dict.airMissionStrike}
-                            </button>
-                          )}
-                          {activeAir && (
+                          </div>
+                        )}
+
+                        {queued.length > 0 && (
+                          <div style={{ marginTop: 5 }}>
+                            <div style={{ fontSize: 9.5, fontWeight: 700, color: "#4A6572", marginBottom: 2 }}>
+                              {dict.airQueuedHeader}
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
+                              {queued.map((m, idx) => (
+                                <div
+                                  key={`fp-q-${idx}`}
+                                  className="between"
+                                  style={{
+                                    fontSize: 10,
+                                    background: "#F4F8FB",
+                                    border: "1px solid #D6E2EC",
+                                    borderRadius: 4,
+                                    padding: "2px 6px",
+                                  }}
+                                >
+                                  <span>{missionTitle(m)}</span>
+                                  <button
+                                    className="btn btn-sm"
+                                    data-hint-title={dict.cancel}
+                                    data-hint={dict.actionHints.airCancel}
+                                    data-hint-pos="left"
+                                    style={{ padding: "0 5px", fontSize: 10 }}
+                                    disabled={!canEdit}
+                                    onClick={() => removeQueuedAt(idx)}
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        <div style={{ fontSize: 9.5, color: "#6A8292", marginTop: 3 }}>{dict.airLockNotice}</div>
+                      </div>
+                    );
+                  }
+
+                  // Early Carrier Flight Deck & Hangar Panel
+                  const deck = evaluateCarrierFlightDeck(selectedShip, currentOrder, view.weather);
+                  const queuedMission = queued[0] ?? null;
+                  const queuedKind =
+                    queuedMission && typeof queuedMission === "object"
+                      ? "FighterIntercept" in queuedMission
+                        ? "Fighter"
+                        : "TorpedoHarassment" in queuedMission
+                          ? "Torpedo"
+                          : "Recon"
+                      : null;
+                  const readyRecon = Math.max(0, selectedShip.recon_flights_left - (queuedKind === "Recon" ? 1 : 0));
+                  const readyFighter = Math.max(0, selectedShip.fighter_flights_left - (queuedKind === "Fighter" ? 1 : 0));
+                  const readyTorpedo = Math.max(0, selectedShip.torpedo_flights_left - (queuedKind === "Torpedo" ? 1 : 0));
+                  const rearmRecon = selectedShip.rearming_flights.filter(([k]) => k === "Recon").map(([, t]) => t);
+                  const rearmFighter = selectedShip.rearming_flights.filter(([k]) => k === "Fighter").map(([, t]) => t);
+                  const rearmTorpedo = selectedShip.rearming_flights.filter(([k]) => k === "Torpedo").map(([, t]) => t);
+                  const aliveFriendly = view.friendly_ships.filter((s) => s.alive && !s.disengaged && !s.is_merchant);
+                  const currentBenId = resolveCvBeneficiaryId(selectedShip.id);
+                  const aimingCv = Boolean(airAimKind && airAimKind.startsWith("cv_"));
+
+                  const checklist: Array<{ ok: boolean; label: string }> = [
+                    { ok: deck.deckIntact, label: dict.cvCheckDeck },
+                    { ok: deck.speedOk, label: dict.cvCheckSpeed },
+                    { ok: deck.courseStraight, label: dict.cvCheckCourse },
+                    { ok: deck.fireAndSmokeOk, label: dict.cvCheckFireSmoke },
+                    { ok: deck.weatherReconCapOk, label: dict.cvCheckWeather },
+                  ];
+
+                  const squadrons = [
+                    {
+                      kind: "Recon" as const,
+                      label: dict.cvHangarRecon,
+                      ready: readyRecon,
+                      rearm: rearmRecon,
+                      air: myShipFlights.filter((f) => f.kind === "Recon"),
+                    },
+                    {
+                      kind: "Fighter" as const,
+                      label: dict.cvHangarFighter,
+                      ready: readyFighter,
+                      rearm: rearmFighter,
+                      air: myShipFlights.filter((f) => f.kind === "Fighter"),
+                    },
+                    {
+                      kind: "Torpedo" as const,
+                      label: dict.cvHangarTorpedo,
+                      ready: readyTorpedo,
+                      rearm: rearmTorpedo,
+                      air: myShipFlights.filter((f) => f.kind === "Torpedo"),
+                    },
+                  ];
+
+                  return (
+                    <div
+                      style={{
+                        borderTop: "1px solid #E5EDF2",
+                        paddingTop: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <div className="between" style={{ marginBottom: 4, gap: 6 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                          {dict.cvPanelTitle}
+                        </span>
+                        <span
+                          data-hint-title={dict.cvPanelTitle}
+                          data-hint={dict.actionHints.cvDeckStatus}
+                          data-hint-pos="left"
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            padding: "1px 6px",
+                            borderRadius: 99,
+                            background: deck.canLaunchAny ? "#E2F6EB" : "#FDEAEA",
+                            color: deck.canLaunchAny ? "#166534" : "#991B1B",
+                            border: `1px solid ${deck.canLaunchAny ? "#86EFAC" : "#FCA5A5"}`,
+                          }}
+                        >
+                          {deck.canLaunchAny ? dict.cvDeckReady : dict.cvDeckBlocked}
+                        </span>
+                      </div>
+
+                      {/* 5-pill omnidirectional flight deck checklist */}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginBottom: 6 }}>
+                        {checklist.map((item) => (
+                          <span
+                            key={item.label}
+                            style={{
+                              fontSize: 9.5,
+                              padding: "1px 5px",
+                              borderRadius: 4,
+                              background: item.ok ? "#EDF9F1" : "#FEF2F2",
+                              color: item.ok ? "#166534" : "#991B1B",
+                              border: `1px solid ${item.ok ? "#BBF7D0" : "#FECACA"}`,
+                            }}
+                          >
+                            {item.ok ? "✓" : "✕"} {item.label}
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* Hangar 3-squadron card */}
+                      <div
+                        style={{
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 3,
+                          background: "#F6F9FC",
+                          border: "1px solid #D9E4EE",
+                          borderRadius: 5,
+                          padding: "4px 6px",
+                          marginBottom: 6,
+                        }}
+                      >
+                        {squadrons.map((sq) => (
+                          <div key={sq.kind} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, fontSize: 10 }}>
+                            <span style={{ fontWeight: 700, color: "#183046", minWidth: 52 }}>{sq.label}</span>
+                            <span className="mono" style={{ color: sq.ready > 0 ? "#166534" : "#7B8F9E", fontWeight: 700 }}>
+                              ×{sq.ready}
+                            </span>
+                            {sq.air.map((f) => (
+                              <span
+                                key={f.id}
+                                className="mono"
+                                style={{
+                                  fontSize: 9,
+                                  padding: "0 4px",
+                                  borderRadius: 3,
+                                  background: "#0F2537",
+                                  color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
+                                }}
+                              >
+                                #{f.id} {f.endurance_turns}T {f.strength}/{f.max_strength ?? 3}
+                              </span>
+                            ))}
+                            {sq.rearm.map((rem, idx) => (
+                              <span
+                                key={`${sq.kind}-rearm-${idx}`}
+                                className="mono"
+                                style={{
+                                  fontSize: 9,
+                                  padding: "0 4px",
+                                  borderRadius: 3,
+                                  background: "#FBF3DE",
+                                  color: "#7C5A08",
+                                }}
+                              >
+                                {dict.airRearmingChip.replace("{turns}", String(rem))}
+                              </span>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Beneficiary selector for CV Artillery Spotting */}
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
+                        <label style={{ fontSize: 10, fontWeight: 700, color: "#4A6572", whiteSpace: "nowrap" }}>
+                          {dict.cvSpotForLabel}
+                        </label>
+                        <select
+                          className="input"
+                          data-hint-title={dict.cvSpotForLabel}
+                          data-hint={dict.actionHints.cvSpotBeneficiary}
+                          data-hint-pos="left"
+                          style={{ fontSize: 10.5, padding: "2px 4px", flex: 1 }}
+                          disabled={!canEdit}
+                          value={currentBenId}
+                          onChange={(e) =>
+                            setCvSpotBeneficiaryByShip((prev) => ({
+                              ...prev,
+                              [selectedShip.id]: Number(e.target.value),
+                            }))
+                          }
+                        >
+                          {aliveFriendly.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.is_flagship ? "★ " : ""}
+                              {s.design.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* 4 map-aiming launch buttons (max 1 flight/turn) */}
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        <button
+                          className={`btn btn-sm ${airAimKind === "cv_recon" ? "btn-primary" : ""}`}
+                          data-hint-title={dict.airMissionRecon}
+                          data-hint={dict.actionHints.airRecon}
+                          data-hint-pos="left"
+                          disabled={!canEdit || !deck.canLaunchReconCap || selectedShip.recon_flights_left <= 0}
+                          onClick={() => {
+                            setPlanningAimMode("move");
+                            setAirAimKind((k) => (k === "cv_recon" ? null : "cv_recon"));
+                          }}
+                        >
+                          {dict.airMissionRecon}
+                        </button>
+                        <button
+                          className={`btn btn-sm ${airAimKind === "cv_spot" ? "btn-primary" : ""}`}
+                          data-hint-title={dict.airMissionSpotting}
+                          data-hint={dict.actionHints.airSpotting}
+                          data-hint-pos="left"
+                          disabled={
+                            !canEdit ||
+                            !deck.canLaunchReconCap ||
+                            selectedShip.recon_flights_left <= 0 ||
+                            view.spotted_enemies.length === 0
+                          }
+                          onClick={() => {
+                            setPlanningAimMode("move");
+                            setAirAimKind((k) => (k === "cv_spot" ? null : "cv_spot"));
+                          }}
+                        >
+                          {dict.airMissionSpotting}
+                        </button>
+                        <button
+                          className={`btn btn-sm ${airAimKind === "cv_cap" ? "btn-primary" : ""}`}
+                          data-hint-title={dict.airMissionCap}
+                          data-hint={dict.actionHints.airCap}
+                          data-hint-pos="left"
+                          disabled={!canEdit || !deck.canLaunchReconCap || selectedShip.fighter_flights_left <= 0}
+                          onClick={() => {
+                            setPlanningAimMode("move");
+                            setAirAimKind((k) => (k === "cv_cap" ? null : "cv_cap"));
+                          }}
+                        >
+                          {dict.airMissionCap}
+                        </button>
+                        <button
+                          className={`btn btn-sm ${airAimKind === "cv_strike" ? "btn-primary" : ""}`}
+                          data-hint-title={dict.airMissionStrike}
+                          data-hint={dict.actionHints.airStrike}
+                          data-hint-pos="left"
+                          disabled={
+                            !canEdit ||
+                            !deck.canLaunchTorpedo ||
+                            selectedShip.torpedo_flights_left <= 0 ||
+                            view.spotted_enemies.length === 0
+                          }
+                          onClick={() => {
+                            setPlanningAimMode("move");
+                            setAirAimKind((k) => (k === "cv_strike" ? null : "cv_strike"));
+                          }}
+                        >
+                          {dict.airMissionStrike}
+                        </button>
+                      </div>
+
+                      {aimingCv && (
+                        <div
+                          style={{
+                            marginTop: 4,
+                            padding: "3px 6px",
+                            borderRadius: 4,
+                            background: "#E8F6FC",
+                            border: "1px solid #8AD2EC",
+                            fontSize: 10,
+                            color: "#0F3D57",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <span>
+                            {airAimKind === "cv_recon" || airAimKind === "cv_cap"
+                              ? dict.airAimPromptHex
+                              : dict.airAimPromptEnemy}
+                          </span>
+                          <button className="btn btn-sm" style={{ padding: "0 5px", fontSize: 9.5 }} onClick={() => setAirAimKind(null)}>
+                            {dict.cancel}
+                          </button>
+                        </div>
+                      )}
+
+                      {queuedMission && (
+                        <div style={{ marginTop: 5 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: "#4A6572", marginBottom: 2 }}>
+                            {dict.airQueuedHeader}
+                          </div>
+                          <div
+                            className="between"
+                            style={{
+                              fontSize: 10,
+                              background: "#F4F8FB",
+                              border: "1px solid #D6E2EC",
+                              borderRadius: 4,
+                              padding: "2px 6px",
+                            }}
+                          >
+                            <span>{missionTitle(queuedMission)}</span>
                             <button
                               className="btn btn-sm"
                               data-hint-title={dict.cancel}
                               data-hint={dict.actionHints.airCancel}
                               data-hint-pos="left"
+                              style={{ padding: "0 5px", fontSize: 10 }}
                               disabled={!canEdit}
-                              onClick={() => setAir(null)}
+                              onClick={() => removeQueuedAt(0)}
                             >
-                              {dict.cancel}
+                              ×
                             </button>
-                          )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })()}
+                      )}
+                      <div style={{ fontSize: 9.5, color: "#6A8292", marginTop: 3 }}>{dict.cvOnePerTurnNote}</div>
+                    </div>
+                  );
+                })()}
 
                 {/* Night Star Shell Controls */}
                 {view && selectedShip && view.weather === "Night" && selectedShip.star_shells_left > 0 && (() => {

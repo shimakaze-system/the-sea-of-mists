@@ -353,7 +353,11 @@ impl MistField {
                 .into_iter()
                 .any(|h| matches!(self.density_at(h), Some(CoverDensity::Light)));
         if has_light {
-            0.20
+            if air_spotted {
+                0.0
+            } else {
+                0.20
+            }
         } else {
             0.0
         }

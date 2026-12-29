@@ -144,7 +144,11 @@ export function evaluateTutorialProgress(
     return singles.length >= 2;
   });
   const hasSmokeOrder = orders.some((o) => Boolean(o.emit_smoke));
-  const hasAviationOrder = orders.some((o) => o.launch_air !== undefined && o.launch_air !== null);
+  const hasAviationOrder = orders.some(
+    (o) =>
+      (o.launch_air !== undefined && o.launch_air !== null) ||
+      (o.launch_air_missions?.length ?? 0) > 0,
+  );
   const hasDcOrder = orders.some((o) => o.dc_priority !== undefined && o.dc_priority !== null);
   const hasStarShell = orders.some((o) => Boolean(o.fire_star_shell));
 

@@ -197,6 +197,8 @@ pub struct ShipState {
     pub torpedo_flights_left: u8,
     pub fighter_flights_left: u8,
     pub rearming_flights: Vec<(AirKind, u8)>,
+    #[serde(default)]
+    pub rearming_floatplanes: Vec<u8>,
 
     // Damage control
     pub dc_priority: DcPriority,
@@ -348,6 +350,7 @@ impl ShipState {
             torpedo_flights_left,
             fighter_flights_left,
             rearming_flights: Vec::new(),
+            rearming_floatplanes: Vec::new(),
             dc_priority: DcPriority::Balanced,
             dc_boost_this_turn: false,
             concentrated_fire_this_turn: false,
@@ -490,6 +493,8 @@ pub struct ShipOrder {
     pub dc_priority: Option<DcPriority>,
     #[serde(default)]
     pub launch_air: Option<AirMission>,
+    #[serde(default)]
+    pub launch_air_missions: Vec<AirMission>,
     /// Optional night star-shell illumination target hex (Ch. 03 L73).
     #[serde(default)]
     pub fire_star_shell: Option<Hex>,
@@ -520,6 +525,7 @@ impl ShipOrder {
             follow_leader_id: None,
             dc_priority: None,
             launch_air: None,
+            launch_air_missions: Vec::new(),
             fire_star_shell: None,
         }
     }
@@ -741,10 +747,38 @@ pub enum LogEventPayload {
     AirShotDownByAa {
         flight_id: u32,
         target_ship_id: u32,
+        #[serde(default)]
+        is_floatplane: bool,
     },
     AirRepelledByAa {
         flight_id: u32,
         target_ship_id: u32,
+        #[serde(default)]
+        is_floatplane: bool,
+    },
+    AirDamagedByAa {
+        flight_id: u32,
+        target_ship_id: u32,
+        #[serde(default)]
+        is_floatplane: bool,
+    },
+    FlightLaunched {
+        ship_id: u32,
+        flight_id: u32,
+        is_floatplane: bool,
+        mission_kind: String,
+    },
+    FlightRecovered {
+        ship_id: u32,
+        flight_id: u32,
+        is_floatplane: bool,
+    },
+    FlightLost {
+        #[serde(default)]
+        ship_id: Option<u32>,
+        flight_id: u32,
+        is_floatplane: bool,
+        reason: String,
     },
     FighterShotDownFlight {
         fighter_id: u32,
@@ -953,6 +987,19 @@ pub struct SpottedTorpedoView {
     pub trail: Vec<Hex>,
 }
 
+/// Fog-of-War safe projection of an enemy aircraft within 6 hexes of a friendly ship or flight.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpottedEnemyFlightView {
+    pub id: u32,
+    pub owner_side: usize,
+    pub is_floatplane: bool,
+    pub kind: AirKind,
+    pub pos: Hex,
+    pub mission_tag: String,
+    pub strength: u8,
+    pub max_strength: u8,
+}
+
 /// Strictly isolated Fog-of-War projection for one side (`engine.view_for(side)`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerView {
@@ -979,6 +1026,8 @@ pub struct PlayerView {
     pub forecast_trend: Option<String>,
     pub friendly_ships: Vec<ShipState>,
     pub friendly_flights: Vec<AirFlight>,
+    #[serde(default)]
+    pub spotted_enemy_flights: Vec<SpottedEnemyFlightView>,
     #[serde(default)]
     pub friendly_torpedoes: Vec<TorpedoSpread>,
     pub spotted_enemies: Vec<SpottedEnemyView>,

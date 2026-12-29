@@ -6,6 +6,7 @@ import type {
   Hex,
   SecondaryStance,
   ShipState,
+  SpottedEnemyFlightView,
   SpottedEnemyView,
   TorpedoMountState,
   TorpedoSalvoMode,
@@ -13,6 +14,7 @@ import type {
   TorpedoSpread,
   TorpedoSpreadMode,
 } from "@som/protocol";
+import { getAirSpriteCanvas } from "./airSprites";
 import {
   dir12ToRadians,
   dirToRadians,
@@ -32,8 +34,10 @@ import { defaultPixelAtlas, type SpriteAtlasProvider } from "./pixelAtlas";
 import { useDraggable } from "../lib/useDraggable";
 import {
   canMountFireDir12,
+  computeAirPreviewPath,
   computeTorpedoPreview,
   pickClosestReachableMove,
+  type AirPreviewPath,
   type CanvasTorpedo,
   type EmergencyMapPreview,
   type GunneryHitEstimate,
@@ -48,12 +52,46 @@ export type CanvasInteractionMode =
   | "move"
   | "torpedo"
   | "secondary_target"
+  | "air_hex"
+  | "air_enemy"
   | "coord_conc_fire"
   | "coord_torp_wall"
   | "interrupt"
   | "interrupt_torpedo"
   | "interrupt_shift_fire"
   | "view";
+
+export interface AirCommittedPreview {
+  shipId: number;
+  origin: Hex;
+  dest: Hex;
+  path: Hex[];
+  tag: string;
+  radius: number;
+  isStrike: boolean;
+  targetEnemyId?: number | null;
+  spotForShipId?: number | null;
+}
+
+export interface AirAimDraft {
+  shipId: number;
+  origin: Hex;
+  mode: "hex" | "enemy";
+  missionLabel: string;
+  tag: string;
+  radius: number;
+  isStrike: boolean;
+  isSpotting: boolean;
+  spotForShipId?: number | null;
+}
+
+export interface AirTagLabels {
+  recon: string;
+  spot: string;
+  cap: string;
+  strike: string;
+  rtb: string;
+}
 
 export interface CoordDraftOverlay {
   kind: "conc_fire" | "torp_wall";
@@ -74,7 +112,15 @@ export interface CommittedCoordOverlay {
 
 export type CursorTooltipContext =
   | { kind: "move"; option: ReachableMoveOption }
-  | { kind: "torpedo"; preview: TorpedoPreview };
+  | { kind: "torpedo"; preview: TorpedoPreview }
+  | {
+      kind: "air";
+      missionLabel: string;
+      targetHex: Hex;
+      validEnemy: boolean;
+      entersInnerAa: boolean;
+      entersOuterAa: boolean;
+    };
 
 export interface CommittedMovePath {
   shipId: number;
@@ -138,6 +184,10 @@ export interface HexCanvasProps {
   torpedoes: Array<TorpedoSpread | [number, Hex, number]>;
   visibleTorpedoes?: CanvasTorpedo[];
   flights: AirFlight[];
+  enemyFlights?: SpottedEnemyFlightView[];
+  airTagLabels?: AirTagLabels;
+  committedAirPreviews?: AirCommittedPreview[];
+  airAimDraft?: AirAimDraft | null;
   smokeCells: Array<[Hex, CoverDensity]>;
   selectedShipId: number | null;
   inspectedEnemyId?: number | null;
@@ -173,6 +223,8 @@ export interface HexCanvasProps {
   onSelectShip?: (shipId: number) => void;
   onSelectEnemy?: (enemyId: number) => void;
   onSelectSecondaryEnemy?: (enemyId: number) => void;
+  onSelectAirHex?: (hex: Hex) => void;
+  onSelectAirEnemy?: (enemyId: number) => void;
   onToggleCoordShip?: (shipId: number) => void;
   onSelectCoordEnemy?: (enemyId: number) => void;
   onSelectCoordHex?: (hex: Hex) => void;
@@ -312,6 +364,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   torpedoes,
   visibleTorpedoes,
   flights,
+  enemyFlights = [],
+  airTagLabels = { recon: "REC", spot: "SPT", cap: "CAP", strike: "TRP", rtb: "RTB" },
+  committedAirPreviews = [],
+  airAimDraft = null,
   smokeCells,
   selectedShipId,
   inspectedEnemyId = null,
@@ -346,6 +402,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   onSelectShip,
   onSelectEnemy,
   onSelectSecondaryEnemy,
+  onSelectAirHex,
+  onSelectAirEnemy,
   onToggleCoordShip,
   onSelectCoordEnemy,
   onSelectCoordHex,
@@ -554,7 +612,14 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   // Detect hovered spotted enemy ship for distance & hit-rate readout
   const hoveredEnemy = useMemo((): { enemy: ShipState | SpottedEnemyView; est: GunneryHitEstimate } | null => {
     if (!selectedShip || !cursorPos || !hoveredEnemyEstimate) return null;
-    if (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") return null;
+    if (
+      interactionMode === "torpedo" ||
+      interactionMode === "interrupt_torpedo" ||
+      interactionMode === "air_hex" ||
+      interactionMode === "air_enemy"
+    ) {
+      return null;
+    }
     const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
     const h = worldToHex(wx, wy, HEX_RADIUS);
     const enemy = enemyShips.find((e) => {
@@ -613,6 +678,36 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       },
     );
   }, [interactionMode, cursorPos, torpedoAimOrigin, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
+
+  const hoveredAirPreview = useMemo((): {
+    targetHex: Hex;
+    validEnemy: boolean;
+    preview: AirPreviewPath;
+  } | null => {
+    if (
+      (interactionMode !== "air_hex" && interactionMode !== "air_enemy") ||
+      !airAimDraft ||
+      !cursorPos
+    ) {
+      return null;
+    }
+    const { wx, wy } = fromScreen(cursorPos.x, cursorPos.y);
+    const hex = worldToHex(wx, wy, HEX_RADIUS);
+    if (!inMapBounds(hex, mapWidth, mapHeight)) return null;
+    const activeEnemies = enemyShips.filter((e) => !isFullShip(e) || (e.alive && !e.disengaged));
+    const hitEnemy = activeEnemies.find((e) => e.pos.q === hex.q && e.pos.r === hex.r);
+    const validEnemy = airAimDraft.mode === "hex" ? true : Boolean(hitEnemy);
+    const destHex = airAimDraft.mode === "enemy" && hitEnemy ? hitEnemy.pos : hex;
+    const preview = computeAirPreviewPath(
+      airAimDraft.origin,
+      destHex,
+      activeEnemies.map((e) => e.pos),
+      mapWidth,
+      mapHeight,
+      airAimDraft.isStrike ? "strike" : airAimDraft.isSpotting ? "spot3" : "avoid",
+    );
+    return { targetHex: destHex, validEnemy, preview };
+  }, [interactionMode, airAimDraft, cursorPos, enemyShips, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1661,21 +1756,252 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
     }
 
-    // Air flights
-    for (const fl of flights) {
-      if (!fl.active) continue;
-      const w = hexToWorld(fl.pos, HEX_RADIUS);
-      const [sx, sy] = toScreen(w.x, w.y);
-      ctx.fillStyle = fl.owner_side === mySide ? PALETTE.brassLight : PALETTE.crimsonLight;
+    // Air mission helper: bearing radians pointing North=0 clockwise
+    const bearingRadBetween = (from: Hex, to: Hex): number => {
+      if (from.q === to.q && from.r === to.r) return 0;
+      const wf = hexToWorld(from, HEX_RADIUS);
+      const wt = hexToWorld(to, HEX_RADIUS);
+      return Math.atan2(wt.x - wf.x, -(wt.y - wf.y));
+    };
+
+    const drawAirHexRadiusRing = (center: Hex, radiusHex: number, stroke: string, dash: number[], fill?: string) => {
+      if (radiusHex <= 0) return;
+      const cw = hexToWorld(center, HEX_RADIUS);
+      const [cx, cy] = toScreen(cw.x, cw.y);
+      const rPx = HEX_RADIUS * zoom * (radiusHex * 1.732);
+      ctx.save();
       ctx.beginPath();
-      ctx.moveTo(sx, sy - 7);
-      ctx.lineTo(sx + 6, sy + 5);
-      ctx.lineTo(sx - 6, sy + 5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = PALETTE.ink;
-      ctx.lineWidth = 1;
+      ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+      if (fill) {
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash(dash);
       ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawAirPill = (x: number, y: number, text: string, bg: string, fg: string, border: string) => {
+      ctx.save();
+      ctx.font = "bold 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+      const tw = ctx.measureText(text).width;
+      const pw = tw + 8;
+      const ph = 13;
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x - pw / 2, y - ph / 2, pw, ph, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = fg;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(text, x, y + 0.5);
+      ctx.restore();
+    };
+
+    const drawAirPath = (path: Hex[], stroke: string, width: number, dash: number[]) => {
+      if (path.length < 2) return;
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      path.forEach((h, idx) => {
+        const hw = hexToWorld(h, HEX_RADIUS);
+        const [px, py] = toScreen(hw.x, hw.y);
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    // During air aiming: show enemy secondary-AA envelopes (4-hex outer amber, 2-hex inner red, 3-hex standoff)
+    if ((interactionMode === "air_hex" || interactionMode === "air_enemy") && airAimDraft) {
+      const activeEnemies = enemyShips.filter((e) => !isFullShip(e) || (e.alive && !e.disengaged));
+      for (const en of activeEnemies) {
+        drawAirHexRadiusRing(en.pos, 4, "rgba(244, 194, 89, 0.50)", [5, 4], "rgba(244, 194, 89, 0.04)");
+        if (!airAimDraft.isStrike) {
+          drawAirHexRadiusRing(en.pos, 3, "rgba(92, 232, 206, 0.35)", [3, 4]);
+        }
+        drawAirHexRadiusRing(en.pos, 2, "rgba(229, 83, 75, 0.70)", [3, 3], "rgba(229, 83, 75, 0.08)");
+      }
+      if (hoveredAirPreview) {
+        const stroke = airAimDraft.isStrike
+          ? "#FF9E68"
+          : airAimDraft.isSpotting
+            ? "#FFE28A"
+            : "#68D8F8";
+        drawAirPath(hoveredAirPreview.preview.path, stroke, 2.2, [5, 4]);
+        const endHex = hoveredAirPreview.preview.finalHex;
+        drawAirHexRadiusRing(
+          hoveredAirPreview.targetHex,
+          airAimDraft.radius,
+          stroke,
+          [4, 3],
+          airAimDraft.isStrike ? "rgba(255, 130, 80, 0.08)" : "rgba(104, 216, 248, 0.07)",
+        );
+        if (airAimDraft.isSpotting && airAimDraft.spotForShipId != null) {
+          const benShip = friendlyShips.find((s) => s.id === airAimDraft.spotForShipId && s.alive && !s.disengaged);
+          if (benShip) {
+            drawAirPath([endHex, benShip.pos], "rgba(255, 226, 138, 0.85)", 1.5, [2, 3]);
+          }
+        }
+        const ew = hexToWorld(endHex, HEX_RADIUS);
+        const [ex, ey] = toScreen(ew.x, ew.y);
+        drawAirPill(ex, ey - 10, airAimDraft.tag, "rgba(12, 24, 36, 0.90)", stroke, stroke);
+      }
+    }
+
+    // Committed air launch previews during planning
+    for (const cp of committedAirPreviews) {
+      const stroke = cp.isStrike ? "#FF9E68" : cp.spotForShipId != null ? "#FFE28A" : "#68D8F8";
+      drawAirPath(cp.path, stroke, 1.8, [5, 4]);
+      drawAirHexRadiusRing(cp.dest, cp.radius, stroke, [4, 4]);
+      const dw = hexToWorld(cp.dest, HEX_RADIUS);
+      const [dx, dy] = toScreen(dw.x, dw.y);
+      drawAirPill(dx, dy - 10, `+${cp.tag}`, "rgba(12, 24, 36, 0.88)", stroke, stroke);
+      if (cp.spotForShipId != null) {
+        const benShip = friendlyShips.find((s) => s.id === cp.spotForShipId && s.alive && !s.disengaged);
+        const last = cp.path[cp.path.length - 1] ?? cp.dest;
+        if (benShip) {
+          drawAirPath([last, benShip.pos], "rgba(255, 226, 138, 0.65)", 1.2, [2, 3]);
+        }
+      }
+    }
+
+    // Active friendly flights (pixel sprites + badges + radius rings + spotting link)
+    const activeFlights = flights.filter((f) => f.active);
+    const flightCountByHex = new Map<string, number>();
+    const flightIdxByHex = new Map<string, number>();
+    for (const fl of activeFlights) {
+      const key = `${fl.pos.q},${fl.pos.r}`;
+      flightCountByHex.set(key, (flightCountByHex.get(key) ?? 0) + 1);
+    }
+
+    for (const fl of activeFlights) {
+      const key = `${fl.pos.q},${fl.pos.r}`;
+      const stackIdx = flightIdxByHex.get(key) ?? 0;
+      flightIdxByHex.set(key, stackIdx + 1);
+      const stackTotal = flightCountByHex.get(key) ?? 1;
+      const offsetX = stackTotal > 1 ? (stackIdx - (stackTotal - 1) / 2) * 18 : 0;
+      const offsetY = stackTotal > 1 ? (stackIdx % 2 === 0 ? -5 : 5) : 0;
+
+      const isRtb = fl.mission === "ReturnToCarrier";
+      const isRecon = typeof fl.mission === "object" && "SectorRecon" in fl.mission;
+      const isSpot = typeof fl.mission === "object" && "ArtillerySpotting" in fl.mission;
+      const isCap = typeof fl.mission === "object" && "FighterIntercept" in fl.mission;
+      const isStrike = typeof fl.mission === "object" && "TorpedoHarassment" in fl.mission;
+      const tag = isRtb
+        ? airTagLabels.rtb
+        : isRecon
+          ? airTagLabels.recon
+          : isSpot
+            ? airTagLabels.spot
+            : isCap
+              ? airTagLabels.cap
+              : isStrike
+                ? airTagLabels.strike
+                : airTagLabels.recon;
+      const accent = isRtb
+        ? "#CBD7DF"
+        : isSpot
+          ? "#FFE28A"
+          : isStrike
+            ? "#FF9E68"
+            : isCap
+              ? "#98F0B4"
+              : "#68D8F8";
+
+      const homeShip = friendlyShips.find((s) => s.id === fl.home_ship_id && s.alive && !s.disengaged);
+      const destHex = isRtb && homeShip ? homeShip.pos : fl.last_known_dest;
+      if (!isRtb && fl.recon_radius > 0) {
+        drawAirHexRadiusRing(
+          fl.pos,
+          fl.recon_radius,
+          accent,
+          [4, 4],
+          isSpot
+            ? "rgba(255, 226, 138, 0.04)"
+            : isStrike
+              ? "rgba(255, 158, 104, 0.05)"
+              : "rgba(104, 216, 248, 0.04)",
+        );
+      }
+      if (destHex && (destHex.q !== fl.pos.q || destHex.r !== fl.pos.r)) {
+        drawAirPath([fl.pos, destHex], accent, 1.2, isRtb ? [2, 3] : [4, 4]);
+      }
+      if (isSpot && typeof fl.mission === "object" && "ArtillerySpotting" in fl.mission) {
+        const benId = fl.mission.ArtillerySpotting.spot_for_ship_id ?? fl.home_ship_id;
+        const benShip = friendlyShips.find((s) => s.id === benId && s.alive && !s.disengaged);
+        if (benShip) {
+          drawAirPath([fl.pos, benShip.pos], "rgba(255, 226, 138, 0.72)", 1.3, [2, 3]);
+        }
+      }
+
+      const w = hexToWorld(fl.pos, HEX_RADIUS);
+      const [baseSx, baseSy] = toScreen(w.x, w.y);
+      const sx = baseSx + offsetX;
+      const sy = baseSy + offsetY;
+      const angle = destHex ? bearingRadBetween(fl.pos, destHex) : 0;
+      const sprite = getAirSpriteCanvas(
+        fl.is_floatplane ? "floatplane" : "biplane",
+        fl.owner_side === mySide ? "blue" : "red",
+      );
+      const sizePx = Math.max(18, Math.round(22 * zoom));
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(angle);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(sprite, -sizePx / 2, -sizePx / 2, sizePx, sizePx);
+      ctx.restore();
+
+      const maxHp = fl.max_strength ?? (fl.is_floatplane ? 2 : 3);
+      drawAirPill(sx, sy + sizePx / 2 + 7, `${tag}·${fl.endurance_turns}T`, "rgba(10, 22, 34, 0.88)", accent, accent);
+      const pipGap = 5;
+      const pipStart = sx - ((maxHp - 1) * pipGap) / 2;
+      for (let i = 0; i < maxHp; i += 1) {
+        ctx.fillStyle = i < fl.strength ? accent : "rgba(255,255,255,0.22)";
+        ctx.fillRect(Math.round(pipStart + i * pipGap - 1.5), Math.round(sy + sizePx / 2 + 15), 3, 3);
+      }
+    }
+
+    // Spotted enemy flights (FoW <= 6 hexes from friendly ships or flights)
+    for (const ef of enemyFlights) {
+      const w = hexToWorld(ef.pos, HEX_RADIUS);
+      const [sx, sy] = toScreen(w.x, w.y);
+      const angle = ef.heading_to ? bearingRadBetween(ef.pos, ef.heading_to) : 0;
+      const sprite = getAirSpriteCanvas(ef.is_floatplane ? "floatplane" : "biplane", "red");
+      const sizePx = Math.max(18, Math.round(22 * zoom));
+
+      ctx.save();
+      ctx.strokeStyle = "rgba(229, 83, 75, 0.78)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - sizePx * 0.65);
+      ctx.lineTo(sx + sizePx * 0.65, sy);
+      ctx.lineTo(sx, sy + sizePx * 0.65);
+      ctx.lineTo(sx - sizePx * 0.65, sy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.translate(sx, sy);
+      ctx.rotate(angle);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(sprite, -sizePx / 2, -sizePx / 2, sizePx, sizePx);
+      ctx.restore();
+
+      const maxHp = Math.max(1, ef.max_strength);
+      const pipGap = 5;
+      const pipStart = sx - ((maxHp - 1) * pipGap) / 2;
+      for (let i = 0; i < maxHp; i += 1) {
+        ctx.fillStyle = i < ef.strength ? "#FF6B5A" : "rgba(255,255,255,0.2)";
+        ctx.fillRect(Math.round(pipStart + i * pipGap - 1.5), Math.round(sy + sizePx / 2 + 4), 3, 3);
+      }
     }
 
     // Helper to draw a ship token
@@ -2216,6 +2542,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     contactCues,
     renderTorpedoes,
     flights,
+    enemyFlights,
+    airTagLabels,
+    committedAirPreviews,
+    airAimDraft,
+    hoveredAirPreview,
     smokeCells,
     selectedShip,
     selectedShipId,
@@ -2323,6 +2654,21 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       return en.pos.q === hex.q && en.pos.r === hex.r;
     });
 
+    if (interactionMode === "air_hex") {
+      if (inMapBounds(hex, mapWidth, mapHeight)) {
+        onSelectAirHex?.(hex);
+      }
+      return;
+    }
+    if (interactionMode === "air_enemy") {
+      if (hitEnemy) {
+        onSelectAirEnemy?.(hitEnemy.id);
+      } else {
+        onCancelAimMode?.();
+      }
+      return;
+    }
+
     if (interactionMode === "coord_conc_fire" || interactionMode === "coord_torp_wall") {
       if (hitFriendly) {
         onToggleCoordShip?.(hitFriendly.id);
@@ -2426,7 +2772,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ? { kind: "move", option: hoveredMove }
       : (interactionMode === "torpedo" || interactionMode === "interrupt_torpedo") && hoveredTorpedo
         ? { kind: "torpedo", preview: hoveredTorpedo }
-        : null;
+        : (interactionMode === "air_hex" || interactionMode === "air_enemy") &&
+            airAimDraft &&
+            hoveredAirPreview
+          ? {
+              kind: "air",
+              missionLabel: airAimDraft.missionLabel,
+              targetHex: hoveredAirPreview.targetHex,
+              validEnemy: hoveredAirPreview.validEnemy,
+              entersInnerAa: hoveredAirPreview.preview.entersInnerAa,
+              entersOuterAa: hoveredAirPreview.preview.entersOuterAa,
+            }
+          : null;
 
   const popoverStyle = (() => {
     if (!anchoredShipPopover) return null;
@@ -2452,6 +2809,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           if (
             interactionMode === "torpedo" ||
             interactionMode === "secondary_target" ||
+            interactionMode === "air_hex" ||
+            interactionMode === "air_enemy" ||
             interactionMode === "interrupt_torpedo" ||
             interactionMode === "interrupt_shift_fire"
           ) {

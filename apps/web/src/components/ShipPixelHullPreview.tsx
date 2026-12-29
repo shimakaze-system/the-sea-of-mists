@@ -70,7 +70,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
       if ((t.status ?? "Operational") === "Destroyed") destroyedSet.add(idx);
     });
 
-    const hasFloatplane = ship.floatplanes_left > 0 || ship.design.floatplanes > 0;
+    const hasFloatplane = ship.floatplanes_left > 0;
     const hasBulge = ship.design.has_torpedo_bulge || ship.design.hull.torpedo_defense >= 0.25;
     const faction = ship.is_merchant ? "merchant" : ship.side === 0 ? "blue" : "red";
 

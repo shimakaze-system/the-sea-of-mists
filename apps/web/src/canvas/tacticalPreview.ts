@@ -1185,7 +1185,23 @@ function smokeGunneryPenalty(
   if (denseBlocked) {
     return airSpotted ? 0.2 : 0.35;
   }
-  return hasLight ? 0.2 : 0;
+  return hasLight ? (airSpotted ? 0 : 0.2) : 0;
+}
+
+export function isArtillerySpottingFor(
+  flight: AirFlight,
+  targetId: number,
+  attackerId: number,
+): boolean {
+  if (!flight.active || typeof flight.mission !== "object" || !("ArtillerySpotting" in flight.mission)) {
+    return false;
+  }
+  const spec = flight.mission.ArtillerySpotting;
+  if (spec.target_ship_id !== targetId) {
+    return false;
+  }
+  const beneficiaryId = spec.spot_for_ship_id ?? flight.home_ship_id;
+  return beneficiaryId === attackerId;
 }
 
 export function estimateGunneryHit(
@@ -1260,9 +1276,12 @@ export function estimateGunneryHit(
     attacker.straddle_target === target.id || attacker.straddle_target == null
       ? attacker.straddle_bonus
       : 0;
-  const airSpotted = friendlyFlights.some(
-    (f) => f.active && hexDistance(f.pos, target.pos) <= Math.max(1, f.recon_radius),
-  );
+  const airReconAllowed = weather !== "DenseFog" && weather !== "Night";
+  const airSpotted =
+    airReconAllowed &&
+    friendlyFlights.some(
+      (f) => isArtillerySpottingFor(f, target.id, attacker.id) && hexDistance(f.pos, target.pos) <= 4,
+    );
   const crossingT = isCrossingT(attacker.pos, attacker.facing, target.pos, target.facing);
   const smokePenalty = smokeGunneryPenalty(attacker.pos, target.pos, smokeCells, airSpotted);
 
@@ -1296,7 +1315,7 @@ export function estimateGunneryHit(
   const fcDmgMod = attacker.fc_damage_turns > 0 ? -0.15 : 0;
   const fcEqMod = attacker.design.has_enhanced_fc ? 0.03 : 0;
   const crossTMod = crossingT ? 0.15 : 0;
-  const airSpotBonus = airSpotted ? 0.06 : 0;
+  const airSpotBonus = airSpotted ? 0.08 : 0;
   const targetSpeed = isFullShipState(target) ? target.speed_hex : target.approx_speed_hex;
   const speedMod =
     targetSpeed === 0
@@ -1885,3 +1904,195 @@ export function computeCoordTorpedoWallPreview(opts: {
   });
   return out;
 }
+
+export function getShipCatapults(ship: ShipState): number {
+  const cap = ship.design.catapults ?? ship.design.hull.catapults;
+  if (typeof cap === "number" && cap >= 0) {
+    return cap;
+  }
+  return ship.design.floatplanes > 0 ? 1 : 0;
+}
+
+export interface CarrierFlightDeckStatus {
+  deckIntact: boolean;
+  speedOk: boolean;
+  courseStraight: boolean;
+  fireAndSmokeOk: boolean;
+  weatherReconCapOk: boolean;
+  weatherTorpedoOk: boolean;
+  canLaunchReconCap: boolean;
+  canLaunchTorpedo: boolean;
+  canLaunchAny: boolean;
+}
+
+/** Early carrier flight deck readiness check (omnidirectional launch: headwind requirement removed). */
+export function evaluateCarrierFlightDeck(
+  ship: ShipState,
+  order: ShipOrder | undefined,
+  weather: WeatherKind,
+): CarrierFlightDeckStatus {
+  const effTel = order?.telegraph ?? ship.telegraph;
+  const deckIntact = ship.flight_deck_damaged_turns === 0;
+  const speedOk = effTel === "Half" || effTel === "Full";
+  const courseStraight =
+    !ship.turned_sharply_this_turn &&
+    !ship.pending_turn &&
+    (!order?.turn || order.turn === "None") &&
+    !order?.follow_leader_id;
+  const fireAndSmokeOk = ship.fire_stacks < 2 && !ship.smoke_active && !order?.emit_smoke;
+  const weatherReconCapOk =
+    weather === "Clear" || weather === "LightMist" || weather === "Rain";
+  const weatherTorpedoOk = weather === "Clear" || weather === "LightMist";
+  const deckBaseOk = deckIntact && speedOk && courseStraight && fireAndSmokeOk;
+  const canLaunchReconCap = deckBaseOk && weatherReconCapOk;
+  const canLaunchTorpedo = deckBaseOk && weatherTorpedoOk;
+  return {
+    deckIntact,
+    speedOk,
+    courseStraight,
+    fireAndSmokeOk,
+    weatherReconCapOk,
+    weatherTorpedoOk,
+    canLaunchReconCap,
+    canLaunchTorpedo,
+    canLaunchAny: canLaunchReconCap || canLaunchTorpedo,
+  };
+}
+
+export interface AirPreviewPath {
+  path: Hex[];
+  finalHex: Hex;
+  entersInnerAa: boolean;
+  entersOuterAa: boolean;
+}
+
+function facingDiffDeg(a: number, b: number): number {
+  const d = Math.abs(normalizeFacing(a) - normalizeFacing(b));
+  return Math.min(d, 6 - d) * 60;
+}
+
+/** Preview flight path using the same 3-hex spotted-enemy avoidance rule as som-core. */
+export function computeAirPreviewPath(
+  origin: Hex,
+  dest: Hex,
+  spottedEnemyPositions: ReadonlyArray<Hex>,
+  mapWidth: number,
+  mapHeight: number,
+  mode: "avoid" | "spot3" | "strike",
+): AirPreviewPath {
+  const minEnemyDist = (h: Hex): number => {
+    let best = 99;
+    for (const ep of spottedEnemyPositions) {
+      const d = hexDistance(h, ep);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  if (mode === "strike") {
+    const line = hexLineTo(origin, dest);
+    const path: Hex[] = [origin, ...line];
+    let entersInnerAa = false;
+    let entersOuterAa = false;
+    for (const h of path) {
+      const md = minEnemyDist(h);
+      if (md <= 2) entersInnerAa = true;
+      else if (md <= 4) entersOuterAa = true;
+    }
+    return {
+      path,
+      finalHex: path[path.length - 1] ?? origin,
+      entersInnerAa,
+      entersOuterAa,
+    };
+  }
+
+  const holdAtSpot3 = mode === "spot3";
+  let cur = origin;
+  let prev: Hex | null = null;
+  const path: Hex[] = [origin];
+  let entersInnerAa = false;
+  let entersOuterAa = false;
+
+  const markAa = (h: Hex) => {
+    const md = minEnemyDist(h);
+    if (md <= 2) entersInnerAa = true;
+    else if (md <= 4) entersOuterAa = true;
+  };
+  markAa(cur);
+
+  for (let step = 0; step < 24; step += 1) {
+    const curMin = minEnemyDist(cur);
+    if (cur.q === dest.q && cur.r === dest.r && curMin >= 3) break;
+    if (holdAtSpot3 && hexDistance(cur, dest) === 3 && curMin >= 3) break;
+
+    const curDistDest = hexDistance(cur, dest);
+    const desiredDir = hexBearingTo(cur, dest);
+    const neighbors: Hex[] = [];
+    for (let f = 0; f < 6; f += 1) {
+      const n = stepHex(cur, f);
+      if (inMapBounds(n, mapWidth, mapHeight)) {
+        neighbors.push(n);
+      }
+    }
+    if (neighbors.length === 0) break;
+
+    let chosen: Hex | null = null;
+    if (curMin < 3) {
+      neighbors.sort((a, b) => {
+        const da = minEnemyDist(a);
+        const db = minEnemyDist(b);
+        if (db !== da) return db - da;
+        return hexDistance(a, dest) - hexDistance(b, dest);
+      });
+      const best = neighbors[0];
+      if (
+        best &&
+        (minEnemyDist(best) > curMin ||
+          (minEnemyDist(best) === curMin && hexDistance(best, dest) < curDistDest))
+      ) {
+        chosen = best;
+      }
+    } else {
+      const safe = neighbors.filter((n) => minEnemyDist(n) >= 3);
+      if (safe.length === 0) break;
+      const closer = safe.filter((n) => hexDistance(n, dest) < curDistDest);
+      if (closer.length > 0) {
+        closer.sort(
+          (a, b) =>
+            facingDiffDeg(hexBearingTo(cur, a), desiredDir) -
+            facingDiffDeg(hexBearingTo(cur, b), desiredDir),
+        );
+        chosen = closer[0];
+      } else {
+        const side = safe.filter(
+          (n) =>
+            hexDistance(n, dest) === curDistDest &&
+            (!prev || n.q !== prev.q || n.r !== prev.r),
+        );
+        if (side.length > 0 && !(holdAtSpot3 && curDistDest <= 3)) {
+          side.sort(
+            (a, b) =>
+              facingDiffDeg(hexBearingTo(cur, a), desiredDir) -
+              facingDiffDeg(hexBearingTo(cur, b), desiredDir),
+          );
+          chosen = side[0];
+        }
+      }
+    }
+
+    if (!chosen) break;
+    prev = cur;
+    cur = chosen;
+    path.push(cur);
+    markAa(cur);
+  }
+
+  return {
+    path,
+    finalHex: cur,
+    entersInnerAa,
+    entersOuterAa,
+  };
+}
+
