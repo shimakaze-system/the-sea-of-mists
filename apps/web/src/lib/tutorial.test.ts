@@ -20,15 +20,16 @@ describe("tutorial level configuration and progress evaluator", () => {
       "cv_hosho",
     ]);
     const maxSlotsByHull: Record<string, number> = {
-      bb_queen_elizabeth: 3,
-      ca_myoko: 2,
-      dd_fubuki: 1,
-      cv_hosho: 3,
-      bc_kongo: 3,
-      cl_omaha: 2,
-      dd_v_and_w: 1,
+      bb_queen_elizabeth: 4,
+      ca_myoko: 3,
+      dd_fubuki: 2,
+      cv_hosho: 4,
+      bc_kongo: 4,
+      cl_omaha: 3,
+      dd_v_and_w: 2,
     };
     for (const s of [...TUTORIAL_BLUE_FLEET, ...TUTORIAL_RED_FLEET]) {
+      expect(s.schema_version).toBe(2);
       expect(s.equipment_ids.length).toBeLessThanOrEqual(maxSlotsByHull[s.hull_id] ?? 0);
     }
     expect(TUTORIAL_RED_FLEET.length).toBeGreaterThanOrEqual(3);

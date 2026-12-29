@@ -1,5 +1,6 @@
 //! Parametric continuous naval ballistics model (De Marre / Krupp penetration,
-//! continuous angle-of-fall, armor obliquity, and emergent Immunity Zone analysis).
+//! continuous angle-of-fall, armor obliquity, turret/barbette resistance,
+//! and emergent Immunity Zone analysis).
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,8 @@ pub struct BallisticSample {
     pub total_pen_mm: f64,
     pub belt_pen_mm: f64,
     pub deck_pen_mm: f64,
+    #[serde(default)]
+    pub turret_pen_mm: f64,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +47,7 @@ impl PenOutcome {
     }
 }
 
-/// Evaluates continuous striking velocity, fall angle, and horizontal/vertical penetration.
+/// Evaluates continuous striking velocity, fall angle, and belt/deck/turret penetration.
 pub fn compute_ballistics(gun: &GunDef, range_hex: u32) -> BallisticSample {
     let d = range_hex as f64;
     let max_r = gun.max_range_hex.max(1) as f64;
@@ -63,6 +66,7 @@ pub fn compute_ballistics(gun: &GunDef, range_hex: u32) -> BallisticSample {
 
     let belt_pen_mm = total_pen_mm * theta_rad.cos().powf(1.4);
     let deck_pen_mm = total_pen_mm * theta_rad.sin().powf(1.35) * 1.15;
+    let turret_pen_mm = belt_pen_mm * 0.94;
 
     BallisticSample {
         range_hex,
@@ -71,6 +75,7 @@ pub fn compute_ballistics(gun: &GunDef, range_hex: u32) -> BallisticSample {
         total_pen_mm,
         belt_pen_mm,
         deck_pen_mm,
+        turret_pen_mm,
     }
 }
 
@@ -92,6 +97,30 @@ pub fn evaluate_armor_zone(
     } else if belt_hits {
         ArmorZoneResult::BeltPenetrated
     } else if deck_hits {
+        ArmorZoneResult::DeckPenetrated
+    } else {
+        ArmorZoneResult::Immune
+    }
+}
+
+/// Evaluates whether a shell can penetrate a turret face (flat/mid) or turret roof (~42% thickness, plunging).
+pub fn evaluate_turret_zone(
+    gun: &GunDef,
+    range_hex: u32,
+    turret_armor_mm: f64,
+    aspect_obliquity_cos: f64,
+) -> ArmorZoneResult {
+    let b = compute_ballistics(gun, range_hex);
+    let eff_face = turret_armor_mm.max(0.0) / aspect_obliquity_cos.clamp(0.45, 1.0);
+    let roof_mm = (turret_armor_mm * 0.42).max(12.0);
+    let face_hits = b.angle_of_fall_deg <= 28.0 && b.turret_pen_mm >= eff_face;
+    let roof_hits = b.angle_of_fall_deg >= 16.0 && b.deck_pen_mm >= roof_mm;
+
+    if b.angle_of_fall_deg >= 22.0 && roof_hits {
+        ArmorZoneResult::DeckPenetrated
+    } else if face_hits {
+        ArmorZoneResult::BeltPenetrated
+    } else if roof_hits {
         ArmorZoneResult::DeckPenetrated
     } else {
         ArmorZoneResult::Immune
@@ -123,6 +152,25 @@ pub fn compute_immunity_zone(
     let mut end: Option<u32> = None;
     for r in 1..=gun.max_range_hex {
         let z = evaluate_armor_zone(gun, r, belt_armor_mm, deck_armor_mm, 0.94);
+        if z == ArmorZoneResult::Immune {
+            if start.is_none() {
+                start = Some(r);
+            }
+            end = Some(r);
+        }
+    }
+    match (start, end) {
+        (Some(a), Some(b)) => Some((a, b)),
+        _ => None,
+    }
+}
+
+/// Returns `(min_hex, max_hex)` of the target's turret/barbette Immunity Zone against `gun`.
+pub fn compute_turret_immunity_zone(gun: &GunDef, turret_armor_mm: f64) -> Option<(u32, u32)> {
+    let mut start: Option<u32> = None;
+    let mut end: Option<u32> = None;
+    for r in 1..=gun.max_range_hex {
+        let z = evaluate_turret_zone(gun, r, turret_armor_mm, 0.94);
         if z == ArmorZoneResult::Immune {
             if start.is_none() {
                 start = Some(r);

@@ -1,13 +1,15 @@
-//! Gunnery resolution, auto shell selection, high-variance critical hits
-//! (including rare HMS Hood-style magazine detonation), 3-track survival,
-//! 4-stack Severe Fire full-ship shutdown, and automatic damage control.
+//! Gunnery resolution, 6-zone ballistic hit sampling, strict location-bound critical
+//! hits (Main Magazine Detonation strictly Fore/Aft turret zones only; sympathetic
+//! torpedo detonation strictly loaded exposed deck mounts), 4-zone fires, and DC helpers.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ballistics::{
-    base_range_accuracy, compute_ballistics, evaluate_armor_zone, ArmorZoneResult, PenOutcome,
+    base_range_accuracy, compute_ballistics, evaluate_armor_zone, evaluate_turret_zone,
+    ArmorZoneResult, PenOutcome,
 };
 use crate::data::{GunDef, ShipClass, WeatherKind};
+use crate::refit::ArmorScheme;
 use crate::rng::DeterministicRng;
 use crate::weather::weather_modifiers;
 
@@ -44,11 +46,136 @@ pub enum DcPriority {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HullZone {
+    Bow,
+    ForeTurrets,
+    Superstructure,
+    MidshipsCitadel,
+    AftTurrets,
+    Stern,
+}
+
+impl HullZone {
+    pub const ALL: [HullZone; 6] = [
+        HullZone::Bow,
+        HullZone::ForeTurrets,
+        HullZone::Superstructure,
+        HullZone::MidshipsCitadel,
+        HullZone::AftTurrets,
+        HullZone::Stern,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            HullZone::Bow => 0,
+            HullZone::ForeTurrets => 1,
+            HullZone::Superstructure => 2,
+            HullZone::MidshipsCitadel => 3,
+            HullZone::AftTurrets => 4,
+            HullZone::Stern => 5,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            HullZone::Bow => "bow",
+            HullZone::ForeTurrets => "fore_turrets",
+            HullZone::Superstructure => "superstructure",
+            HullZone::MidshipsCitadel => "midships_citadel",
+            HullZone::AftTurrets => "aft_turrets",
+            HullZone::Stern => "stern",
+        }
+    }
+
+    pub const fn is_non_vital(self) -> bool {
+        matches!(
+            self,
+            HullZone::Bow | HullZone::Superstructure | HullZone::Stern
+        )
+    }
+
+    pub const fn associated_fire_zone(self) -> FireZone {
+        match self {
+            HullZone::Bow | HullZone::ForeTurrets => FireZone::Fore,
+            HullZone::Superstructure => FireZone::Superstructure,
+            HullZone::MidshipsCitadel => FireZone::Midships,
+            HullZone::AftTurrets | HullZone::Stern => FireZone::Aft,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FireZone {
+    Fore,
+    Superstructure,
+    Midships,
+    Aft,
+}
+
+impl FireZone {
+    pub const ALL: [FireZone; 4] = [
+        FireZone::Fore,
+        FireZone::Superstructure,
+        FireZone::Midships,
+        FireZone::Aft,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            FireZone::Fore => 0,
+            FireZone::Superstructure => 1,
+            FireZone::Midships => 2,
+            FireZone::Aft => 3,
+        }
+    }
+
+    pub const fn from_index(idx: usize) -> Self {
+        match idx {
+            0 => FireZone::Fore,
+            1 => FireZone::Superstructure,
+            2 => FireZone::Midships,
+            _ => FireZone::Aft,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoneAppearance {
+    #[default]
+    Intact,
+    Damaged,
+    Charred,
+}
+
+impl ZoneAppearance {
+    pub fn from_hp(hp: f64) -> Self {
+        if hp <= 0.0 {
+            ZoneAppearance::Charred
+        } else if hp < 50.0 {
+            ZoneAppearance::Damaged
+        } else {
+            ZoneAppearance::Intact
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ZoneAppearance::Intact => "Intact",
+            ZoneAppearance::Damaged => "Damaged",
+            ZoneAppearance::Charred => "Charred",
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CritKind {
     MagazineDetonation,
     TurretBurnout,
+    TorpedoMountDetonation,
     RudderJam,
+    PropellerShaftHit,
     BoilerRupture,
+    BoilerRoomDestroyed,
     BridgeFcHit,
     WaterlineBreach,
     StandardCitadel,
@@ -59,8 +186,11 @@ impl CritKind {
         match self {
             CritKind::MagazineDetonation => "magazine_detonation",
             CritKind::TurretBurnout => "turret_burnout",
+            CritKind::TorpedoMountDetonation => "torpedo_mount_detonation",
             CritKind::RudderJam => "rudder_jam",
+            CritKind::PropellerShaftHit => "propeller_shaft_hit",
             CritKind::BoilerRupture => "boiler_rupture",
+            CritKind::BoilerRoomDestroyed => "boiler_room_destroyed",
             CritKind::BridgeFcHit => "bridge_fc_hit",
             CritKind::WaterlineBreach => "waterline_breach",
             CritKind::StandardCitadel => "standard_citadel",
@@ -75,14 +205,23 @@ pub struct ShotContext {
     pub target_class: ShipClass,
     pub target_belt_mm: f64,
     pub target_deck_mm: f64,
+    pub target_turret_mm: f64,
+    pub target_armor_scheme: ArmorScheme,
+    pub target_has_fore_turrets: bool,
+    pub target_has_aft_turrets: bool,
+    pub target_has_loaded_deck_torps: bool,
+    pub target_has_oxygen_torps: bool,
     /// Baseline hull flash-door safety (`false` = missing flash doors -> 2.0x detonation risk).
     pub target_flash_protection: bool,
     /// Upgraded anti-flash doors refit (`true` = -55% detonation risk).
     pub target_anti_flash_upgrade: bool,
     pub aspect_obliquity_cos: f64,
+    /// `+1` bow-on incoming, `0` broadside/beam incoming, `-1` stern-chase incoming.
+    pub incoming_aspect_end: i8,
     pub straddle_bonus: f64,
     pub air_spot_bonus: f64,
     pub enhanced_fc: bool,
+    pub attacker_radar_fc: bool,
     pub weather: WeatherKind,
     pub smoke_acc_penalty: f64,
     pub attacker_turning: bool,
@@ -100,10 +239,58 @@ pub struct ShellHitResult {
     pub hit: bool,
     pub shell_type: ShellType,
     pub outcome: PenOutcome,
+    pub zone: HullZone,
     pub structure_dmg: f64,
     pub buoyancy_dmg: f64,
     pub fire_added: u8,
     pub crit: Option<CritKind>,
+}
+
+/// Samples a hit zone on the target hull.
+/// When `waterline_only` is true (torpedoes & collisions), `Superstructure` ALWAYS has 0% weight.
+pub fn sample_hit_zone(
+    rng: &mut DeterministicRng,
+    incoming_aspect_end: i8,
+    angle_of_fall_deg: f64,
+    shell_type: ShellType,
+    waterline_only: bool,
+) -> HullZone {
+    let mut weights: [f64; 6] = if waterline_only {
+        match incoming_aspect_end.cmp(&0) {
+            std::cmp::Ordering::Greater => [42.0, 26.0, 0.0, 20.0, 8.0, 4.0],
+            std::cmp::Ordering::Less => [4.0, 8.0, 0.0, 20.0, 26.0, 42.0],
+            std::cmp::Ordering::Equal => [13.0, 16.0, 0.0, 42.0, 16.0, 13.0],
+        }
+    } else {
+        let mut w = match incoming_aspect_end.cmp(&0) {
+            std::cmp::Ordering::Greater => [28.0, 26.0, 22.0, 14.0, 6.0, 4.0],
+            std::cmp::Ordering::Less => [4.0, 6.0, 22.0, 14.0, 26.0, 28.0],
+            std::cmp::Ordering::Equal => [8.0, 15.0, 24.0, 30.0, 15.0, 8.0],
+        };
+        if angle_of_fall_deg >= 18.0 || shell_type == ShellType::HE {
+            w[HullZone::Superstructure.index()] += 10.0;
+            w[HullZone::ForeTurrets.index()] += 2.0;
+            w[HullZone::AftTurrets.index()] += 2.0;
+        }
+        w
+    };
+    if waterline_only {
+        weights[HullZone::Superstructure.index()] = 0.0;
+    }
+
+    let total: f64 = weights.iter().sum();
+    let mut pick = rng.next_f64() * total;
+    for zone in HullZone::ALL {
+        let w = weights[zone.index()];
+        if w <= 0.0 {
+            continue;
+        }
+        if pick < w {
+            return zone;
+        }
+        pick -= w;
+    }
+    HullZone::MidshipsCitadel
 }
 
 /// Static shell selection helper (used when ballistic context is unavailable).
@@ -159,22 +346,41 @@ pub fn select_shell_for_context(gun: &GunDef, ctx: &ShotContext) -> ShellType {
     }
 }
 
-/// Computes clamped hit probability `[0.01, 0.65]` for one shell.
+/// Computes clamped hit probability `[0.01, 0.65]` (or `0.75` under concentrated fire) for one shell.
 pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     let base = base_range_accuracy(gun, ctx.range_hex);
     if base <= 0.0 {
         return 0.0;
     }
     let wm = weather_modifiers(ctx.weather);
-    let weather_mod = if ctx.attacker_class == ShipClass::DD {
+    let mut weather_mod = if ctx.attacker_class == ShipClass::DD {
         wm.dd_gun_acc_mod
     } else {
         wm.gun_acc_mod
     };
+    let radar_active = ctx.attacker_radar_fc && !ctx.attacker_fc_damaged;
+    if radar_active
+        && weather_mod < 0.0
+        && matches!(
+            ctx.weather,
+            WeatherKind::LightMist
+                | WeatherKind::DenseFog
+                | WeatherKind::Rain
+                | WeatherKind::Night
+        )
+    {
+        weather_mod *= 0.40;
+    }
     let turn_mod = if ctx.attacker_turning { -0.10 } else { 0.0 };
     let flank_mod = if ctx.attacker_flank { -0.05 } else { 0.0 };
     let fc_dmg_mod = if ctx.attacker_fc_damaged { -0.15 } else { 0.0 };
-    let fc_eq_mod = if ctx.enhanced_fc { 0.03 } else { 0.0 };
+    let fc_eq_mod = if ctx.enhanced_fc {
+        0.03
+    } else if radar_active {
+        0.02
+    } else {
+        0.0
+    };
     let cross_t_mod = if ctx.crossing_t_bonus { 0.15 } else { 0.0 };
     let conc_mod = if ctx.concentrated_fire { 0.15 } else { 0.0 };
     let hit_cap = if ctx.concentrated_fire { 0.75 } else { 0.65 };
@@ -199,19 +405,18 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
         + speed_mod
         - ctx.smoke_acc_penalty.max(0.0)
         - ctx.multi_ship_penalty.max(0.0))
-        .clamp(0.01, hit_cap)
+    .clamp(0.01, hit_cap)
 }
 
-/// Rolls the full realistic high-variance critical table upon a citadel penetration.
-pub fn roll_citadel_crit(
+/// Rolls a strictly location-bound critical upon a turret/barbette zone penetration.
+/// ONLY turret/magazine crits may be returned here.
+pub fn roll_turret_zone_crit(
     rng: &mut DeterministicRng,
     target_flash_protection: bool,
     target_anti_flash_upgrade: bool,
     target_is_heavy_gun_hit: bool,
 ) -> CritKind {
-    // Base magazine detonation rate: 1.5%–3%, doubled without stock flash doors,
-    // reduced by 55% (* 0.45) when upgraded anti-flash doors are installed.
-    let base_det = if target_is_heavy_gun_hit { 0.03 } else { 0.015 };
+    let base_det = if target_is_heavy_gun_hit { 0.045 } else { 0.02 };
     let stock_mult = if target_flash_protection { 1.0 } else { 2.0 };
     let upgrade_mult = if target_anti_flash_upgrade { 0.45 } else { 1.0 };
     let det_prob = base_det * stock_mult * upgrade_mult;
@@ -220,23 +425,54 @@ pub fn roll_citadel_crit(
     if roll < det_prob {
         return CritKind::MagazineDetonation;
     }
-    let rem = roll - det_prob;
-    if rem < 0.12 {
+    if roll - det_prob < 0.42 {
         CritKind::TurretBurnout
-    } else if rem < 0.22 {
-        CritKind::RudderJam
-    } else if rem < 0.38 {
+    } else {
+        CritKind::StandardCitadel
+    }
+}
+
+/// Rolls a strictly location-bound critical upon a midships machinery citadel penetration.
+/// IRON RULE: Main Magazine Detonation is NEVER returned from `MidshipsCitadel`!
+pub fn roll_midships_citadel_crit(
+    rng: &mut DeterministicRng,
+    target_has_loaded_deck_torps: bool,
+    target_has_oxygen_torps: bool,
+) -> CritKind {
+    if target_has_loaded_deck_torps {
+        let torp_det_prob = if target_has_oxygen_torps { 0.16 } else { 0.08 };
+        if rng.chance(torp_det_prob) {
+            return CritKind::TorpedoMountDetonation;
+        }
+    }
+    let roll = rng.next_f64();
+    if roll < 0.14 {
+        CritKind::BoilerRoomDestroyed
+    } else if roll < 0.38 {
         CritKind::BoilerRupture
-    } else if rem < 0.50 {
-        CritKind::BridgeFcHit
-    } else if rem < 0.68 {
+    } else if roll < 0.64 {
         CritKind::WaterlineBreach
     } else {
         CritKind::StandardCitadel
     }
 }
 
-/// Resolves a single shell fired from `gun`.
+/// Legacy helper kept for `som-sim` compatibility; delegates to turret-zone crit logic.
+pub fn roll_citadel_crit(
+    rng: &mut DeterministicRng,
+    target_flash_protection: bool,
+    target_anti_flash_upgrade: bool,
+    target_is_heavy_gun_hit: bool,
+) -> CritKind {
+    roll_turret_zone_crit(
+        rng,
+        target_flash_protection,
+        target_anti_flash_upgrade,
+        target_is_heavy_gun_hit,
+    )
+}
+
+/// Resolves a single shell fired from `gun` with 6-zone armor & location-bound crit physics.
 pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext) -> ShellHitResult {
     let shell_type = select_shell_for_context(gun, ctx);
     let p_hit = compute_hit_probability(gun, ctx);
@@ -245,6 +481,7 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
             hit: false,
             shell_type,
             outcome: PenOutcome::BounceOrShatter,
+            zone: HullZone::MidshipsCitadel,
             structure_dmg: 0.0,
             buoyancy_dmg: 0.0,
             fire_added: 0,
@@ -252,43 +489,107 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
         };
     }
 
+    let b = compute_ballistics(gun, ctx.range_hex);
+    let zone = sample_hit_zone(
+        rng,
+        ctx.incoming_aspect_end,
+        b.angle_of_fall_deg,
+        shell_type,
+        false,
+    );
+
+    let (eff_belt_mult, eff_turret_mult) = match ctx.target_armor_scheme {
+        ArmorScheme::AllOrNothing => (1.08, 1.08),
+        ArmorScheme::Distributed => (0.95, 0.97),
+    };
+    let eff_belt_mm = ctx.target_belt_mm * eff_belt_mult;
+    let eff_turret_mm = ctx.target_turret_mm * eff_turret_mult;
+    let has_zone_turrets = match zone {
+        HullZone::ForeTurrets => ctx.target_has_fore_turrets,
+        HullZone::AftTurrets => ctx.target_has_aft_turrets,
+        _ => false,
+    };
+
     match shell_type {
         ShellType::HE => {
             let variance = 0.85 + rng.next_f64() * 0.35;
-            let armor_mit = (1.0 - ctx.target_belt_mm / 900.0).clamp(0.55, 1.0);
-            let dmg = gun.he_damage * variance * armor_mit;
-            let fire_added = u8::from(rng.chance(gun.he_fire_chance));
-            // Ch. 05: HE damages exposed rangefinders/FC or turrets with low probability
-            let crit_mult = if ctx.concentrated_fire { 1.5 } else { 1.0 };
-            let crit = if rng.chance(0.06 * crit_mult) {
-                Some(CritKind::BridgeFcHit)
-            } else if gun.is_heavy && ctx.target_belt_mm <= 30.0 && rng.chance(0.05 * crit_mult) {
-                Some(CritKind::TurretBurnout)
-            } else {
-                None
+            let armor_ref = match zone {
+                HullZone::Superstructure => 15.0,
+                HullZone::Bow | HullZone::Stern => {
+                    if ctx.target_armor_scheme == ArmorScheme::Distributed && gun.caliber_mm <= 155.0
+                    {
+                        45.0
+                    } else {
+                        18.0
+                    }
+                }
+                HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => eff_turret_mm,
+                _ => eff_belt_mm,
             };
+            let armor_mit = (1.0 - armor_ref / 900.0).clamp(0.55, 1.0);
+            let dmg = gun.he_damage * variance * armor_mit;
+            let fire_bonus = if zone == HullZone::Superstructure { 1.15 } else { 1.0 };
+            let fire_added = u8::from(rng.chance((gun.he_fire_chance * fire_bonus).min(0.65)));
+            let crit_mult = if ctx.concentrated_fire { 1.5 } else { 1.0 };
+
+            let crit = match zone {
+                HullZone::Superstructure if rng.chance(0.09 * crit_mult) => {
+                    Some(CritKind::BridgeFcHit)
+                }
+                HullZone::ForeTurrets | HullZone::AftTurrets
+                    if has_zone_turrets
+                        && gun.is_heavy
+                        && ctx.target_turret_mm <= 45.0
+                        && rng.chance(0.06 * crit_mult) =>
+                {
+                    Some(CritKind::TurretBurnout)
+                }
+                HullZone::MidshipsCitadel
+                    if ctx.target_has_loaded_deck_torps
+                        && rng.chance(
+                            if ctx.target_has_oxygen_torps { 0.10 } else { 0.05 } * crit_mult,
+                        ) =>
+                {
+                    Some(CritKind::TorpedoMountDetonation)
+                }
+                HullZone::Stern if gun.caliber_mm >= 140.0 && rng.chance(0.05 * crit_mult) => {
+                    Some(CritKind::RudderJam)
+                }
+                _ => None,
+            };
+
             ShellHitResult {
                 hit: true,
                 shell_type,
                 outcome: PenOutcome::NormalPenetration,
+                zone,
                 structure_dmg: dmg,
-                buoyancy_dmg: dmg * 0.08,
+                buoyancy_dmg: if matches!(zone, HullZone::Bow | HullZone::Stern | HullZone::MidshipsCitadel) {
+                    dmg * 0.08
+                } else {
+                    0.0
+                },
                 fire_added,
                 crit,
             }
         }
         ShellType::AP => {
-            // Overpenetration on unarmored/thin hulls (DD, Merchant, CV belt <= 25mm)
-            let overpen_prob = if ctx.target_belt_mm <= 25.0 && gun.caliber_mm >= 203.0 {
+            // Superstructure / unarmored hulls are prone to overpenetration by large AP shells
+            let thin_target = zone == HullZone::Superstructure
+                || (matches!(zone, HullZone::Bow | HullZone::Stern)
+                    && !(ctx.target_armor_scheme == ArmorScheme::Distributed
+                        && gun.caliber_mm <= 155.0))
+                || ctx.target_belt_mm <= 25.0;
+            let overpen_prob = if thin_target && gun.caliber_mm >= 203.0 {
                 0.72
-            } else if ctx.target_belt_mm <= 25.0 && gun.caliber_mm >= 150.0 {
+            } else if thin_target && gun.caliber_mm >= 150.0 {
                 0.45
             } else {
                 0.0
             };
             if overpen_prob > 0.0 && rng.chance(overpen_prob) {
                 let dmg = gun.ap_damage * (0.15 + rng.next_f64() * 0.10);
-                let minor_crit = if rng.chance(0.10) {
+                let minor_crit = if zone == HullZone::Superstructure && rng.chance(0.10) {
                     Some(CritKind::BridgeFcHit)
                 } else {
                     None
@@ -297,35 +598,66 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     hit: true,
                     shell_type,
                     outcome: PenOutcome::Overpenetration,
+                    zone,
                     structure_dmg: dmg,
-                    buoyancy_dmg: dmg * 0.10,
+                    buoyancy_dmg: if zone == HullZone::Superstructure {
+                        0.0
+                    } else {
+                        gun.ap_damage * 0.05
+                    },
                     fire_added: 0,
                     crit: minor_crit,
                 };
             }
 
             let obliq = ctx.aspect_obliquity_cos.clamp(0.45, 1.0);
-            let zone = evaluate_armor_zone(
-                gun,
-                ctx.range_hex,
-                ctx.target_belt_mm,
-                ctx.target_deck_mm,
-                obliq,
-            );
-            let b = compute_ballistics(gun, ctx.range_hex);
             let variance = 0.85 + rng.next_f64() * 0.35;
 
-            let outcome = match zone {
+            let (arm_zone, check_armor_mm) = match zone {
+                HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => {
+                    (evaluate_turret_zone(gun, ctx.range_hex, eff_turret_mm, obliq), eff_turret_mm)
+                }
+                HullZone::ForeTurrets | HullZone::AftTurrets => {
+                    let upper_belt = (eff_belt_mm * 0.55).max(15.0);
+                    (
+                        evaluate_armor_zone(gun, ctx.range_hex, upper_belt, ctx.target_deck_mm * 0.65, obliq),
+                        upper_belt,
+                    )
+                }
+                HullZone::Bow | HullZone::Stern => {
+                    let end_belt = if ctx.target_armor_scheme == ArmorScheme::Distributed {
+                        (eff_belt_mm * 0.35).max(35.0)
+                    } else {
+                        19.0
+                    };
+                    (
+                        evaluate_armor_zone(gun, ctx.range_hex, end_belt, 18.0, obliq),
+                        end_belt,
+                    )
+                }
+                HullZone::Superstructure => (ArmorZoneResult::BeltPenetrated, 16.0),
+                HullZone::MidshipsCitadel => (
+                    evaluate_armor_zone(gun, ctx.range_hex, eff_belt_mm, ctx.target_deck_mm, obliq),
+                    eff_belt_mm,
+                ),
+            };
+
+            let outcome = match arm_zone {
                 ArmorZoneResult::Immune => {
-                    let eff_belt = ctx.target_belt_mm.max(10.0) / obliq;
-                    let belt_ratio = b.belt_pen_mm / eff_belt;
+                    let eff_plate = check_armor_mm.max(10.0) / obliq;
+                    let pen_ref = match zone {
+                        HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => {
+                            b.turret_pen_mm
+                        }
+                        _ => b.belt_pen_mm,
+                    };
+                    let belt_ratio = pen_ref / eff_plate;
                     let deck_ratio = if b.angle_of_fall_deg >= 12.0 {
                         b.deck_pen_mm / ctx.target_deck_mm.max(8.0)
                     } else {
                         0.0
                     };
                     let best_ratio = belt_ratio.max(deck_ratio);
-                    // Ch. 05 L58: pen < 85% of effective armor always bounces/shatters
                     if best_ratio < 0.85 {
                         PenOutcome::BounceOrShatter
                     } else if rng.chance(0.16) {
@@ -337,19 +669,33 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     }
                 }
                 ArmorZoneResult::BeltPenetrated | ArmorZoneResult::DeckPenetrated => {
-                    let eff_ratio = match zone {
-                        ArmorZoneResult::BeltPenetrated => {
-                            b.belt_pen_mm / (ctx.target_belt_mm.max(10.0) / obliq)
-                        }
-                        _ => b.deck_pen_mm / ctx.target_deck_mm.max(8.0),
-                    };
-                    let max_cit = if ctx.target_belt_mm <= 5.0 { 0.15 } else { 0.72 };
-                    let conc_cit = if ctx.concentrated_fire { 0.08 } else { 0.0 };
-                    let cit_chance = (0.30 + (eff_ratio - 1.0) * 0.45 + conc_cit).clamp(0.15, max_cit);
-                    if rng.chance(cit_chance) {
-                        PenOutcome::CitadelPenetration
-                    } else {
+                    let can_citadel = matches!(
+                        zone,
+                        HullZone::MidshipsCitadel | HullZone::ForeTurrets | HullZone::AftTurrets
+                    ) && (zone == HullZone::MidshipsCitadel || has_zone_turrets);
+                    if !can_citadel {
                         PenOutcome::NormalPenetration
+                    } else {
+                        let eff_ratio = match arm_zone {
+                            ArmorZoneResult::BeltPenetrated => {
+                                let pen_ref = if has_zone_turrets {
+                                    b.turret_pen_mm
+                                } else {
+                                    b.belt_pen_mm
+                                };
+                                pen_ref / (check_armor_mm.max(10.0) / obliq)
+                            }
+                            _ => b.deck_pen_mm / ctx.target_deck_mm.max(8.0),
+                        };
+                        let max_cit = if check_armor_mm <= 5.0 { 0.15 } else { 0.72 };
+                        let conc_cit = if ctx.concentrated_fire { 0.08 } else { 0.0 };
+                        let cit_chance =
+                            (0.30 + (eff_ratio - 1.0) * 0.45 + conc_cit).clamp(0.15, max_cit);
+                        if rng.chance(cit_chance) {
+                            PenOutcome::CitadelPenetration
+                        } else {
+                            PenOutcome::NormalPenetration
+                        }
                     }
                 }
             };
@@ -359,7 +705,7 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     hit: true,
                     shell_type,
                     outcome,
-                    // Ch. 05 L58: 0%–10% scratch damage
+                    zone,
                     structure_dmg: gun.ap_damage * (rng.next_f64() * 0.10),
                     buoyancy_dmg: 0.0,
                     fire_added: 0,
@@ -369,56 +715,113 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     hit: true,
                     shell_type,
                     outcome,
-                    // Ch. 05 L59: 15%–25% damage
+                    zone,
                     structure_dmg: gun.ap_damage * (0.15 + rng.next_f64() * 0.10),
-                    buoyancy_dmg: gun.ap_damage * 0.05,
+                    buoyancy_dmg: if zone == HullZone::Superstructure {
+                        0.0
+                    } else {
+                        gun.ap_damage * 0.05
+                    },
                     fire_added: 0,
-                    crit: if rng.chance(0.08) {
+                    crit: if zone == HullZone::Superstructure && rng.chance(0.08) {
                         Some(CritKind::BridgeFcHit)
                     } else {
                         None
                     },
                 },
                 PenOutcome::NormalPenetration => {
-                    // Ch. 05 L60: 40%–65% standard damage with chance of non-catastrophic module damage
                     let dmg_mult = 0.40 + rng.next_f64() * 0.25;
-                    let minor_crit = if rng.chance(0.10) {
-                        let r = rng.next_f64();
-                        if r < 0.40 {
-                            Some(CritKind::BridgeFcHit)
-                        } else if r < 0.75 {
-                            Some(CritKind::BoilerRupture)
-                        } else {
-                            Some(CritKind::RudderJam)
+                    let minor_crit = match zone {
+                        HullZone::Superstructure if rng.chance(0.14) => Some(CritKind::BridgeFcHit),
+                        HullZone::ForeTurrets | HullZone::AftTurrets
+                            if has_zone_turrets && rng.chance(0.10) =>
+                        {
+                            Some(CritKind::TurretBurnout)
                         }
+                        HullZone::MidshipsCitadel => {
+                            if ctx.target_has_loaded_deck_torps
+                                && rng.chance(if ctx.target_has_oxygen_torps {
+                                    0.12
+                                } else {
+                                    0.06
+                                })
+                            {
+                                Some(CritKind::TorpedoMountDetonation)
+                            } else if rng.chance(0.10) {
+                                Some(CritKind::BoilerRupture)
+                            } else {
+                                None
+                            }
+                        }
+                        HullZone::Bow => {
+                            let flood_p = if ctx.target_armor_scheme == ArmorScheme::Distributed {
+                                0.075
+                            } else {
+                                0.10
+                            };
+                            if rng.chance(flood_p) {
+                                Some(CritKind::WaterlineBreach)
+                            } else {
+                                None
+                            }
+                        }
+                        HullZone::Stern => {
+                            let r = rng.next_f64();
+                            if r < 0.14 {
+                                Some(CritKind::RudderJam)
+                            } else if r < 0.22 {
+                                Some(CritKind::PropellerShaftHit)
+                            } else if r < 0.30 {
+                                Some(CritKind::WaterlineBreach)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    let buoy_mult = if zone == HullZone::Superstructure {
+                        0.0
+                    } else if matches!(zone, HullZone::Bow | HullZone::Stern)
+                        && ctx.target_armor_scheme == ArmorScheme::Distributed
+                    {
+                        0.10
                     } else {
-                        None
+                        0.14
                     };
                     ShellHitResult {
                         hit: true,
                         shell_type,
                         outcome,
+                        zone,
                         structure_dmg: gun.ap_damage * dmg_mult * variance,
-                        buoyancy_dmg: gun.ap_damage * 0.14 * variance,
+                        buoyancy_dmg: gun.ap_damage * buoy_mult * variance,
                         fire_added: u8::from(rng.chance(0.12)),
                         crit: minor_crit,
                     }
                 }
                 PenOutcome::CitadelPenetration => {
-                    let crit = roll_citadel_crit(
-                        rng,
-                        ctx.target_flash_protection,
-                        ctx.target_anti_flash_upgrade,
-                        gun.is_heavy,
-                    );
-                    // Ch. 05 L61: 100%–150% damage
+                    let crit = match zone {
+                        HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => {
+                            roll_turret_zone_crit(
+                                rng,
+                                ctx.target_flash_protection,
+                                ctx.target_anti_flash_upgrade,
+                                gun.is_heavy,
+                            )
+                        }
+                        HullZone::MidshipsCitadel => roll_midships_citadel_crit(
+                            rng,
+                            ctx.target_has_loaded_deck_torps,
+                            ctx.target_has_oxygen_torps,
+                        ),
+                        _ => CritKind::StandardCitadel,
+                    };
                     let cit_mult = 1.0 + rng.next_f64() * 0.50;
                     let mut struct_dmg = gun.ap_damage * cit_mult;
                     let mut buoy_dmg = gun.ap_damage * 0.35 * variance;
                     let mut fire_added = u8::from(rng.chance(0.22));
                     if crit == CritKind::TurretBurnout {
-                        // Ch. 05 L75: 2–3 fire stacks
-                        fire_added = 2 + u8::from(rng.chance(0.45));
+                        fire_added = 1 + u8::from(rng.chance(0.45));
                         struct_dmg *= 1.15;
                     } else if crit == CritKind::WaterlineBreach {
                         buoy_dmg *= 2.0;
@@ -427,6 +830,7 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                         hit: true,
                         shell_type,
                         outcome,
+                        zone,
                         structure_dmg: struct_dmg,
                         buoyancy_dmg: buoy_dmg,
                         fire_added,
@@ -444,7 +848,8 @@ pub const fn is_severe_fire_shutdown(fire_stacks: u8) -> bool {
     fire_stacks >= 4
 }
 
-/// Probability of secondary magazine detonation at end of turn (applies at 3–4 fire stacks).
+/// Probability of secondary magazine detonation at end of turn (applies at 3–4 fire stacks
+/// ONLY when Fore or Aft turret/magazine fire zones are burning).
 pub fn secondary_fire_detonation_chance(
     fire_stacks: u8,
     anti_flash_upgrade: bool,

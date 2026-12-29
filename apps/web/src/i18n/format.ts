@@ -106,6 +106,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "fighter_shot_down_flight":
     case "turret_damaged":
     case "secondary_damaged":
+    case "critical_hit":
       return "danger";
     case "torpedo_launch":
     case "aerial_torpedo_drop":
@@ -124,6 +125,19 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
   }
 }
 
+const CRIT_DETAIL_KEYS: Record<string, string> = {
+  magazine_detonation: "MagazineDetonation",
+  torpedo_mount_detonation: "TorpedoMountDetonation",
+  turret_burnout: "TurretBurnout",
+  rudder_jam: "RudderJam",
+  boiler_rupture: "BoilerRupture",
+  boiler_room_destroyed: "BoilerRoomDestroyed",
+  propeller_shaft_hit: "PropellerShaftHit",
+  bridge_fc_hit: "BridgeFcHit",
+  waterline_breach: "WaterlineBreach",
+  standard_citadel: "StandardCitadel",
+};
+
 export function formatPulseEvent(
   dict: TranslationDict,
   ev: PulseEvent,
@@ -132,6 +146,16 @@ export function formatPulseEvent(
 ): string {
   const p = ev.payload;
   if (!p) {
+    if (ev.kind === "critical_hit" && ev.detail) {
+      const critKey = CRIT_DETAIL_KEYS[ev.detail] ?? ev.detail;
+      const critLabel = dict.crits[critKey] ?? ev.detail;
+      const shipId = ev.target_id ?? ev.ship_id;
+      const shipLabel =
+        shipId != null
+          ? resolveShipLabel(dict, shipId, friendlyShips, spottedEnemies)
+          : interpolate(dict.logEvents.unknown_ship, { id: "?" });
+      return interpolate(dict.criticalHitLog, { ship: shipLabel, crit: critLabel });
+    }
     return ev.message;
   }
 

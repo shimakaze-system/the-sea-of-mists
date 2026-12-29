@@ -77,7 +77,7 @@ import {
   type TorpedoMountGroupKey,
 } from "../canvas/tacticalPreview";
 import { buildSelectHint } from "../components/ActionHintTooltip";
-import { ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
+import { EnemyOpticalRecognitionCard, ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { TutorialOverlay } from "../components/TutorialOverlay";
 import { translateError, type TranslationDict } from "../i18n";
@@ -702,6 +702,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   };
 
   const selectedShip = view?.friendly_ships.find((s) => s.id === selectedShipId && s.alive && !s.disengaged) ?? null;
+  const inspectedEnemy =
+    inspectedEnemyId !== null
+      ? (view?.spotted_enemies.find((e) => e.id === inspectedEnemyId) ?? null)
+      : null;
   const currentOrder: ShipOrder = selectedShip
     ? (shipOrders[selectedShip.id] ?? {
         ship_id: selectedShip.id,
@@ -2230,6 +2234,49 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             {dict.secondaryInRangeTag} ({est.secondarySide === "Port" ? dict.torpPortSlot : dict.torpStbdSlot} {est.secondaryBarrelsReady}×)
           </div>
         )}
+        {!("design" in enemy) && (() => {
+          const apps = enemy.zone_appearances ?? [];
+          const dmgCount = apps.filter((a) => a === "Damaged").length;
+          const charredCount = apps.filter((a) => a === "Charred").length;
+          const burningZones = (enemy.fire_zones ?? [])
+            .map((b, i) => (b ? dict.fireZoneNames[i] : null))
+            .filter(Boolean);
+          const destroyedTurrets = enemy.destroyed_turret_labels ?? [];
+          if (
+            !enemy.heavy_draft &&
+            dmgCount === 0 &&
+            charredCount === 0 &&
+            burningZones.length === 0 &&
+            destroyedTurrets.length === 0
+          ) {
+            return null;
+          }
+          return (
+            <div style={{ fontSize: 9.5, color: "#FDE68A", marginTop: 3, borderTop: "1px solid #3A5468", paddingTop: 2 }}>
+              {enemy.heavy_draft && <span style={{ color: "#FCA5A5", marginRight: 5 }}>[{dict.heavyDraftTag}]</span>}
+              {burningZones.length > 0 && (
+                <span style={{ color: "#FDBA74", marginRight: 5 }}>
+                  🔥 {burningZones.join("/")}
+                </span>
+              )}
+              {charredCount > 0 && (
+                <span style={{ color: "#E5E7EB", marginRight: 5 }}>
+                  {dict.zoneAppearances.Charred}×{charredCount}
+                </span>
+              )}
+              {dmgCount > 0 && (
+                <span style={{ color: "#FCD34D", marginRight: 5 }}>
+                  {dict.zoneAppearances.Damaged}×{dmgCount}
+                </span>
+              )}
+              {destroyedTurrets.length > 0 && (
+                <span style={{ color: "#FCA5A5" }}>
+                  {dict.turretDestroyedTag} {destroyedTurrets.join(",")}
+                </span>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -3524,6 +3571,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             </div>
           </div>
 
+          {inspectedEnemy && (
+            <EnemyOpticalRecognitionCard
+              enemy={inspectedEnemy}
+              dict={dict}
+              onClose={() => setInspectedEnemyId(null)}
+            />
+          )}
+
           {/* Selected Ship Order Controls */}
           <div className="card" style={{ padding: 10 }}>
             <h4 className="card-title" style={{ marginBottom: 8 }}>{dict.selectedShipTitle}</h4>
@@ -3572,13 +3627,89 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   }
                 />
 
-                <div className="mono" style={{ marginBottom: 8, color: "#4A6572" }}>
-                  {dict.structureLabel}: {Math.round(selectedShip.structure)}/{selectedShip.max_structure} ·{" "}
-                  {dict.buoyancyLabel}: {Math.round(selectedShip.buoyancy)}/{selectedShip.max_buoyancy}
-                  <br />
-                  {dict.fireFloodLabel}: {selectedShip.fire_stacks}/{selectedShip.flooding_severity.toFixed(1)} ·{" "}
-                  {dict.ammoLabel}: {selectedShip.torpedo_salvos_left}/{selectedShip.smoke_charges_left}
-                </div>
+                {(() => {
+                  const sealedLoss = Math.max(0, selectedShip.sealed_buoyancy_loss ?? 0);
+                  const effMaxBuoy = Math.round(
+                    Math.max(selectedShip.max_buoyancy * 0.2, selectedShip.max_buoyancy - sealedLoss),
+                  );
+                  const fireZones = selectedShip.fire_zones ?? [false, false, false, false];
+                  const activeFires = fireZones
+                    .map((b, i) => (b ? dict.fireZoneNames[i] : null))
+                    .filter((x): x is string => Boolean(x));
+                  const hasPills =
+                    activeFires.length > 0 ||
+                    (selectedShip.boiler_rooms_destroyed ?? 0) > 0 ||
+                    (selectedShip.shafts_damaged ?? 0) > 0 ||
+                    Boolean(selectedShip.bow_trim_penalty) ||
+                    Boolean(selectedShip.design.has_radar_fc) ||
+                    Boolean(selectedShip.design.has_aa_director) ||
+                    Boolean(selectedShip.design.has_elite_dc) ||
+                    Boolean(selectedShip.design.has_aux_steering);
+                  return (
+                    <div style={{ marginBottom: 8 }}>
+                      <div className="mono" style={{ color: "#4A6572" }}>
+                        {dict.structureLabel}: {Math.round(selectedShip.structure)}/{selectedShip.max_structure} ·{" "}
+                        {dict.buoyancyLabel}: {Math.round(selectedShip.buoyancy)}/{effMaxBuoy}
+                        {sealedLoss >= 1 && (
+                          <span style={{ color: "#6B7280", fontSize: 10.5 }}>
+                            {" "}({dict.sealedLossLabel}: -{Math.round(sealedLoss)})
+                          </span>
+                        )}
+                        <br />
+                        {dict.fireFloodLabel}: {selectedShip.fire_stacks}/{selectedShip.flooding_severity.toFixed(1)} ·{" "}
+                        {dict.ammoLabel}: {selectedShip.torpedo_salvos_left}/{selectedShip.smoke_charges_left}
+                      </div>
+                      {hasPills && (
+                        <div className="row" style={{ gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                          {activeFires.map((zoneLabel) => (
+                            <span
+                              key={zoneLabel}
+                              className="badge badge-crimson"
+                              style={{ fontSize: 9.5, padding: "1px 5px" }}
+                            >
+                              🔥 {zoneLabel} {dict.zoneBurningTag}
+                            </span>
+                          ))}
+                          {(selectedShip.boiler_rooms_destroyed ?? 0) > 0 && (
+                            <span className="badge badge-crimson" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.crits.BoilerRoomDestroyed} ×{selectedShip.boiler_rooms_destroyed}
+                            </span>
+                          )}
+                          {(selectedShip.shafts_damaged ?? 0) > 0 && (
+                            <span className="badge badge-crimson" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.crits.PropellerShaftHit} ×{selectedShip.shafts_damaged}
+                            </span>
+                          )}
+                          {selectedShip.bow_trim_penalty && (
+                            <span className="badge badge-brass" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.hullZonesShort.Bow} -Turn
+                            </span>
+                          )}
+                          {selectedShip.design.has_radar_fc && (
+                            <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.equipment.radar_fc}
+                            </span>
+                          )}
+                          {selectedShip.design.has_aa_director && (
+                            <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.equipment.aa_director}
+                            </span>
+                          )}
+                          {selectedShip.design.has_elite_dc && (
+                            <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.equipment.elite_dc}
+                            </span>
+                          )}
+                          {selectedShip.design.has_aux_steering && (
+                            <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>
+                              {dict.equipment.aux_steering}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {phaseKind === "planning" && (
                   <div

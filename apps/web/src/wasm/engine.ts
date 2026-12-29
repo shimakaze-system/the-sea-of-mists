@@ -61,8 +61,9 @@ export function computeBallistics(
   gunId: string,
   beltMm: number,
   deckMm: number,
+  turretMm = 0,
 ): BallisticsResult {
-  return JSON.parse(compute_ballistics_json(gunId, beltMm, deckMm)) as BallisticsResult;
+  return JSON.parse(compute_ballistics_json(gunId, beltMm, deckMm, turretMm)) as BallisticsResult;
 }
 
 export { WasmBattleEngine };

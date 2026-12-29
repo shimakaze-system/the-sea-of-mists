@@ -1,64 +1,103 @@
-# The Sea of Mists (迷雾之海) — Special Refit Equipment Catalog
+# The Sea of Mists (迷雾之海) — Special Refit Equipment Catalog (Schema v2)
 
 [[equipment]]
 id = "met_station"
-name = "舰队气象站与气压计组"
+name = "艦隊氣象站與氣壓計組"
 tp_cost = 35
+tonnage_cost = 20
 allowed_classes = ["BB", "BC", "CV", "CA"]
 effect = "meteorological_station"
 
 [[equipment]]
 id = "anti_flash"
-name = "防闪燃弹药库门改造"
+name = "防閃燃彈藥庫門改造"
 tp_cost = 40
+tonnage_cost = 60
 allowed_classes = ["BB", "BC", "CA"]
 effect = "anti_flash_doors"
 
 [[equipment]]
 id = "enhanced_fc"
-name = "强化光学测距与火控台"
+name = "強化光學測距與射控台"
 tp_cost = 45
+tonnage_cost = 45
+mutex_group = "fc"
 allowed_classes = ["BB", "BC", "CA", "CL"]
 effect = "enhanced_fire_control"
 
 [[equipment]]
+id = "radar_fc"
+name = "早期對海射控雷達"
+tp_cost = 55
+tonnage_cost = 55
+mutex_group = "fc"
+allowed_classes = ["BB", "BC", "CA", "CL", "CV"]
+effect = "radar_fire_control"
+
+[[equipment]]
+id = "aa_director"
+name = "高角防空射擊指揮儀"
+tp_cost = 30
+tonnage_cost = 35
+mutex_group = "aa_fc"
+allowed_classes = ["BB", "BC", "CV", "CA", "CL", "DD"]
+effect = "aa_director"
+
+[[equipment]]
+id = "elite_dc"
+name = "損管指揮中樞與平衡注水管路"
+tp_cost = 40
+tonnage_cost = 80
+mutex_group = "dc"
+allowed_classes = ["BB", "BC", "CV", "CA", "CL"]
+effect = "elite_damage_control"
+
+[[equipment]]
+id = "aux_steering"
+name = "輔助應急操舵裝置"
+tp_cost = 25
+tonnage_cost = 40
+mutex_group = "steering"
+allowed_classes = ["BB", "BC", "CV", "CA", "CL", "DD"]
+effect = "auxiliary_steering"
+
+[[equipment]]
 id = "floatplane_rig"
-name = "弹射水上侦察机套件"
+name = "彈射水上偵察機套件"
 tp_cost = 35
+tonnage_cost = 85
+mutex_group = "floatplane"
 allowed_classes = ["BB", "BC", "CA", "CL"]
 effect = "catapult_floatplane"
 
 [[equipment]]
 id = "heavy_smoke"
-name = "重型化学烟幕发生器"
+name = "重型化學煙幕發生器"
 tp_cost = 25
+tonnage_cost = 30
 allowed_classes = ["DD", "CL", "CA"]
 effect = "heavy_smoke_generator"
 
 [[equipment]]
 id = "torp_reload"
-name = "甲板鱼雷再装填机构"
+name = "甲板魚雷再裝填機構"
 tp_cost = 40
+tonnage_cost = 55
 allowed_classes = ["DD", "CL"]
 effect = "deck_torpedo_reload"
 
 [[equipment]]
 id = "star_shells"
-name = "探照灯与照明弹强化包"
+name = "探照燈與照明彈強化包"
 tp_cost = 20
+tonnage_cost = 10
 allowed_classes = ["CL", "CA", "DD", "BB"]
 effect = "enhanced_illumination"
 
 [[equipment]]
-id = "torp_bulge"
-name = "强化防雷隔舱 / 凸起"
-tp_cost = 45
-allowed_classes = ["BB", "BC", "CV"]
-effect = "torpedo_bulge"
-
-[[equipment]]
 id = "fleet_radio"
-name = "舰队旗舰电台"
+name = "艦隊旗艦電台"
 tp_cost = 35
+tonnage_cost = 25
 allowed_classes = ["BB", "BC", "CV", "CA", "CL"]
 effect = "fleet_flagship_radio"

@@ -38,8 +38,24 @@ export function persistLang(code: LangCode): void {
   saveLang(code);
 }
 
+const REFIT_ERROR_KEYS = [
+  "UnsupportedSchemaVersion",
+  "DisplacementExceeded",
+  "ConflictingEquipmentGroup",
+  "IncompatibleWeaponNation",
+  "TdsOutOfRange",
+  "InvalidSubsystemForHull",
+  "InvalidCarrierAirWing",
+] as const;
+
 export function translateError(dict: TranslationDict, msg: string): string {
-  return dict.errors[msg] ?? msg;
+  if (msg in dict.errors) return dict.errors[msg];
+  for (const key of REFIT_ERROR_KEYS) {
+    if (msg.includes(key) && dict.errors[key]) {
+      return `${dict.errors[key]} (${msg})`;
+    }
+  }
+  return msg;
 }
 
 export type { LangCode, TranslationDict };

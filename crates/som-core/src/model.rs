@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
-use crate::combat::{CritKind, DcPriority, ShellPreference, ShellType};
+use crate::combat::{CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ZoneAppearance};
 use crate::data::{ScenarioMode, ShipClass, WeatherKind};
 use crate::gunnery::{
     MainTurretState, SalvoMode, SecondaryBatteryState, SecondaryStance, TurretStatus,
@@ -13,7 +13,7 @@ use crate::gunnery::{
 };
 use crate::hex::{DepthLayer, Dir12, Facing, Hex};
 use crate::json::{json_array, json_escape, json_f64, ToJson};
-use crate::refit::ValidatedShipDesign;
+use crate::refit::{ArmorScheme, ValidatedShipDesign};
 use crate::spotting::DetectionTier;
 use crate::torpedo::{
     TorpedoLaunchOrder, TorpedoMountState, TorpedoSalvoMode, TorpedoSide, TorpedoSpeedSetting,
@@ -130,8 +130,14 @@ pub struct ShipState {
     pub max_structure: f64,
     pub buoyancy: f64,
     pub max_buoyancy: f64,
-    pub flooding_severity: u8, // 0..=3 active waterline leaks draining buoyancy per turn
-    pub fire_stacks: u8,       // 0..=4; 4 = Severe Fire full-ship shutdown
+    #[serde(default)]
+    pub sealed_buoyancy_loss: f64,
+    #[serde(default = "default_zone_hp")]
+    pub zone_hp: [f64; 6],
+    pub flooding_severity: u8, // 0..=4 active waterline leaks draining buoyancy per turn
+    pub fire_stacks: u8,       // 0..=4; synced count of active fire_zones
+    #[serde(default)]
+    pub fire_zones: [bool; 4], // [Fore, Superstructure, Midships, Aft]
     pub alive: bool,
     pub disengaged: bool,
     pub magazine_detonated: bool,
@@ -143,6 +149,14 @@ pub struct ShipState {
     pub rudder_jam_dir: TurnCmd,
     pub rudder_damaged_turns: u8,
     pub boiler_damage_turns: u8,
+    #[serde(default)]
+    pub boiler_rooms_destroyed: u8,
+    #[serde(default)]
+    pub shafts_damaged: u8,
+    #[serde(default)]
+    pub bow_trim_penalty: bool,
+    #[serde(default)]
+    pub aa_damage_stacks: u8,
     pub fc_damage_turns: u8,
     pub flight_deck_damaged_turns: u8,
 
@@ -300,8 +314,11 @@ impl ShipState {
             max_structure,
             buoyancy: max_buoyancy,
             max_buoyancy,
+            sealed_buoyancy_loss: 0.0,
+            zone_hp: default_zone_hp(),
             flooding_severity: 0,
             fire_stacks: 0,
+            fire_zones: [false; 4],
             alive: true,
             disengaged: false,
             magazine_detonated: false,
@@ -311,6 +328,10 @@ impl ShipState {
             rudder_jam_dir: TurnCmd::Right,
             rudder_damaged_turns: 0,
             boiler_damage_turns: 0,
+            boiler_rooms_destroyed: 0,
+            shafts_damaged: 0,
+            bow_trim_penalty: false,
+            aa_damage_stacks: 0,
             fc_damage_turns: 0,
             flight_deck_damaged_turns: 0,
             pulses_since_turn: 6, // Ready to turn on battle start
@@ -377,8 +398,220 @@ impl ShipState {
             .count() as u32;
     }
 
+    pub fn burning_zone_count(&self) -> u8 {
+        self.fire_zones.iter().filter(|&&b| b).count() as u8
+    }
+
+    pub fn has_severe_fire(&self) -> bool {
+        self.fire_stacks >= 4 || self.burning_zone_count() >= 4
+    }
+
+    /// Reconciles legacy direct mutations to `fire_stacks` (e.g., tests setting `ship.fire_stacks = 4`)
+    /// with the 4-zone `fire_zones` bitmap so both stay synchronized.
+    pub fn reconcile_fire_state(&mut self) {
+        let active = self.burning_zone_count();
+        if active == self.fire_stacks.min(4) {
+            self.fire_stacks = active;
+            return;
+        }
+        let target = self.fire_stacks.min(4);
+        if active < target {
+            let order = [
+                FireZone::Superstructure.index(),
+                FireZone::Midships.index(),
+                FireZone::Fore.index(),
+                FireZone::Aft.index(),
+            ];
+            let mut need = target - active;
+            for idx in order {
+                if need == 0 {
+                    break;
+                }
+                if !self.fire_zones[idx] {
+                    self.fire_zones[idx] = true;
+                    need -= 1;
+                }
+            }
+        } else {
+            let order = [
+                FireZone::Aft.index(),
+                FireZone::Fore.index(),
+                FireZone::Midships.index(),
+                FireZone::Superstructure.index(),
+            ];
+            let mut drop_n = active - target;
+            for idx in order {
+                if drop_n == 0 {
+                    break;
+                }
+                if self.fire_zones[idx] {
+                    self.fire_zones[idx] = false;
+                    drop_n -= 1;
+                }
+            }
+        }
+        self.fire_stacks = self.burning_zone_count();
+    }
+
+    pub fn ignite_fire_zone(&mut self, primary: FireZone, count: u8) {
+        self.reconcile_fire_state();
+        if count == 0 {
+            return;
+        }
+        let mut remaining = count;
+        let order: [FireZone; 4] = match primary {
+            FireZone::Fore => [
+                FireZone::Fore,
+                FireZone::Superstructure,
+                FireZone::Midships,
+                FireZone::Aft,
+            ],
+            FireZone::Superstructure => [
+                FireZone::Superstructure,
+                FireZone::Midships,
+                FireZone::Fore,
+                FireZone::Aft,
+            ],
+            FireZone::Midships => [
+                FireZone::Midships,
+                FireZone::Superstructure,
+                FireZone::Aft,
+                FireZone::Fore,
+            ],
+            FireZone::Aft => [
+                FireZone::Aft,
+                FireZone::Midships,
+                FireZone::Superstructure,
+                FireZone::Fore,
+            ],
+        };
+        for z in order {
+            if remaining == 0 {
+                break;
+            }
+            if !self.fire_zones[z.index()] {
+                self.fire_zones[z.index()] = true;
+                remaining -= 1;
+            }
+        }
+        self.fire_stacks = self.burning_zone_count();
+    }
+
+    pub fn extinguish_fire_zones(&mut self, count: u8, prioritize_magazines: bool) {
+        self.reconcile_fire_state();
+        let order = if prioritize_magazines {
+            [
+                FireZone::Fore.index(),
+                FireZone::Aft.index(),
+                FireZone::Midships.index(),
+                FireZone::Superstructure.index(),
+            ]
+        } else {
+            [
+                FireZone::Superstructure.index(),
+                FireZone::Midships.index(),
+                FireZone::Aft.index(),
+                FireZone::Fore.index(),
+            ]
+        };
+        let mut remaining = count;
+        for idx in order {
+            if remaining == 0 {
+                break;
+            }
+            if self.fire_zones[idx] {
+                self.fire_zones[idx] = false;
+                remaining -= 1;
+            }
+        }
+        self.fire_stacks = self.burning_zone_count();
+    }
+
+    pub fn effective_max_buoyancy(&self) -> f64 {
+        (self.max_buoyancy - self.sealed_buoyancy_loss).max(self.max_buoyancy * 0.20)
+    }
+
+    pub fn has_fore_turrets(&self) -> bool {
+        if self.main_turrets.is_empty() {
+            self.design.hull.fore_turrets > 0
+        } else {
+            self.main_turrets.iter().any(|t| t.mount.counts_as_fore())
+        }
+    }
+
+    pub fn has_aft_turrets(&self) -> bool {
+        if self.main_turrets.is_empty() {
+            self.design.hull.aft_turrets > 0
+        } else {
+            self.main_turrets.iter().any(|t| t.mount.counts_as_aft())
+        }
+    }
+
+    pub fn has_loaded_deck_torpedoes(&self) -> bool {
+        self.torpedo_mounts
+            .iter()
+            .any(|m| !m.kind.is_submerged() && m.loaded && m.tubes > 0)
+    }
+
+    pub fn has_submerged_torpedo_rooms(&self) -> bool {
+        self.torpedo_mounts
+            .iter()
+            .any(|m| m.kind.is_submerged() && m.tubes > 0)
+    }
+
+    /// Applies 6-zone damage with 2-stage saturation on non-vital ends (`Bow`, `Superstructure`, `Stern`):
+    /// `zone_hp >= 50` -> `100%` pass-through, `0 < zone_hp < 50` -> `40%`, `zone_hp <= 0` -> `10%`.
+    /// Vital zones (`ForeTurrets`, `MidshipsCitadel`, `AftTurrets`) always pass through `100%`.
+    pub fn apply_zone_hit_damage(&mut self, zone: HullZone, raw_struct_dmg: f64) -> f64 {
+        let idx = zone.index();
+        let pre_hp = self.zone_hp[idx];
+        let pass_through = if zone.is_non_vital() {
+            if pre_hp <= 0.0 {
+                0.10
+            } else if pre_hp < 50.0 {
+                0.40
+            } else {
+                1.00
+            }
+        } else {
+            1.00
+        };
+        let scheme_zone_mult = match (self.design.armor_scheme, zone) {
+            (ArmorScheme::AllOrNothing, HullZone::Bow | HullZone::Superstructure | HullZone::Stern) => 1.15,
+            (ArmorScheme::Distributed, HullZone::Bow | HullZone::Stern) => 0.75,
+            _ => 1.0,
+        };
+        let zone_scale = (100.0 / (self.max_structure * 0.26).max(25.0)) * scheme_zone_mult;
+        self.zone_hp[idx] = (pre_hp - raw_struct_dmg * zone_scale).max(0.0);
+        let actual_dmg = raw_struct_dmg * pass_through;
+        self.structure -= actual_dmg;
+        actual_dmg
+    }
+
+    pub fn record_buoyancy_damage(&mut self, buoy_dmg: f64, permanent_fraction: f64) {
+        if buoy_dmg <= 0.0 {
+            return;
+        }
+        self.buoyancy -= buoy_dmg;
+        let dc_mult = if self.design.has_elite_dc { 0.65 } else { 1.0 };
+        let perm = buoy_dmg * permanent_fraction.clamp(0.0, 1.0) * dc_mult;
+        self.sealed_buoyancy_loss =
+            (self.sealed_buoyancy_loss + perm).min(self.max_buoyancy * 0.80);
+    }
+
+    pub fn zone_appearances(&self) -> [ZoneAppearance; 6] {
+        [
+            ZoneAppearance::from_hp(self.zone_hp[0]),
+            ZoneAppearance::from_hp(self.zone_hp[1]),
+            ZoneAppearance::from_hp(self.zone_hp[2]),
+            ZoneAppearance::from_hp(self.zone_hp[3]),
+            ZoneAppearance::from_hp(self.zone_hp[4]),
+            ZoneAppearance::from_hp(self.zone_hp[5]),
+        ]
+    }
+
     pub fn effective_max_speed(&self) -> u8 {
-        if self.fire_stacks >= 4 {
+        if self.has_severe_fire() {
             return 0;
         }
         let buoy_ratio = self.buoyancy / self.max_buoyancy.max(1.0);
@@ -386,14 +619,26 @@ impl ShipState {
             return 0;
         }
         let mut max_s = self.design.max_speed_hex;
-        if buoy_ratio < 0.60 {
+        if buoy_ratio < 0.65 {
             max_s = max_s.saturating_sub(1);
         }
-        if buoy_ratio < 0.30 {
+        if buoy_ratio < 0.35 {
             max_s = max_s.saturating_sub(1);
         }
         if self.boiler_damage_turns > 0 {
             max_s = max_s.saturating_sub(1);
+        }
+        let perm_boiler_pen = self
+            .boiler_rooms_destroyed
+            .saturating_sub(self.design.boiler_redundancy);
+        if perm_boiler_pen > 0 {
+            max_s = max_s.saturating_sub(perm_boiler_pen);
+        }
+        if self.shafts_damaged > 0 {
+            max_s = max_s.saturating_sub(1);
+        }
+        if self.rudder_jam_turns > 0 && self.design.has_aux_steering {
+            max_s = max_s.min(1);
         }
         max_s.max(1)
     }
@@ -411,11 +656,14 @@ impl ShipState {
         // Ch. 04 L52: DD does not suffer turn-interval penalty from Flank speed (only flooding/rudder).
         let flank_pen = self.telegraph == Telegraph::Flank
             && self.design.hull.ship_class != ShipClass::DD;
-        if buoy_ratio < 0.30 || flank_pen {
+        if buoy_ratio < 0.35 || flank_pen {
             interval = interval.saturating_add(sev_pen);
         }
         if self.rudder_damaged_turns > 0 {
             interval = interval.saturating_add(sev_pen);
+        }
+        if self.bow_trim_penalty {
+            interval = interval.saturating_add(1);
         }
         interval
     }
@@ -947,14 +1195,28 @@ pub struct BattleState {
 }
 
 /// Publicly visible view of an enemy ship at Tier 2 (no internal DC/ammo/hidden refits!).
+fn default_zone_hp() -> [f64; 6] {
+    [100.0; 6]
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SpottedEnemyView {
     pub id: u32,
     pub ship_class: ShipClass,
+    #[serde(default)]
+    pub hull_id: String,
     pub pos: Hex,
     pub facing: Facing,
     pub approx_speed_hex: u8,
     pub visible_fire: bool,
+    #[serde(default)]
+    pub fire_zones: [bool; 4],
+    #[serde(default)]
+    pub zone_appearances: [ZoneAppearance; 6],
+    #[serde(default)]
+    pub heavy_draft: bool,
+    #[serde(default)]
+    pub destroyed_turret_labels: Vec<String>,
     #[serde(default)]
     pub visible_attack_target: Option<u32>,
 }
@@ -1085,15 +1347,19 @@ impl ToJson for PlayerView {
                 .map(|h| format!("{{\"q\":{},\"r\":{}}}", h.q, h.r)),
         );
         let enemies_json = json_array(self.spotted_enemies.iter().map(|e| {
+            let za = json_array(e.zone_appearances.iter().map(|z| json_escape(z.as_str())));
+            let fz = json_array(e.fire_zones.iter().map(|b| if *b { "true" } else { "false" }));
             format!(
-                "{{\"id\":{},\"class\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"fire\":{}}}",
+                "{{\"id\":{},\"class\":{},\"hull_id\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"fire\":{},\"heavy_draft\":{},\"zones\":{za},\"fire_zones\":{fz}}}",
                 e.id,
                 json_escape(e.ship_class.as_str()),
+                json_escape(&e.hull_id),
                 e.pos.q,
                 e.pos.r,
                 e.facing.index(),
                 e.approx_speed_hex,
-                e.visible_fire
+                e.visible_fire,
+                e.heavy_draft
             )
         }));
         let cues_json = json_array(self.contact_cues.iter().map(|c| {
@@ -1118,8 +1384,9 @@ impl ToJson for PlayerView {
             )
         }));
         let friendlies_json = json_array(self.friendly_ships.iter().map(|s| {
+            let fz = json_array(s.fire_zones.iter().map(|b| if *b { "true" } else { "false" }));
             format!(
-                "{{\"id\":{},\"name\":{},\"class\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"structure\":{},\"buoyancy\":{},\"flooding\":{},\"fire_stacks\":{},\"alive\":{},\"disengaged\":{}}}",
+                "{{\"id\":{},\"name\":{},\"class\":{},\"q\":{},\"r\":{},\"facing\":{},\"speed\":{},\"structure\":{},\"buoyancy\":{},\"sealed_loss\":{},\"flooding\":{},\"fire_stacks\":{},\"fire_zones\":{fz},\"alive\":{},\"disengaged\":{}}}",
                 s.id,
                 json_escape(&s.design.name),
                 json_escape(s.design.hull.ship_class.as_str()),
@@ -1129,6 +1396,7 @@ impl ToJson for PlayerView {
                 s.speed_hex,
                 json_f64(s.structure),
                 json_f64(s.buoyancy),
+                json_f64(s.sealed_buoyancy_loss),
                 s.flooding_severity,
                 s.fire_stacks,
                 s.alive,

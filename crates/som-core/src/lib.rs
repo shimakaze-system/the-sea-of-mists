@@ -17,6 +17,7 @@ pub mod toml_lite;
 pub mod torpedo;
 pub mod weather;
 
+pub use combat::{FireZone, HullZone, ZoneAppearance};
 pub use data::{DataRegistry, GunDef, HullDef, ScenarioDef, ScenarioMode, ShipClass, WeatherKind};
 pub use engine::{BattleEngine, EngineSnapshot};
 pub use hex::{DepthLayer, Facing, FiringArc, Hex};
@@ -30,8 +31,9 @@ pub use model::{
 };
 pub use refit::{
     iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
-    swift_shadow_sample_fleet, validate_fleet, validate_ship_design, RefitError,
-    ShipBlueprintConfig, ValidatedShipDesign,
+    swift_shadow_sample_fleet, validate_fleet, validate_ship_design, ArmorScheme,
+    CvAirWingConfig, PropulsionPackage, RefitError, SecondaryPackage, ShipBlueprintConfig,
+    TorpedoPackage, ValidatedShipDesign, BLUEPRINT_SCHEMA_VERSION,
 };
 
 #[cfg(test)]
@@ -104,8 +106,8 @@ mod tests {
     fn all_historical_hulls_validate_stock() {
         let reg = DataRegistry::load_default().unwrap();
         assert_eq!(reg.hulls.len(), 27);
-        assert_eq!(reg.guns.len(), 24);
-        assert_eq!(reg.torpedoes.len(), 7);
+        assert_eq!(reg.guns.len(), 29);
+        assert_eq!(reg.torpedoes.len(), 8);
         for hull in reg.hulls.values() {
             let cfg = ShipBlueprintConfig::stock(&hull.name, &hull.id);
             let res = validate_ship_design(&reg, &cfg);
@@ -736,12 +738,20 @@ mod tests {
             target_class: ShipClass::BB,
             target_belt_mm: 330.0,
             target_deck_mm: 102.0,
+            target_turret_mm: 330.0,
+            target_armor_scheme: ArmorScheme::AllOrNothing,
+            target_has_fore_turrets: true,
+            target_has_aft_turrets: true,
+            target_has_loaded_deck_torps: false,
+            target_has_oxygen_torps: false,
             target_flash_protection: true,
             target_anti_flash_upgrade: true,
             aspect_obliquity_cos: 0.94,
+            incoming_aspect_end: 0,
             straddle_bonus: 0.16,
             air_spot_bonus: 0.0,
             enhanced_fc: false,
+            attacker_radar_fc: false,
             weather: WeatherKind::Clear,
             smoke_acc_penalty: 0.0,
             attacker_turning: false,
@@ -755,7 +765,12 @@ mod tests {
         };
         for _ in 0..200 {
             let res = crate::combat::resolve_shell(&mut rng, g102, &ctx);
-            if res.hit {
+            if res.hit
+                && matches!(
+                    res.zone,
+                    HullZone::MidshipsCitadel | HullZone::ForeTurrets | HullZone::AftTurrets
+                )
+            {
                 assert_eq!(res.outcome, crate::ballistics::PenOutcome::BounceOrShatter);
                 assert!(res.structure_dmg <= g102.ap_damage * 0.10 + 1e-6);
             }
@@ -774,7 +789,7 @@ mod tests {
         ));
 
         let dup_bb = ShipBlueprintConfig::stock("Dup BB", "bb_queen_elizabeth")
-            .with_equipment(&["torp_bulge", "torp_bulge"]);
+            .with_equipment(&["anti_flash", "anti_flash"]);
         assert!(matches!(
             validate_ship_design(&reg, &dup_bb),
             Err(RefitError::DuplicateEquipment { .. })
@@ -787,15 +802,15 @@ mod tests {
             Err(RefitError::ArmorOutOfRange { .. })
         ));
 
-        // TorpedoBulge lowers cruise_knots by 0.5 and applies multiplicative 30% reduction
-        let bulge_bb = validate_ship_design(
+        // TDS level 3 (+1 above QE stock level 2) lowers cruise_knots by 0.4 and multiplies residual by 0.75
+        let tds_bb = validate_ship_design(
             &reg,
-            &ShipBlueprintConfig::stock("Bulge BB", "bb_queen_elizabeth")
-                .with_equipment(&["torp_bulge"]),
+            &ShipBlueprintConfig::stock("TDS BB", "bb_queen_elizabeth").with_tds(3),
         )
         .unwrap();
-        assert!((bulge_bb.cruise_knots - 23.5).abs() < 1e-6);
-        assert!((bulge_bb.torpedo_defense - (1.0 - 0.65 * 0.70)).abs() < 1e-6);
+        assert_eq!(tds_bb.tds_level, 3);
+        assert!((tds_bb.cruise_knots - 23.6).abs() < 1e-6);
+        assert!((tds_bb.torpedo_defense - (1.0 - 0.65 * 0.75)).abs() < 1e-6);
 
         // Anti-flash upgrade is tracked distinctly from stock default_flash_protection
         let af_bb = validate_ship_design(
@@ -1392,7 +1407,8 @@ mod tests {
             ShipBlueprintConfig::stock("吹雪型教學驅逐艦", "dd_fubuki")
                 .with_equipment(&["torp_reload"]),
             ShipBlueprintConfig::stock("鳳翔型教學空母", "cv_hosho")
-                .with_equipment(&["torp_bulge"]),
+                .with_tds(2)
+                .with_equipment(&["aa_director"]),
         ];
         let red = vec![
             ShipBlueprintConfig::stock("標靶巡戰·金剛", "bc_kongo").as_flagship(),
@@ -1616,12 +1632,20 @@ mod tests {
             target_class: ShipClass::CA,
             target_belt_mm: 102.0,
             target_deck_mm: 32.0,
+            target_turret_mm: 64.0,
+            target_armor_scheme: ArmorScheme::AllOrNothing,
+            target_has_fore_turrets: true,
+            target_has_aft_turrets: true,
+            target_has_loaded_deck_torps: false,
+            target_has_oxygen_torps: false,
             target_flash_protection: true,
             target_anti_flash_upgrade: false,
             aspect_obliquity_cos: 0.94,
+            incoming_aspect_end: 0,
             straddle_bonus: 0.0,
             air_spot_bonus: 0.0,
             enhanced_fc: false,
+            attacker_radar_fc: false,
             weather: WeatherKind::Clear,
             smoke_acc_penalty: 0.0,
             attacker_turning: false,
@@ -1784,6 +1808,13 @@ mod tests {
         eng.state.ships[tgt_idx].pos = Hex::from_offset(18, 12);
         eng.state.ships[tgt_idx].telegraph = Telegraph::Stop;
         eng.state.ships[tgt_idx].speed_hex = 0;
+        eng.state.ships[tgt_idx].structure = 5000.0;
+        eng.state.ships[tgt_idx].max_structure = 5000.0;
+        eng.state.ships[tgt_idx].buoyancy = 5000.0;
+        eng.state.ships[tgt_idx].max_buoyancy = 5000.0;
+        eng.state.ships[tgt_idx].design.belt_armor_mm = 600.0;
+        eng.state.ships[tgt_idx].design.deck_armor_mm = 300.0;
+        eng.state.ships[tgt_idx].design.has_anti_flash_upgrade = true;
         eng.state.intel[0].insert(tgt_id, crate::spotting::DetectionTier::Tier2Spotted);
 
         let mut ord = ShipOrder::hold(bb_id);
@@ -3230,5 +3261,214 @@ mod tests {
             &e.payload,
             Some(LogEventPayload::FlightLost { flight_id: 912, reason, .. }) if reason == "no_home"
         )));
+    }
+
+    #[test]
+    fn schema_v2_refit_guards_displacement_and_refunds() {
+        let reg = DataRegistry::load_default().unwrap();
+
+        // Raw v1 JSON lacking schema_version defaults to 0 and is rejected
+        let v1_json = r#"{"name":"Legacy BB","hull_id":"bb_queen_elizabeth"}"#;
+        let v1_cfg: ShipBlueprintConfig = serde_json::from_str(v1_json).unwrap();
+        assert!(matches!(
+            validate_ship_design(&reg, &v1_cfg),
+            Err(RefitError::UnsupportedSchemaVersion { found: 0, expected: 2, .. })
+        ));
+
+        // Mutex equipment conflict (enhanced_fc vs radar_fc)
+        let mutex_bb = ShipBlueprintConfig::stock("Mutex BB", "bb_queen_elizabeth")
+            .with_equipment(&["enhanced_fc", "radar_fc"]);
+        assert!(matches!(
+            validate_ship_design(&reg, &mutex_bb),
+            Err(RefitError::ConflictingEquipmentGroup { .. })
+        ));
+
+        // Cross-nation main gun forbidden
+        let cross_nation =
+            ShipBlueprintConfig::stock("Cross CA", "ca_myoko").with_gun("gun_203_rn");
+        assert!(matches!(
+            validate_ship_design(&reg, &cross_nation),
+            Err(RefitError::IncompatibleWeaponNation { .. })
+        ));
+
+        // Valid nation-lineage gun swap (IJN 203mm -> 155mm triple) sheds weight & refunds 60% TP
+        let stripped = ShipBlueprintConfig::stock("Light Myoko", "ca_myoko")
+            .with_gun("gun_155_ijn")
+            .with_secondary_package(SecondaryPackage::Removed)
+            .with_torpedo_package(TorpedoPackage::Removed);
+        let stock_myoko =
+            validate_ship_design(&reg, &ShipBlueprintConfig::stock("Stock Myoko", "ca_myoko"))
+                .unwrap();
+        let light_myoko = validate_ship_design(&reg, &stripped).unwrap();
+        assert!(light_myoko.displacement_tons < stock_myoko.displacement_tons);
+        assert!(light_myoko.total_tp < stock_myoko.total_tp);
+        assert!(
+            light_myoko.total_tp >= (stock_myoko.hull.base_tp as f64 * 0.85).ceil() as u32,
+            "TP refund must floor at 85% of base_tp"
+        );
+        assert_eq!(light_myoko.hull.torpedo_tubes, 0);
+        assert_eq!(light_myoko.hull.secondary_barrels, 0);
+
+        // Historical secondary fixes on bc_kongo & ca_myoko
+        assert_eq!(reg.hull("bc_kongo").unwrap().secondary_gun_id, "gun_140_ijn");
+        assert_eq!(reg.hull("ca_myoko").unwrap().secondary_gun_id, "gun_127_ijn");
+
+        // CV air wing reallocation
+        let cv_ok = validate_ship_design(
+            &reg,
+            &ShipBlueprintConfig::stock("Strike Hosho", "cv_hosho").with_cv_air_wing(0, 1, 2),
+        )
+        .unwrap();
+        assert_eq!(cv_ok.hull.carrier_recon_flights, 0);
+        assert_eq!(cv_ok.hull.carrier_fighter_flights, 1);
+        assert_eq!(cv_ok.hull.carrier_torpedo_flights, 2);
+
+        let cv_bad =
+            ShipBlueprintConfig::stock("Overfill Hosho", "cv_hosho").with_cv_air_wing(2, 2, 2);
+        assert!(matches!(
+            validate_ship_design(&reg, &cv_bad),
+            Err(RefitError::InvalidCarrierAirWing { .. })
+        ));
+
+        // Overweight band reduces speed by 1 hex & buoyancy by 8%; exceeding max_tonnage errors
+        let mut ow = ShipBlueprintConfig::stock("Heavy QE", "bb_queen_elizabeth")
+            .with_tds(3)
+            .with_armor_scheme(ArmorScheme::Distributed)
+            .with_propulsion_package(PropulsionPackage::CompartmentalizedRedundancy)
+            .with_turret_delta(15.0);
+        ow.belt_delta_mm = 30.0;
+        ow.deck_delta_mm = 10.0;
+        let ow_design = validate_ship_design(&reg, &ow).unwrap();
+        assert!(ow_design.is_overweight);
+        assert_eq!(ow_design.max_speed_hex, reg.hull("bb_queen_elizabeth").unwrap().max_speed_hex - 1);
+        assert!((ow_design.hull.buoyancy - (reg.hull("bb_queen_elizabeth").unwrap().buoyancy * 0.92).round()).abs() < 1e-6);
+
+        let mut redline_bb = ShipBlueprintConfig::stock("Overload DD", "dd_v_and_w")
+            .with_propulsion_package(PropulsionPackage::HighPressureBoost)
+            .with_secondary_package(SecondaryPackage::CloseInAaBoost)
+            .with_equipment(&["torp_reload", "aux_steering"]);
+        redline_bb.belt_delta_mm = 20.0;
+        redline_bb.deck_delta_mm = 15.0;
+        redline_bb.turret_delta_mm = 20.0;
+        assert!(matches!(
+            validate_ship_design(&reg, &redline_bb),
+            Err(RefitError::DisplacementExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn six_zone_damage_saturation_crit_boundaries_and_fow() {
+        use crate::combat::{
+            roll_midships_citadel_crit, roll_turret_zone_crit, sample_hit_zone, CritKind,
+            ShellType,
+        };
+        use crate::rng::DeterministicRng;
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut rng = DeterministicRng::from_seed(424242);
+
+        // 1. Waterline-only hits (torpedoes & collisions) NEVER strike Superstructure
+        for _ in 0..1000 {
+            let z = sample_hit_zone(&mut rng, 0, 0.0, ShellType::AP, true);
+            assert_ne!(z, HullZone::Superstructure);
+        }
+
+        // 2. IRON RULE: MidshipsCitadel NEVER causes Main Magazine Detonation across 1,000 rolls
+        let mut torp_dets = 0usize;
+        for _ in 0..1000 {
+            let c = roll_midships_citadel_crit(&mut rng, true, true);
+            assert_ne!(c, CritKind::MagazineDetonation);
+            if c == CritKind::TorpedoMountDetonation {
+                torp_dets += 1;
+            }
+        }
+        assert!(torp_dets > 0, "loaded oxygen deck torpedoes can sympathetically detonate");
+
+        // Unloaded / removed deck torpedoes NEVER sympathetically detonate
+        for _ in 0..1000 {
+            let c = roll_midships_citadel_crit(&mut rng, false, true);
+            assert_ne!(c, CritKind::MagazineDetonation);
+            assert_ne!(c, CritKind::TorpedoMountDetonation);
+        }
+
+        // Fore/Aft turret zone penetrations CAN detonate magazines
+        let mut mag_dets = 0usize;
+        for _ in 0..1000 {
+            if roll_turret_zone_crit(&mut rng, false, false, true) == CritKind::MagazineDetonation {
+                mag_dets += 1;
+            }
+        }
+        assert!(mag_dets > 0);
+
+        // 3. 2-stage non-vital saturation (100% -> 40% -> 10%) vs vital (always 100%)
+        let bb = validate_ship_design(
+            &reg,
+            &ShipBlueprintConfig::stock("Test QE", "bb_queen_elizabeth")
+                .with_propulsion_package(PropulsionPackage::CompartmentalizedRedundancy)
+                .with_equipment(&["aux_steering", "elite_dc"]),
+        )
+        .unwrap();
+        let mut s = ShipState::new(1, 0, bb, Hex::new(5, 5), Facing::new(0));
+        let start_struct = s.structure;
+        s.zone_hp[HullZone::Superstructure.index()] = 60.0;
+        let d1 = s.apply_zone_hit_damage(HullZone::Superstructure, 50.0);
+        assert!((d1 - 50.0).abs() < 1e-6);
+        s.zone_hp[HullZone::Superstructure.index()] = 30.0;
+        let d2 = s.apply_zone_hit_damage(HullZone::Superstructure, 50.0);
+        assert!((d2 - 20.0).abs() < 1e-6);
+        s.zone_hp[HullZone::Superstructure.index()] = 0.0;
+        let d3 = s.apply_zone_hit_damage(HullZone::Superstructure, 50.0);
+        assert!((d3 - 5.0).abs() < 1e-6);
+        assert!((start_struct - s.structure - 75.0).abs() < 1e-6);
+
+        // 4. Boiler redundancy absorbs first destroyed boiler room; aux steering caps jammed speed at 1
+        let base_spd = s.design.max_speed_hex;
+        s.boiler_rooms_destroyed = 1;
+        assert_eq!(s.effective_max_speed(), base_spd);
+        s.boiler_rooms_destroyed = 2;
+        assert_eq!(s.effective_max_speed(), base_spd.saturating_sub(1).max(1));
+        s.boiler_rooms_destroyed = 0;
+        s.rudder_jam_turns = 1;
+        assert_eq!(s.effective_max_speed(), 1);
+
+        // 5. Dual-state sealed buoyancy loss permanently caps pumping recovery
+        s.record_buoyancy_damage(400.0, 0.35);
+        assert!(s.sealed_buoyancy_loss > 0.0);
+        assert!(s.effective_max_buoyancy() < s.max_buoyancy);
+        // With elite_dc, sealed loss is reduced by 35% (400 * 0.35 * 0.65 = 91.0)
+        assert!((s.sealed_buoyancy_loss - 91.0).abs() < 1e-6);
+
+        // 6. FoW anti-leak: SpottedEnemyView exposes optical state & destroyed turrets ONLY (never jammed!)
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            77,
+        )
+        .unwrap();
+        let enemy_id = eng.state.ships.iter().find(|sh| sh.side == 1).unwrap().id;
+        eng.state.intel[0].insert(enemy_id, crate::spotting::DetectionTier::Tier2Spotted);
+        if let Some(en) = eng.state.ships.iter_mut().find(|sh| sh.id == enemy_id) {
+            en.zone_hp[HullZone::Bow.index()] = 0.0;
+            en.zone_hp[HullZone::Superstructure.index()] = 30.0;
+            en.fire_zones[FireZone::Fore.index()] = true;
+            en.fire_stacks = 1;
+            en.buoyancy = en.max_buoyancy * 0.50;
+            if en.main_turrets.len() >= 2 {
+                en.main_turrets[0].status = crate::gunnery::TurretStatus::Destroyed;
+                en.main_turrets[1].status = crate::gunnery::TurretStatus::Jammed { turns_left: 2 };
+            }
+        }
+        let v0 = eng.view_for(0);
+        let spotted = v0.spotted_enemies.iter().find(|e| e.id == enemy_id).unwrap();
+        assert_eq!(spotted.zone_appearances[HullZone::Bow.index()], ZoneAppearance::Charred);
+        assert_eq!(
+            spotted.zone_appearances[HullZone::Superstructure.index()],
+            ZoneAppearance::Damaged
+        );
+        assert!(spotted.fire_zones[FireZone::Fore.index()]);
+        assert!(spotted.heavy_draft);
+        assert_eq!(spotted.destroyed_turret_labels.len(), 1);
     }
 }

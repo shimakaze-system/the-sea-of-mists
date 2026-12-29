@@ -134,8 +134,10 @@ struct BallisticRow {
     angle_of_fall_deg: f64,
     belt_pen_mm: f64,
     deck_pen_mm: f64,
+    turret_pen_mm: f64,
     base_acc: f64,
     zone: &'static str,
+    turret_pen: bool,
 }
 
 #[wasm_bindgen]
@@ -143,10 +145,13 @@ pub fn compute_ballistics_json(
     gun_id: &str,
     belt_mm: f64,
     deck_mm: f64,
+    turret_mm: f64,
 ) -> Result<String, JsValue> {
     let reg = load_reg()?;
     let gun = reg.gun(gun_id).map_err(to_js_err)?;
+    let eff_turret = if turret_mm > 0.0 { turret_mm } else { belt_mm * 0.9 };
     let iz = compute_immunity_zone(gun, belt_mm, deck_mm);
+    let turret_iz = som_core::ballistics::compute_turret_immunity_zone(gun, eff_turret);
     let mut rows = Vec::new();
     for r in (2..=gun.max_range_hex).step_by(2) {
         let b = compute_ballistics(gun, r);
@@ -155,21 +160,27 @@ pub fn compute_ballistics_json(
             ArmorZoneResult::DeckPenetrated => "deck_pen",
             ArmorZoneResult::Immune => "immune",
         };
+        let turret_pen = som_core::ballistics::evaluate_turret_zone(gun, r, eff_turret, 0.94)
+            != ArmorZoneResult::Immune;
         rows.push(BallisticRow {
             range_hex: r,
             striking_vel_mps: b.striking_vel_mps,
             angle_of_fall_deg: b.angle_of_fall_deg,
             belt_pen_mm: b.belt_pen_mm,
             deck_pen_mm: b.deck_pen_mm,
+            turret_pen_mm: b.turret_pen_mm,
             base_acc: base_range_accuracy(gun, r),
             zone: z,
+            turret_pen,
         });
     }
     serde_json::to_string(&serde_json::json!({
         "gun_id": gun_id,
         "belt_mm": belt_mm,
         "deck_mm": deck_mm,
+        "turret_mm": eff_turret,
         "immunity_zone": iz,
+        "turret_immunity_zone": turret_iz,
         "rows": rows,
     }))
     .map_err(to_js_err)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LogEventPayload, PulseEvent, ShipState, SpottedEnemyView } from "@som/protocol";
-import { DICTS } from "./index";
+import { DICTS, translateError } from "./index";
 import { formatPulseEvent, getPulseEventTone } from "./format";
 
 const FRIENDLY: ShipState[] = [
@@ -247,5 +247,43 @@ describe("formatPulseEvent structured combat logs", () => {
     expect(
       getPulseEventTone(wrap({ type: "torpedo_wall_ship_canceled", ship_id: 2 })),
     ).toBe("torpedo");
+  });
+
+  it("localizes critical_hit events and translates v2 RefitError messages", () => {
+    const critEvent: PulseEvent = {
+      turn: 4,
+      pulse: 3,
+      kind: "critical_hit",
+      message: "raw crit",
+      ship_id: 2,
+      target_id: 1,
+      detail: "boiler_room_destroyed",
+      visible_to_side: 0,
+    };
+    expect(getPulseEventTone(critEvent)).toBe("danger");
+    expect(formatPulseEvent(DICTS["zh-TW"], critEvent, FRIENDLY, ENEMIES)).toBe(
+      "HMS Warspite 遭受關鍵毀傷：鍋爐艙摧毀",
+    );
+    expect(formatPulseEvent(DICTS.en, critEvent, FRIENDLY, ENEMIES)).toBe(
+      "HMS Warspite suffered critical damage: Boiler Room Destroyed",
+    );
+
+    const torpDetEvent: PulseEvent = { ...critEvent, detail: "torpedo_mount_detonation" };
+    expect(formatPulseEvent(DICTS["zh-TW"], torpDetEvent, FRIENDLY, ENEMIES)).toContain(
+      "魚雷發射管殉爆",
+    );
+    const shaftEvent: PulseEvent = { ...critEvent, detail: "propeller_shaft_hit" };
+    expect(formatPulseEvent(DICTS.ja, shaftEvent, FRIENDLY, ENEMIES)).toContain("推進軸損傷");
+
+    for (const lang of ["zh-TW", "zh-CN", "ja", "en"] as const) {
+      const d = DICTS[lang];
+      expect(translateError(d, "legacy_blueprint_v1")).toBe(d.errors.legacy_blueprint_v1);
+      expect(
+        translateError(d, "DisplacementExceeded { displacement_tons: 45000, max_tonnage: 39180 }"),
+      ).toContain(d.errors.DisplacementExceeded);
+      expect(
+        translateError(d, "UnsupportedSchemaVersion { version: 1 }"),
+      ).toContain(d.errors.UnsupportedSchemaVersion);
+    }
   });
 });

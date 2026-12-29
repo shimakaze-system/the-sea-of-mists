@@ -142,6 +142,13 @@ pub fn opt_u8(t: &TomlTable, key: &str, default: u8) -> Result<u8, String> {
     u8::try_from(v).map_err(|_| format!("key '{key}': value {v} out of u8 range"))
 }
 
+pub fn opt_bool(t: &TomlTable, key: &str, default: bool) -> Result<bool, String> {
+    match t.get(key) {
+        Some(v) => v.as_bool().map_err(|e| format!("key '{key}': {e}")),
+        None => Ok(default),
+    }
+}
+
 pub fn parse_toml(input: &str) -> Result<TomlDoc, String> {
     let mut doc = TomlDoc::default();
     let mut current_section: Option<(String, usize)> = None;

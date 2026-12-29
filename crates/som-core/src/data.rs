@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use crate::gunnery::{default_main_turrets, parse_main_turret_layout, MainTurretSpec};
 use crate::hex::Facing;
 use crate::toml_lite::{
-    opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str, req_str_array,
-    req_u32, req_u8,
+    opt_bool, opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str,
+    req_str_array, req_u32, req_u8,
 };
 use crate::torpedo::{parse_mount_layout, TorpedoMountSpec};
 
@@ -148,11 +148,14 @@ pub enum EquipmentEffect {
     MeteorologicalStation,
     AntiFlashDoors,
     EnhancedFireControl,
+    RadarFireControl,
+    AaDirector,
+    EliteDamageControl,
+    AuxiliarySteering,
     CatapultFloatplane,
     HeavySmokeGenerator,
     DeckTorpedoReload,
     EnhancedIllumination,
-    TorpedoBulge,
     FleetFlagshipRadio,
 }
 
@@ -162,11 +165,14 @@ impl EquipmentEffect {
             "meteorological_station" => Ok(Self::MeteorologicalStation),
             "anti_flash_doors" => Ok(Self::AntiFlashDoors),
             "enhanced_fire_control" => Ok(Self::EnhancedFireControl),
+            "radar_fire_control" => Ok(Self::RadarFireControl),
+            "aa_director" => Ok(Self::AaDirector),
+            "elite_damage_control" => Ok(Self::EliteDamageControl),
+            "auxiliary_steering" => Ok(Self::AuxiliarySteering),
             "catapult_floatplane" => Ok(Self::CatapultFloatplane),
             "heavy_smoke_generator" => Ok(Self::HeavySmokeGenerator),
             "deck_torpedo_reload" => Ok(Self::DeckTorpedoReload),
             "enhanced_illumination" => Ok(Self::EnhancedIllumination),
-            "torpedo_bulge" => Ok(Self::TorpedoBulge),
             "fleet_flagship_radio" => Ok(Self::FleetFlagshipRadio),
             other => Err(format!("unknown equipment effect '{other}'")),
         }
@@ -177,6 +183,8 @@ impl EquipmentEffect {
 pub struct GunDef {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub nation: String,
     pub caliber_mm: f64,
     pub shell_mass_kg: f64,
     pub muzzle_vel_mps: f64,
@@ -192,17 +200,23 @@ pub struct GunDef {
     pub reload_turns: u8,
     pub shots_per_barrel: u32,
     pub is_heavy: bool,
+    #[serde(default)]
+    pub is_dual_purpose: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TorpedoDef {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub nation: String,
     pub speed_hex_per_turn: u8,
     pub range_hex: u32,
     pub damage_structure: f64,
     pub damage_buoyancy: f64,
     pub crit_chance: f64,
+    #[serde(default)]
+    pub is_oxygen: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -214,6 +228,12 @@ pub struct ClassRedline {
     pub belt_max_mm: f64,
     pub deck_min_mm: f64,
     pub deck_max_mm: f64,
+    #[serde(default)]
+    pub turret_min_mm: f64,
+    #[serde(default)]
+    pub turret_max_mm: f64,
+    #[serde(default)]
+    pub max_tds_level: u8,
     pub min_speed_hex: u8,
     pub max_speed_hex: u8,
     pub equipment_slots: u8,
@@ -230,6 +250,10 @@ pub struct HullDef {
     pub ship_class: ShipClass,
     pub base_tp: u32,
     pub tonnage: u32,
+    #[serde(default)]
+    pub overweight_tonnage: u32,
+    #[serde(default)]
+    pub max_tonnage: u32,
     pub max_speed_hex: u8,
     pub cruise_knots: f64,
     pub turn_interval_pulses: u8,
@@ -238,7 +262,11 @@ pub struct HullDef {
     pub buoyancy: f64,
     pub belt_armor_mm: f64,
     pub deck_armor_mm: f64,
+    #[serde(default)]
+    pub turret_armor_mm: f64,
     pub torpedo_defense: f64,
+    #[serde(default)]
+    pub stock_tds_level: u8,
     pub main_gun_id: String,
     pub fore_turrets: u32,
     pub aft_turrets: u32,
@@ -263,7 +291,6 @@ pub struct HullDef {
     pub default_flash_protection: bool,
     pub size_spot_mod: f64,
     pub equipment_slots: u8,
-    pub max_refit_points: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -271,6 +298,10 @@ pub struct EquipmentDef {
     pub id: String,
     pub name: String,
     pub tp_cost: u32,
+    #[serde(default)]
+    pub tonnage_cost: u32,
+    #[serde(default)]
+    pub mutex_group: Option<String>,
     pub allowed_classes: Vec<ShipClass>,
     pub effect: EquipmentEffect,
 }
@@ -340,6 +371,7 @@ impl DataRegistry {
             let g = GunDef {
                 id: req_str(t, "id")?,
                 name: req_str(t, "name")?,
+                nation: opt_str(t, "nation")?.unwrap_or_default(),
                 caliber_mm: req_f64(t, "caliber_mm")?,
                 shell_mass_kg: req_f64(t, "shell_mass_kg")?,
                 muzzle_vel_mps: req_f64(t, "muzzle_vel_mps")?,
@@ -355,6 +387,7 @@ impl DataRegistry {
                 reload_turns: req_u8(t, "reload_turns")?,
                 shots_per_barrel: req_u32(t, "shots_per_barrel")?,
                 is_heavy: req_bool(t, "is_heavy")?,
+                is_dual_purpose: opt_bool(t, "is_dual_purpose", false)?,
             };
             if guns.insert(g.id.clone(), g.clone()).is_some() {
                 return Err(format!("duplicate gun id '{}'", g.id));
@@ -366,11 +399,13 @@ impl DataRegistry {
             let td = TorpedoDef {
                 id: req_str(t, "id")?,
                 name: req_str(t, "name")?,
+                nation: opt_str(t, "nation")?.unwrap_or_default(),
                 speed_hex_per_turn: req_u8(t, "speed_hex_per_turn")?,
                 range_hex: req_u32(t, "range_hex")?,
                 damage_structure: req_f64(t, "damage_structure")?,
                 damage_buoyancy: req_f64(t, "damage_buoyancy")?,
                 crit_chance: req_f64(t, "crit_chance")?,
+                is_oxygen: opt_bool(t, "is_oxygen", false)?,
             };
             if torpedoes.insert(td.id.clone(), td.clone()).is_some() {
                 return Err(format!("duplicate torpedo id '{}'", td.id));
@@ -387,6 +422,9 @@ impl DataRegistry {
                 belt_max_mm: req_f64(t, "belt_max_mm")?,
                 deck_min_mm: opt_f64(t, "deck_min_mm", 0.0)?,
                 deck_max_mm: req_f64(t, "deck_max_mm")?,
+                turret_min_mm: opt_f64(t, "turret_min_mm", 0.0)?,
+                turret_max_mm: opt_f64(t, "turret_max_mm", 450.0)?,
+                max_tds_level: opt_u8(t, "max_tds_level", 0)?,
                 min_speed_hex: opt_u8(t, "min_speed_hex", 1)?,
                 max_speed_hex: req_u8(t, "max_speed_hex")?,
                 equipment_slots: req_u8(t, "equipment_slots")?,
@@ -404,13 +442,20 @@ impl DataRegistry {
 
         let mut hulls = BTreeMap::new();
         for t in hdoc.get_array("hull") {
+            let tonnage = req_u32(t, "tonnage")?;
             let h = HullDef {
                 id: req_str(t, "id")?,
                 name: req_str(t, "name")?,
                 nation: opt_str(t, "nation")?.unwrap_or_default(),
                 ship_class: ShipClass::parse(&req_str(t, "ship_class")?)?,
                 base_tp: req_u32(t, "base_tp")?,
-                tonnage: req_u32(t, "tonnage")?,
+                tonnage,
+                overweight_tonnage: opt_u32(
+                    t,
+                    "overweight_tonnage",
+                    (tonnage as f64 * 1.08).round() as u32,
+                )?,
+                max_tonnage: opt_u32(t, "max_tonnage", (tonnage as f64 * 1.16).round() as u32)?,
                 max_speed_hex: req_u8(t, "max_speed_hex")?,
                 cruise_knots: req_f64(t, "cruise_knots")?,
                 turn_interval_pulses: req_u8(t, "turn_interval_pulses")?,
@@ -419,7 +464,9 @@ impl DataRegistry {
                 buoyancy: req_f64(t, "buoyancy")?,
                 belt_armor_mm: req_f64(t, "belt_armor_mm")?,
                 deck_armor_mm: req_f64(t, "deck_armor_mm")?,
+                turret_armor_mm: req_f64(t, "turret_armor_mm")?,
                 torpedo_defense: req_f64(t, "torpedo_defense")?,
+                stock_tds_level: opt_u8(t, "stock_tds_level", 0)?,
                 main_gun_id: req_str(t, "main_gun_id")?,
                 fore_turrets: req_u32(t, "fore_turrets")?,
                 aft_turrets: req_u32(t, "aft_turrets")?,
@@ -456,7 +503,6 @@ impl DataRegistry {
                 default_flash_protection: req_bool(t, "default_flash_protection")?,
                 size_spot_mod: req_f64(t, "size_spot_mod")?,
                 equipment_slots: req_u8(t, "equipment_slots")?,
-                max_refit_points: req_u32(t, "max_refit_points")?,
             };
             if hulls.insert(h.id.clone(), h.clone()).is_some() {
                 return Err(format!("duplicate hull id '{}'", h.id));
@@ -473,6 +519,8 @@ impl DataRegistry {
                 id: req_str(t, "id")?,
                 name: req_str(t, "name")?,
                 tp_cost: req_u32(t, "tp_cost")?,
+                tonnage_cost: opt_u32(t, "tonnage_cost", 0)?,
+                mutex_group: opt_str(t, "mutex_group")?,
                 allowed_classes: classes,
                 effect: EquipmentEffect::parse(&req_str(t, "effect")?)?,
             };

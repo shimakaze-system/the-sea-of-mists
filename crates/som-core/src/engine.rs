@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{
-    is_severe_fire_shutdown, resolve_shell, secondary_fire_detonation_chance, CritKind,
-    DcPriority, ShellPreference, ShellType, ShotContext,
+    is_severe_fire_shutdown, resolve_shell, sample_hit_zone, secondary_fire_detonation_chance,
+    CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ShotContext,
 };
 use crate::data::{DataRegistry, ScenarioMode, ShipClass, WeatherKind};
 use crate::gunnery::{
@@ -17,7 +17,10 @@ use crate::gunnery::{
 };
 use crate::hex::{DepthLayer, Dir12, Facing, FiringArc, Hex};
 use crate::model::*;
-use crate::refit::{validate_fleet, RefitError, ShipBlueprintConfig, ValidatedShipDesign};
+use crate::refit::{
+    validate_fleet, ArmorScheme, PropulsionPackage, RefitError, SecondaryPackage,
+    ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign, BLUEPRINT_SCHEMA_VERSION,
+};
 use crate::rng::DeterministicRng;
 use crate::spotting::{detect_from_aircraft, detect_from_ship, DetectionTier, SpotTargetInfo};
 use crate::torpedo::{
@@ -463,13 +466,28 @@ impl BattleEngine {
                     } else {
                         None
                     };
+                    let destroyed_turret_labels: Vec<String> = enemy
+                        .main_turrets
+                        .iter()
+                        .filter(|t| t.status == TurretStatus::Destroyed)
+                        .map(|t| t.label.clone())
+                        .collect();
+                    let mut fz = enemy.fire_zones;
+                    if enemy.fire_stacks > 0 && !fz.iter().any(|&b| b) {
+                        fz[FireZone::Superstructure.index()] = true;
+                    }
                     spotted_enemies.push(SpottedEnemyView {
                         id: enemy.id,
                         ship_class: enemy.design.hull.ship_class,
+                        hull_id: enemy.design.hull.id.clone(),
                         pos: enemy.pos,
                         facing: enemy.facing,
                         approx_speed_hex: enemy.speed_hex,
-                        visible_fire: enemy.fire_stacks > 0,
+                        visible_fire: enemy.fire_stacks > 0 || fz.iter().any(|&b| b),
+                        fire_zones: fz,
+                        zone_appearances: enemy.zone_appearances(),
+                        heavy_draft: (enemy.buoyancy / enemy.max_buoyancy.max(1.0)) < 0.65,
+                        destroyed_turret_labels,
                         visible_attack_target,
                     });
                 }
@@ -782,8 +800,8 @@ impl BattleEngine {
                         let applied = if let Some(s) = self.state.ships.iter_mut().find(|s| {
                             s.id == ship_id && s.side == side && s.alive && !s.disengaged
                         }) {
-                            if s.fire_stacks > 0 {
-                                s.fire_stacks -= 1;
+                            if s.fire_stacks > 0 || s.burning_zone_count() > 0 {
+                                s.extinguish_fire_zones(1, true);
                             } else if s.flooding_severity > 0 {
                                 s.flooding_severity -= 1;
                             }
@@ -1617,8 +1635,9 @@ impl BattleEngine {
                     ship.pending_turn = Some((cmd, rem - 1));
                 }
             }
-            // Ch. 05 L76: Rudder jammed forces ship to circle while underway
+            // Ch. 05 L76: Rudder jammed forces ship to circle while underway unless Auxiliary Steering Gear holds Slow straight course
             if ship.rudder_jam_turns > 0
+                && !ship.design.has_aux_steering
                 && pulse == 3
                 && ship.speed_hex > 0
                 && !is_severe_fire_shutdown(ship.fire_stacks)
@@ -2172,8 +2191,11 @@ impl BattleEngine {
             let dmg = base_dmg * ratio_mult;
             let mut sunk_merchant = false;
             if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == sid && s.alive) {
-                s.structure = (s.structure - dmg).max(0.0);
-                s.buoyancy = (s.buoyancy - dmg * 0.7).max(0.0);
+                let zone = sample_hit_zone(&mut self.rng, 1, 0.0, ShellType::AP, true);
+                s.apply_zone_hit_damage(zone, dmg);
+                s.structure = s.structure.max(0.0);
+                s.record_buoyancy_damage(dmg * 0.7, 0.30);
+                s.buoyancy = s.buoyancy.max(0.0);
                 s.telegraph = Telegraph::Slow;
                 s.sync_speed();
                 // 1 sub-pulse loss of control after collision (Ch. 04 L67)
@@ -2181,7 +2203,10 @@ impl BattleEngine {
                 s.pulses_since_turn = 0;
                 if self.rng.chance(0.25) {
                     s.rudder_damaged_turns = s.rudder_damaged_turns.max(2);
-                    s.flooding_severity = (s.flooding_severity + 1).min(3);
+                    s.flooding_severity = (s.flooding_severity + 1).min(4);
+                    if zone == HullZone::Bow && s.zone_hp[HullZone::Bow.index()] < 50.0 {
+                        s.bow_trim_penalty = true;
+                    }
                 }
                 if s.structure <= 0.0 || s.buoyancy <= 0.0 {
                     s.alive = false;
@@ -2251,10 +2276,11 @@ impl BattleEngine {
                     s.facing,
                     s.fire_stacks,
                     s.design.hull.torpedo_id.clone(),
+                    s.design.has_heavy_torpedo_upgrade,
                     s.torpedo_mounts.clone(),
                 )
             });
-        let Some((side, pos, facing, fires, tid, mounts)) = info else {
+        let Some((side, pos, facing, fires, tid, heavy_torp, mounts)) = info else {
             return;
         };
         if tid.is_empty() || is_severe_fire_shutdown(fires) {
@@ -2314,7 +2340,9 @@ impl BattleEngine {
 
         let salvo_id = self.state.next_entity_id;
         self.state.next_entity_id += 1;
-        let (speed_hex, range_hex) = speed_setting.apply(tdef.speed_hex_per_turn, tdef.range_hex);
+        let base_range = tdef.range_hex + u32::from(heavy_torp);
+        let dmg_mult = if heavy_torp { 1.15 } else { 1.0 };
+        let (speed_hex, range_hex) = speed_setting.apply(tdef.speed_hex_per_turn, base_range);
         let plan = spread_launch_plan(dir, mode, total_tubes);
 
         for (tdir, init_parity) in plan {
@@ -2339,8 +2367,8 @@ impl BattleEngine {
                 distance_traveled: 0,
                 armed: false,
                 count: 1,
-                damage_structure: tdef.damage_structure,
-                damage_buoyancy: tdef.damage_buoyancy,
+                damage_structure: tdef.damage_structure * dmg_mult,
+                damage_buoyancy: tdef.damage_buoyancy * dmg_mult,
                 crit_chance: tdef.crit_chance,
                 is_wall,
                 spotted_by,
@@ -2482,6 +2510,7 @@ impl BattleEngine {
             Hit {
                 salvo_id: u32,
                 target_id: u32,
+                torp_dir: Dir12,
                 sdmg: f64,
                 bdmg: f64,
                 crit_p: f64,
@@ -2552,6 +2581,7 @@ impl BattleEngine {
                         outcomes.push(TorpOutcome::Hit {
                             salvo_id: t.salvo_id,
                             target_id: sid,
+                            torp_dir: t.dir,
                             sdmg: t.damage_structure,
                             bdmg: t.damage_buoyancy,
                             crit_p: t.crit_chance,
@@ -2590,6 +2620,7 @@ impl BattleEngine {
                 TorpOutcome::Hit {
                     salvo_id,
                     target_id,
+                    torp_dir,
                     sdmg,
                     bdmg,
                     crit_p,
@@ -2600,45 +2631,140 @@ impl BattleEngine {
                     let mut sunk_side: Option<usize> = None;
                     let mut sunk_merchant = false;
                     let mut sunk_ship: Option<(u32, usize, ShipClass, String)> = None;
+                    let mut sunk_cause = "torpedo";
+                    let mut torp_mag_det: Option<(u32, Hex, f64, String)> = None;
+                    let mut torp_turret_dmg: Option<(usize, String, bool)> = None;
                     if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == target_id && s.alive) {
                         let mit = 1.0 - s.design.torpedo_defense;
-                        s.structure = (s.structure - sdmg * mit).max(0.0);
-                        s.buoyancy = (s.buoyancy - bdmg * mit).max(0.0);
-                        // Torpedo hits induce active flooding (Ch. 06 L30-31)
-                        s.flooding_severity = s.flooding_severity.saturating_add(1).min(3);
+                        let aspect_end = torp_impact_aspect_end(torp_dir, s.facing);
+                        let zone = sample_hit_zone(&mut self.rng, aspect_end, 0.0, ShellType::AP, true);
+                        s.apply_zone_hit_damage(zone, sdmg * mit);
+                        s.structure = s.structure.max(0.0);
+                        s.record_buoyancy_damage(bdmg * mit, 0.35);
+                        s.buoyancy = s.buoyancy.max(0.0);
+                        // Torpedo hits induce active flooding (extra leak if submerged torpedo room struck)
+                        let flood_add = 1 + u8::from(
+                            matches!(zone, HullZone::MidshipsCitadel | HullZone::ForeTurrets)
+                                && s.has_submerged_torpedo_rooms(),
+                        );
+                        s.flooding_severity = s.flooding_severity.saturating_add(flood_add).min(4);
                         s.sync_speed();
 
-                        if self.rng.chance(crit_p) {
-                            // Ch. 06 L31: Torpedo crits hit either rudder or propulsion/boiler
-                            if self.rng.chance(0.5) {
-                                let jam_turns = 1 + self.rng.range_u32(0, 1) as u8;
-                                s.rudder_jam_turns = s.rudder_jam_turns.max(jam_turns);
-                                s.rudder_jam_dir = if self.rng.chance(0.5) {
-                                    TurnCmd::Left
+                        match zone {
+                            HullZone::ForeTurrets | HullZone::AftTurrets => {
+                                let has_t = if zone == HullZone::ForeTurrets {
+                                    s.has_fore_turrets()
                                 } else {
-                                    TurnCmd::Right
+                                    s.has_aft_turrets()
                                 };
-                                push_trigger_dedup(
-                                    &mut self.state.last_interrupt_triggers[s.side],
-                                    InterruptTrigger::CriticalModuleHit {
-                                        ship_id: target_id,
-                                        crit: CritKind::RudderJam,
-                                    },
-                                );
-                            } else {
-                                s.boiler_damage_turns = s.boiler_damage_turns.max(2);
-                                if s.telegraph > Telegraph::Slow {
-                                    s.telegraph = s.telegraph.step_toward(Telegraph::Slow, 1);
+                                if has_t {
+                                    let mag_p = 0.035
+                                        * mit
+                                        * if s.design.has_anti_flash_upgrade { 0.45 } else { 1.0 };
+                                    if self.rng.chance(mag_p) {
+                                        s.structure = 0.0;
+                                        s.magazine_detonated = true;
+                                        self.state.stats.magazine_detonations += 1;
+                                        sunk_cause = "magazine_detonation";
+                                        torp_mag_det = Some((
+                                            s.id,
+                                            s.pos,
+                                            s.max_structure,
+                                            s.design.name.clone(),
+                                        ));
+                                    } else if self.rng.chance(crit_p) && !s.main_turrets.is_empty() {
+                                        let want_fore = zone == HullZone::ForeTurrets;
+                                        if let Some(t) = s.main_turrets.iter_mut().find(|t| {
+                                            t.status == TurretStatus::Operational
+                                                && if want_fore {
+                                                    t.mount.counts_as_fore()
+                                                } else {
+                                                    t.mount.counts_as_aft()
+                                                }
+                                        }) {
+                                            t.status = TurretStatus::Jammed { turns_left: 2 };
+                                            t.traverse_pulses_left = 0;
+                                            let label = t.label.clone();
+                                            s.sync_turret_counts();
+                                            torp_turret_dmg = Some((s.side, label, false));
+                                        }
+                                    }
                                 }
-                                s.sync_speed();
-                                push_trigger_dedup(
-                                    &mut self.state.last_interrupt_triggers[s.side],
-                                    InterruptTrigger::CriticalModuleHit {
-                                        ship_id: target_id,
-                                        crit: CritKind::BoilerRupture,
-                                    },
-                                );
                             }
+                            HullZone::MidshipsCitadel => {
+                                if self.rng.chance(crit_p) {
+                                    if self.rng.chance(0.35) {
+                                        s.boiler_rooms_destroyed =
+                                            (s.boiler_rooms_destroyed + 1).min(3);
+                                        s.boiler_damage_turns = s.boiler_damage_turns.max(1);
+                                        if s.telegraph > Telegraph::Slow {
+                                            s.telegraph = s.telegraph.step_toward(Telegraph::Slow, 1);
+                                        }
+                                        s.sync_speed();
+                                        push_trigger_dedup(
+                                            &mut self.state.last_interrupt_triggers[s.side],
+                                            InterruptTrigger::CriticalModuleHit {
+                                                ship_id: target_id,
+                                                crit: CritKind::BoilerRoomDestroyed,
+                                            },
+                                        );
+                                    } else {
+                                        s.boiler_damage_turns = s.boiler_damage_turns.max(2);
+                                        if s.telegraph > Telegraph::Slow {
+                                            s.telegraph = s.telegraph.step_toward(Telegraph::Slow, 1);
+                                        }
+                                        s.sync_speed();
+                                        push_trigger_dedup(
+                                            &mut self.state.last_interrupt_triggers[s.side],
+                                            InterruptTrigger::CriticalModuleHit {
+                                                ship_id: target_id,
+                                                crit: CritKind::BoilerRupture,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            HullZone::Stern => {
+                                if self.rng.chance(crit_p) {
+                                    if self.rng.chance(0.60) {
+                                        let jam_turns = if s.design.has_aux_steering {
+                                            1
+                                        } else {
+                                            1 + self.rng.range_u32(0, 1) as u8
+                                        };
+                                        s.rudder_jam_turns = s.rudder_jam_turns.max(jam_turns);
+                                        s.rudder_jam_dir = if self.rng.chance(0.5) {
+                                            TurnCmd::Left
+                                        } else {
+                                            TurnCmd::Right
+                                        };
+                                        s.sync_speed();
+                                        push_trigger_dedup(
+                                            &mut self.state.last_interrupt_triggers[s.side],
+                                            InterruptTrigger::CriticalModuleHit {
+                                                ship_id: target_id,
+                                                crit: CritKind::RudderJam,
+                                            },
+                                        );
+                                    } else {
+                                        s.shafts_damaged = (s.shafts_damaged + 1).min(2);
+                                        s.sync_speed();
+                                        push_trigger_dedup(
+                                            &mut self.state.last_interrupt_triggers[s.side],
+                                            InterruptTrigger::CriticalModuleHit {
+                                                ship_id: target_id,
+                                                crit: CritKind::PropellerShaftHit,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            HullZone::Bow => {
+                                if s.zone_hp[HullZone::Bow.index()] < 50.0 {
+                                    s.bow_trim_penalty = true;
+                                }
+                            }
+                            HullZone::Superstructure => {}
                         }
                         if unseen {
                             push_trigger_dedup(
@@ -2686,8 +2812,43 @@ impl BattleEngine {
                             friendly_fire,
                         }),
                     );
+                    if let Some((t_side, label, destroyed)) = torp_turret_dmg {
+                        self.log_event(
+                            pulse,
+                            "turret_damaged",
+                            format!("Ship #{target_id} turret {label} jammed"),
+                            Some(target_id),
+                            None,
+                            if destroyed { "destroyed" } else { "jammed" },
+                            Some(t_side),
+                            Some(LogEventPayload::TurretDamaged {
+                                ship_id: target_id,
+                                turret_label: label,
+                                destroyed,
+                            }),
+                        );
+                    }
+                    if let Some((tid, pos, max_s, name)) = torp_mag_det {
+                        self.apply_magazine_shockwave(pulse, tid, pos, max_s);
+                        self.log_event(
+                            pulse,
+                            "magazine_detonation",
+                            format!("{name} suffered catastrophic MAGAZINE DETONATION!"),
+                            Some(salvo_id),
+                            Some(tid),
+                            "hood_event",
+                            None,
+                            Some(LogEventPayload::MagazineDetonation {
+                                ship_id: tid,
+                                ship_name: name,
+                                attacker_id: None,
+                                from_fire: false,
+                            }),
+                        );
+                        self.award_sink_cp_for_ship(pulse, tid);
+                    }
                     if let Some((tid, s_side, s_cls, s_name)) = sunk_ship {
-                        self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, "torpedo");
+                        self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, sunk_cause);
                     }
                 }
             }
@@ -2703,11 +2864,27 @@ impl BattleEngine {
         let cal_factor = self
             .reg
             .gun(&s.design.hull.secondary_gun_id)
-            .map(|g| if g.caliber_mm <= 130.0 { 1.20 } else { 0.60 })
+            .map(|g| {
+                if g.is_dual_purpose
+                    || s.design.secondary_package == SecondaryPackage::DualPurposeAa
+                {
+                    1.45
+                } else if g.caliber_mm <= 130.0 {
+                    1.20
+                } else {
+                    0.60
+                }
+            })
             .unwrap_or(0.80);
         let sec_aa = (op_barrels as f64) * cal_factor;
-        let light_aa = s.design.hull.aa_rating * 0.20;
-        sec_aa + light_aa
+        let attr_mult = (1.0 - 0.18 * f64::from(s.aa_damage_stacks)).max(0.25);
+        let light_aa = s.design.hull.aa_rating * 0.20 * attr_mult;
+        let dir_mult = if s.design.has_aa_director && s.fc_damage_turns == 0 {
+            1.30
+        } else {
+            1.0
+        };
+        (sec_aa + light_aa) * dir_mult
     }
 
     fn weighted_aa_at(
@@ -2881,6 +3058,8 @@ impl BattleEngine {
         // Early carrier flight-deck constraints (omnidirectional launch: headwind ±60° removed)
         if is_carrier
             && (ship_snap.flight_deck_damaged_turns > 0
+                || ship_snap.fire_zones[FireZone::Superstructure.index()]
+                || ship_snap.fire_zones[FireZone::Midships.index()]
                 || ship_snap.fire_stacks >= 2
                 || ship_snap.smoke_active
                 || ship_snap.turned_sharply_this_turn
@@ -3094,7 +3273,10 @@ impl BattleEngine {
                         s.side,
                         s.pos,
                         self.ship_secondary_aa_power(s),
-                        s.design.hull.ship_class == ShipClass::CV && s.flight_deck_damaged_turns == 0,
+                        s.design.hull.ship_class == ShipClass::CV
+                            && s.flight_deck_damaged_turns == 0
+                            && !s.fire_zones[FireZone::Superstructure.index()]
+                            && !s.fire_zones[FireZone::Midships.index()],
                         s.fire_stacks,
                     ),
                 )
@@ -3973,23 +4155,36 @@ impl BattleEngine {
                     0.0
                 };
 
+            let super_fire_pen = if att.fire_zones[FireZone::Superstructure.index()] {
+                0.05
+            } else {
+                0.0
+            };
             let ctx = ShotContext {
                 range_hex: range,
                 attacker_class: att.design.hull.ship_class,
                 target_class: tgt.design.hull.ship_class,
                 target_belt_mm: tgt.design.belt_armor_mm,
                 target_deck_mm: tgt.design.deck_armor_mm,
+                target_turret_mm: tgt.design.turret_armor_mm,
+                target_armor_scheme: tgt.design.armor_scheme,
+                target_has_fore_turrets: tgt.has_fore_turrets(),
+                target_has_aft_turrets: tgt.has_aft_turrets(),
+                target_has_loaded_deck_torps: tgt.has_loaded_deck_torpedoes(),
+                target_has_oxygen_torps: tgt.design.has_oxygen_torpedoes,
                 target_flash_protection: tgt.design.flash_protection,
                 target_anti_flash_upgrade: tgt.design.has_anti_flash_upgrade,
                 aspect_obliquity_cos: FiringArc::aspect_obliquity_cos(
                     tgt.facing,
                     tgt.pos.bearing_to(att.pos),
                 ),
+                incoming_aspect_end: incoming_aspect_end(tgt.facing, tgt.pos, att.pos),
                 straddle_bonus: effective_straddle,
                 air_spot_bonus: if air_spotted { 0.08 } else { 0.0 },
                 enhanced_fc: att.design.has_enhanced_fc,
+                attacker_radar_fc: att.design.has_radar_fc,
                 weather: self.state.weather,
-                smoke_acc_penalty: smoke_pen,
+                smoke_acc_penalty: smoke_pen + super_fire_pen,
                 attacker_turning: att.turning_cooldown_pulses > 0,
                 attacker_flank: att.telegraph == Telegraph::Flank,
                 attacker_fc_damaged: att.fc_damage_turns > 0,
@@ -4125,23 +4320,36 @@ impl BattleEngine {
                     };
                     let range = att.pos.distance(tgt.pos);
                     let smoke_pen = self.state.mist.smoke_gunnery_penalty(att.pos, tgt.pos, false);
+                    let sec_super_fire_pen = if att.fire_zones[FireZone::Superstructure.index()] {
+                        0.05
+                    } else {
+                        0.0
+                    };
                     let ctx = ShotContext {
                         range_hex: range,
                         attacker_class: att.design.hull.ship_class,
                         target_class: tgt.design.hull.ship_class,
                         target_belt_mm: tgt.design.belt_armor_mm,
                         target_deck_mm: tgt.design.deck_armor_mm,
+                        target_turret_mm: tgt.design.turret_armor_mm,
+                        target_armor_scheme: tgt.design.armor_scheme,
+                        target_has_fore_turrets: tgt.has_fore_turrets(),
+                        target_has_aft_turrets: tgt.has_aft_turrets(),
+                        target_has_loaded_deck_torps: tgt.has_loaded_deck_torpedoes(),
+                        target_has_oxygen_torps: tgt.design.has_oxygen_torpedoes,
                         target_flash_protection: tgt.design.flash_protection,
                         target_anti_flash_upgrade: tgt.design.has_anti_flash_upgrade,
                         aspect_obliquity_cos: FiringArc::aspect_obliquity_cos(
                             tgt.facing,
                             tgt.pos.bearing_to(att.pos),
                         ),
+                        incoming_aspect_end: incoming_aspect_end(tgt.facing, tgt.pos, att.pos),
                         straddle_bonus: 0.0,
                         air_spot_bonus: 0.0,
                         enhanced_fc: false,
+                        attacker_radar_fc: false,
                         weather: self.state.weather,
-                        smoke_acc_penalty: smoke_pen,
+                        smoke_acc_penalty: smoke_pen + sec_super_fire_pen,
                         attacker_turning: att.turning_cooldown_pulses > 0,
                         attacker_flank: att.telegraph == Telegraph::Flank,
                         attacker_fc_damaged: att.fc_damage_turns > 0,
@@ -4325,6 +4533,7 @@ impl BattleEngine {
         let mut turret_dmg_events: Vec<(usize, u32, String, bool)> = Vec::new();
         let mut secondary_dmg_events: Vec<(usize, u32, TorpedoSide, bool)> = Vec::new();
         let mut gun_sunk_events: Vec<(u32, usize, ShipClass, String)> = Vec::new();
+        let mut extra_crit_logs: Vec<(usize, u32, u32, &'static str, String)> = Vec::new();
         for (att_id, tid, _att_side, att_pos, res) in damage_queue {
             self.state.stats.hits += 1;
             let mut sunk_side: Option<usize> = None;
@@ -4344,14 +4553,20 @@ impl BattleEngine {
                     );
                 }
 
+                tgt.reconcile_fire_state();
                 let prev_fires = tgt.fire_stacks;
-                tgt.structure = (tgt.structure - res.structure_dmg).max(0.0);
-                tgt.buoyancy = (tgt.buoyancy - res.buoyancy_dmg).max(0.0);
-                tgt.fire_stacks = tgt.fire_stacks.saturating_add(res.fire_added).min(4);
+                tgt.apply_zone_hit_damage(res.zone, res.structure_dmg);
+                tgt.structure = tgt.structure.max(0.0);
+                tgt.record_buoyancy_damage(res.buoyancy_dmg, 0.25);
+                tgt.buoyancy = tgt.buoyancy.max(0.0);
+                tgt.ignite_fire_zone(res.zone.associated_fire_zone(), res.fire_added);
 
-                // Ch. 06 L54: Heavy hits or fires disable early carrier flight decks
+                // Ch. 06 L54: Heavy hits or Superstructure/Midships fires disable early carrier flight decks
                 if tgt.design.hull.ship_class == ShipClass::CV
-                    && (tgt.fire_stacks >= 2 || res.structure_dmg >= 60.0)
+                    && (tgt.fire_zones[FireZone::Superstructure.index()]
+                        || tgt.fire_zones[FireZone::Midships.index()]
+                        || tgt.fire_stacks >= 2
+                        || res.structure_dmg >= 60.0)
                 {
                     tgt.flight_deck_damaged_turns = tgt.flight_deck_damaged_turns.max(2);
                 }
@@ -4390,24 +4605,28 @@ impl BattleEngine {
                         }
                         CritKind::TurretBurnout => {
                             burned_out_turret = true;
+                            let want_fore = res.zone == HullZone::ForeTurrets;
                             if tgt.main_turrets.is_empty() {
-                                if tgt.fore_turrets_ok > 0 && tgt.aft_turrets_ok > 0 {
-                                    if self.rng.chance(0.5) {
-                                        tgt.fore_turrets_ok -= 1;
-                                    } else {
-                                        tgt.aft_turrets_ok -= 1;
-                                    }
-                                } else if tgt.fore_turrets_ok > 0 {
+                                if want_fore && tgt.fore_turrets_ok > 0 {
                                     tgt.fore_turrets_ok -= 1;
-                                } else if tgt.aft_turrets_ok > 0 {
+                                } else if !want_fore && tgt.aft_turrets_ok > 0 {
                                     tgt.aft_turrets_ok -= 1;
                                 }
                             } else {
+                                let matches_zone = |t: &crate::gunnery::MainTurretState| {
+                                    if want_fore {
+                                        t.mount.counts_as_fore()
+                                    } else {
+                                        t.mount.counts_as_aft()
+                                    }
+                                };
                                 let op_indices: Vec<usize> = tgt
                                     .main_turrets
                                     .iter()
                                     .enumerate()
-                                    .filter(|(_, t)| t.status == TurretStatus::Operational)
+                                    .filter(|(_, t)| {
+                                        t.status == TurretStatus::Operational && matches_zone(t)
+                                    })
                                     .map(|(i, _)| i)
                                     .collect();
                                 let candidate_indices = if !op_indices.is_empty() {
@@ -4418,6 +4637,7 @@ impl BattleEngine {
                                         .enumerate()
                                         .filter(|(_, t)| {
                                             matches!(t.status, TurretStatus::Jammed { .. })
+                                                && matches_zone(t)
                                         })
                                         .map(|(i, _)| i)
                                         .collect()
@@ -4428,22 +4648,115 @@ impl BattleEngine {
                                         .range_u32(0, (candidate_indices.len() - 1) as u32)
                                         as usize];
                                     let label = tgt.main_turrets[pick].label.clone();
-                                    tgt.main_turrets[pick].status = TurretStatus::Destroyed;
+                                    let destroyed = self.rng.chance(0.45);
+                                    if destroyed {
+                                        tgt.main_turrets[pick].status = TurretStatus::Destroyed;
+                                    } else {
+                                        tgt.main_turrets[pick].status =
+                                            TurretStatus::Jammed { turns_left: 2 };
+                                    }
                                     tgt.main_turrets[pick].traverse_pulses_left = 0;
                                     tgt.sync_turret_counts();
-                                    turret_dmg_events.push((tgt.side, tid, label, true));
+                                    turret_dmg_events.push((tgt.side, tid, label, destroyed));
                                 }
                             }
                         }
+                        CritKind::TorpedoMountDetonation => {
+                            if let Some(m) = tgt
+                                .torpedo_mounts
+                                .iter_mut()
+                                .find(|m| !m.kind.is_submerged() && m.loaded && m.tubes > 0)
+                            {
+                                m.loaded = false;
+                                m.tubes = 0;
+                                m.reload_used = true;
+                                m.reload_progress = 0;
+                                tgt.torpedo_salvos_left =
+                                    tgt.torpedo_mounts.iter().filter(|tm| tm.loaded).count() as u8;
+                                let blast = if tgt.design.has_oxygen_torpedoes {
+                                    155.0
+                                } else {
+                                    105.0
+                                };
+                                tgt.apply_zone_hit_damage(HullZone::MidshipsCitadel, blast * 0.65);
+                                tgt.apply_zone_hit_damage(HullZone::Superstructure, blast * 0.35);
+                                tgt.structure = tgt.structure.max(0.0);
+                                tgt.ignite_fire_zone(FireZone::Midships, 1);
+                                tgt.ignite_fire_zone(FireZone::Superstructure, 1);
+                                extra_crit_logs.push((
+                                    tgt.side,
+                                    att_id,
+                                    tid,
+                                    crit.as_str(),
+                                    format!(
+                                        "{} suffered a sympathetic deck torpedo mount detonation!",
+                                        tgt.design.name
+                                    ),
+                                ));
+                                push_trigger_dedup(
+                                    &mut self.state.last_interrupt_triggers[tgt.side],
+                                    InterruptTrigger::CriticalModuleHit {
+                                        ship_id: tid,
+                                        crit,
+                                    },
+                                );
+                            }
+                        }
                         CritKind::RudderJam => {
-                            // Ch. 05 L76: Random 1–3 turn jam with fixed rudder lock direction
-                            let jam_turns = 1 + self.rng.range_u32(0, 2) as u8;
+                            let jam_turns = if tgt.design.has_aux_steering {
+                                1
+                            } else {
+                                1 + self.rng.range_u32(0, 2) as u8
+                            };
                             tgt.rudder_jam_turns = tgt.rudder_jam_turns.max(jam_turns);
                             tgt.rudder_jam_dir = if self.rng.chance(0.5) {
                                 TurnCmd::Left
                             } else {
                                 TurnCmd::Right
                             };
+                            tgt.sync_speed();
+                            push_trigger_dedup(
+                                &mut self.state.last_interrupt_triggers[tgt.side],
+                                InterruptTrigger::CriticalModuleHit {
+                                    ship_id: tid,
+                                    crit,
+                                },
+                            );
+                        }
+                        CritKind::PropellerShaftHit => {
+                            tgt.shafts_damaged = (tgt.shafts_damaged + 1).min(2);
+                            tgt.sync_speed();
+                            extra_crit_logs.push((
+                                tgt.side,
+                                att_id,
+                                tid,
+                                crit.as_str(),
+                                format!("{} suffered propeller shaft damage!", tgt.design.name),
+                            ));
+                            push_trigger_dedup(
+                                &mut self.state.last_interrupt_triggers[tgt.side],
+                                InterruptTrigger::CriticalModuleHit {
+                                    ship_id: tid,
+                                    crit,
+                                },
+                            );
+                        }
+                        CritKind::BoilerRoomDestroyed => {
+                            tgt.boiler_rooms_destroyed =
+                                (tgt.boiler_rooms_destroyed + 1).min(3);
+                            tgt.boiler_damage_turns = tgt.boiler_damage_turns.max(1);
+                            if tgt.telegraph > Telegraph::Slow {
+                                tgt.telegraph = tgt.telegraph.step_toward(Telegraph::Slow, 1);
+                            }
+                            tgt.sync_speed();
+                            boiler_smoke_hexes.push(tgt.pos);
+                            extra_crit_logs.push((
+                                tgt.side,
+                                att_id,
+                                tid,
+                                crit.as_str(),
+                                format!("{} lost a boiler room!", tgt.design.name),
+                            ));
                             push_trigger_dedup(
                                 &mut self.state.last_interrupt_triggers[tgt.side],
                                 InterruptTrigger::CriticalModuleHit {
@@ -4454,13 +4767,11 @@ impl BattleEngine {
                         }
                         CritKind::BoilerRupture => {
                             tgt.boiler_damage_turns = tgt.boiler_damage_turns.max(3);
-                            // Never accelerate a stopped ship; only step down 1–2 notches
                             if tgt.telegraph > Telegraph::Slow {
                                 let drop = 1 + self.rng.range_u32(0, 1) as u8;
                                 tgt.telegraph = tgt.telegraph.step_toward(Telegraph::Slow, drop);
                             }
                             tgt.sync_speed();
-                            // Ch. 05 L77: Boiler rupture produces local dense steam/smoke cloud
                             boiler_smoke_hexes.push(tgt.pos);
                             push_trigger_dedup(
                                 &mut self.state.last_interrupt_triggers[tgt.side],
@@ -4473,30 +4784,51 @@ impl BattleEngine {
                         CritKind::BridgeFcHit => {
                             tgt.fc_damage_turns = tgt.fc_damage_turns.max(2);
                             tgt.straddle_bonus = 0.0;
+                            tgt.aa_damage_stacks = (tgt.aa_damage_stacks + 1).min(4);
+                            if tgt.floatplanes_left > 0 && self.rng.chance(0.25) {
+                                tgt.floatplanes_left -= 1;
+                            }
                         }
                         CritKind::WaterlineBreach => {
-                            // Ch. 05 L79: Trigger ongoing flooding & speed loss
-                            tgt.flooding_severity = (tgt.flooding_severity + 1).min(3);
+                            let flood_add = 1 + u8::from(
+                                matches!(res.zone, HullZone::MidshipsCitadel | HullZone::ForeTurrets)
+                                    && tgt.has_submerged_torpedo_rooms(),
+                            );
+                            tgt.flooding_severity = tgt.flooding_severity.saturating_add(flood_add).min(4);
+                            if res.zone == HullZone::Bow
+                                && tgt.zone_hp[HullZone::Bow.index()] < 50.0
+                            {
+                                tgt.bow_trim_penalty = true;
+                            }
                         }
                         CritKind::StandardCitadel => {}
                     }
                 }
 
-                // Non-catastrophic temporary turret jam & struck-side secondary battery damage
+                // Non-catastrophic temporary turret jam strictly in struck Fore/Aft turret zone
                 if tgt.alive {
                     let is_he = res.shell_type == ShellType::HE;
                     let is_normal_pen =
                         res.outcome == crate::ballistics::PenOutcome::NormalPenetration;
                     if !burned_out_turret
                         && !tgt.main_turrets.is_empty()
+                        && matches!(res.zone, HullZone::ForeTurrets | HullZone::AftTurrets)
                         && ((is_he && self.rng.chance(0.05))
                             || (!is_he && is_normal_pen && self.rng.chance(0.07)))
                     {
+                        let want_fore = res.zone == HullZone::ForeTurrets;
                         let op_indices: Vec<usize> = tgt
                             .main_turrets
                             .iter()
                             .enumerate()
-                            .filter(|(_, t)| t.status == TurretStatus::Operational)
+                            .filter(|(_, t)| {
+                                t.status == TurretStatus::Operational
+                                    && if want_fore {
+                                        t.mount.counts_as_fore()
+                                    } else {
+                                        t.mount.counts_as_aft()
+                                    }
+                            })
                             .map(|(i, _)| i)
                             .collect();
                         if !op_indices.is_empty() {
@@ -4513,10 +4845,16 @@ impl BattleEngine {
                         }
                     }
 
-                    let sec_hit_chance = if is_he {
-                        0.14
+                    // Secondary battery attrition strictly from Midships or Superstructure hits
+                    let sec_hit_chance = if !matches!(
+                        res.zone,
+                        HullZone::MidshipsCitadel | HullZone::Superstructure
+                    ) {
+                        0.0
+                    } else if is_he {
+                        0.16
                     } else if is_normal_pen {
-                        0.08
+                        0.10
                     } else {
                         0.0
                     };
@@ -4571,6 +4909,19 @@ impl BattleEngine {
                 self.state.convoy_sunk_count += 1;
                 self.state.sides[1].vp += 150;
             }
+        }
+
+        for (tgt_side, att_id, ship_id, detail_str, msg) in extra_crit_logs {
+            self.log_event(
+                pulse,
+                "critical_hit",
+                msg,
+                Some(att_id),
+                Some(ship_id),
+                detail_str,
+                Some(tgt_side),
+                None,
+            );
         }
 
         for (tgt_side, ship_id, turret_label, destroyed) in turret_dmg_events {
@@ -4652,7 +5003,7 @@ impl BattleEngine {
             if s.pos.distance(center) == 1 {
                 s.structure = (s.structure - wave_dmg).max(0.0);
                 if self.rng.chance(0.40) {
-                    s.fire_stacks = (s.fire_stacks + 1).min(4);
+                    s.ignite_fire_zone(FireZone::Superstructure, 1);
                 }
                 s.sync_speed();
                 if s.structure <= 0.0 {
@@ -4692,6 +5043,7 @@ impl BattleEngine {
 
     fn run_end_of_turn(&mut self) {
         let wm = weather_modifiers(self.state.weather);
+        let wind_dir = self.state.wind_dir;
 
         // Snapshot positions for straddle LOS decay check (Ch. 05 L29)
         let ship_pos_snap: BTreeMap<u32, Hex> = self
@@ -4702,7 +5054,7 @@ impl BattleEngine {
             .map(|s| (s.id, s.pos))
             .collect();
 
-        // 1. Automatic Damage Control, Fire/Flooding ticks, Flank overheat, 4-stack shutdown & deck torpedo reload
+        // 1. Automatic Damage Control, 4-zone Fire / Sealed Flooding ticks, Flank overheat & deck torpedo reload
         let mut sunk_events: Vec<(usize, bool)> = Vec::new();
         let mut eot_sunk_logs: Vec<(u32, usize, ShipClass, String, &'static str)> = Vec::new();
         let mut eot_detonations: Vec<(u32, Hex, f64, String)> = Vec::new();
@@ -4710,6 +5062,7 @@ impl BattleEngine {
             if !s.alive || s.disengaged {
                 continue;
             }
+            s.reconcile_fire_state();
             if s.gun_reload_cooldown > 0 {
                 s.gun_reload_cooldown -= 1;
             }
@@ -4717,14 +5070,18 @@ impl BattleEngine {
                 s.illuminated_turns -= 1;
             }
 
-            // Ch. 04 L32: Flank speed 8%/turn boiler overheat check
-            if s.telegraph == Telegraph::Flank && self.rng.chance(0.08) {
+            // Ch. 04 L32: Flank speed boiler overheat check (higher with HP machinery or Midships fire)
+            let overheat_p = 0.08
+                + if s.design.has_high_pressure_machinery { 0.04 } else { 0.0 }
+                + if s.fire_zones[FireZone::Midships.index()] { 0.06 } else { 0.0 };
+            if s.telegraph == Telegraph::Flank && self.rng.chance(overheat_p) {
                 s.boiler_damage_turns = s.boiler_damage_turns.max(1);
                 s.telegraph = Telegraph::Full;
                 s.sync_speed();
             }
 
             let dc_passes = if s.dc_boost_this_turn { 2 } else { 1 };
+            let elite_dc_mult = if s.design.has_elite_dc { 1.20 } else { 1.0 };
             let (flood_mult, fire_mult, mod_mult) = match s.dc_priority {
                 DcPriority::Balanced => (1.0, 1.0, 1.0),
                 DcPriority::Flooding => (1.5, 0.75, 0.75),
@@ -4732,16 +5089,28 @@ impl BattleEngine {
                 DcPriority::PropulsionAndFc => (0.85, 0.85, 1.6),
             };
 
-            // Ongoing active flooding buoyancy drain (Ch. 02 L37 & Ch. 05 L79)
+            // Ongoing active flooding buoyancy drain (30% permanent sealed loss, reduced by Elite DC)
             if s.flooding_severity > 0 {
                 let leak = s.max_buoyancy * 0.04 * s.flooding_severity as f64;
-                s.buoyancy = (s.buoyancy - leak).max(0.0);
+                s.record_buoyancy_damage(leak, 0.30);
+                s.buoyancy = s.buoyancy.max(0.0);
             }
 
-            // Ongoing fire damage
+            // Ongoing 4-zone fire damage (structure + local zone wear)
             if s.fire_stacks > 0 {
                 let fire_dmg = s.fire_stacks as f64 * (s.max_structure * 0.02);
                 s.structure = (s.structure - fire_dmg).max(0.0);
+                for fz in FireZone::ALL {
+                    if s.fire_zones[fz.index()] {
+                        let hz = match fz {
+                            FireZone::Fore => HullZone::ForeTurrets,
+                            FireZone::Superstructure => HullZone::Superstructure,
+                            FireZone::Midships => HullZone::MidshipsCitadel,
+                            FireZone::Aft => HullZone::AftTurrets,
+                        };
+                        s.zone_hp[hz.index()] = (s.zone_hp[hz.index()] - 4.0).max(0.0);
+                    }
+                }
             }
 
             // Check fire/flooding death immediately before detonation/DC/reload
@@ -4765,20 +5134,24 @@ impl BattleEngine {
                 continue;
             }
 
-            // Fire spread & secondary magazine detonation check (3–4 stacks)
+            // EoT Magazine Detonation: STRICTLY gated on Fore (with fore turrets) or Aft (with aft turrets) burning!
             if s.fire_stacks > 0 {
-                let det_p = secondary_fire_detonation_chance(
-                    s.fire_stacks,
-                    s.design.has_anti_flash_upgrade,
-                    s.dc_priority == DcPriority::Fire,
-                );
-                if det_p > 0.0 && self.rng.chance(det_p) {
-                    s.structure = 0.0;
-                    s.alive = false;
-                    s.magazine_detonated = true;
-                    sunk_events.push((s.side, s.is_merchant));
-                    eot_detonations.push((s.id, s.pos, s.max_structure, s.design.name.clone()));
-                    continue;
+                let mag_zone_burning = (s.fire_zones[FireZone::Fore.index()] && s.has_fore_turrets())
+                    || (s.fire_zones[FireZone::Aft.index()] && s.has_aft_turrets());
+                if mag_zone_burning {
+                    let det_p = secondary_fire_detonation_chance(
+                        s.fire_stacks,
+                        s.design.has_anti_flash_upgrade,
+                        s.dc_priority == DcPriority::Fire,
+                    );
+                    if det_p > 0.0 && self.rng.chance(det_p) {
+                        s.structure = 0.0;
+                        s.alive = false;
+                        s.magazine_detonated = true;
+                        sunk_events.push((s.side, s.is_merchant));
+                        eot_detonations.push((s.id, s.pos, s.max_structure, s.design.name.clone()));
+                        continue;
+                    }
                 }
                 // 4-stack Severe Fire forces telegraph down 1 step/turn toward Stop (DC stays active!)
                 if is_severe_fire_shutdown(s.fire_stacks) {
@@ -4788,39 +5161,50 @@ impl BattleEngine {
 
             let stop_bonus = if s.telegraph == Telegraph::Stop { 1.1 } else { 1.0 };
             for _pass in 0..dc_passes {
-                // Extinguish attempt vs fire spread (spread only on pass 0)
+                // Extinguish attempt vs downwind fire spread (spread only on pass 0)
                 if s.fire_stacks > 0 {
-                    let ext_prob = (0.45 * fire_mult * wm.fire_dc_mult).clamp(0.1, 0.95);
+                    let ext_prob =
+                        (0.45 * fire_mult * elite_dc_mult * wm.fire_dc_mult).clamp(0.1, 0.95);
                     if self.rng.chance(ext_prob) {
-                        s.fire_stacks -= 1;
-                    } else if _pass == 0
-                        && s.fire_stacks >= 2
-                        && s.fire_stacks < 4
-                        && s.dc_priority != DcPriority::Fire
-                        && self.rng.chance(0.12 / wm.fire_dc_mult)
-                    {
-                        s.fire_stacks = (s.fire_stacks + 1).min(4);
+                        s.extinguish_fire_zones(1, s.dc_priority == DcPriority::Fire);
+                    } else if _pass == 0 && s.fire_stacks < 4 {
+                        let spread_p = (0.18 / wm.fire_dc_mult)
+                            * if s.dc_priority == DcPriority::Fire { 0.45 } else { 1.0 };
+                        if self.rng.chance(spread_p) {
+                            let step_aft = wind_dir.angle_diff_deg(s.facing) <= 90;
+                            for i in 0..4usize {
+                                let src = if step_aft { i } else { 3 - i };
+                                let dst = if step_aft { i + 1 } else { 2usize.wrapping_sub(i) };
+                                if dst < 4 && s.fire_zones[src] && !s.fire_zones[dst] {
+                                    s.fire_zones[dst] = true;
+                                    break;
+                                }
+                            }
+                            s.fire_stacks = s.burning_zone_count();
+                        }
                     }
                 }
 
-                // Buoyancy recovery & active flooding containment (auto DC pumping)
+                // Buoyancy recovery & active flooding containment (capped strictly by effective_max_buoyancy!)
                 if s.flooding_severity > 0 {
-                    let plug_prob = (0.45_f64 * flood_mult * stop_bonus).clamp(0.1, 0.95);
+                    let plug_prob =
+                        (0.45_f64 * flood_mult * elite_dc_mult * stop_bonus).clamp(0.1, 0.95);
                     if self.rng.chance(plug_prob) {
                         s.flooding_severity -= 1;
                     }
                 }
-                if s.buoyancy < s.max_buoyancy {
-                    let pump = s.max_buoyancy * 0.045 * flood_mult * stop_bonus;
-                    s.buoyancy = (s.buoyancy + pump).min(s.max_buoyancy);
+                let eff_max_buoy = s.effective_max_buoyancy();
+                if s.buoyancy < eff_max_buoy {
+                    let pump = s.max_buoyancy * 0.045 * flood_mult * elite_dc_mult * stop_bonus;
+                    s.buoyancy = (s.buoyancy + pump).min(eff_max_buoy);
                 }
 
-                // Module repair timers — ALL respect DC priority (PropulsionAndFc / Flooding)
+                // Module repair timers — ALL respect DC priority & Elite DC multiplier
                 let repair_step = |rng: &mut DeterministicRng, turns: &mut u8, base_p: f64| {
                     if *turns == 0 {
                         return;
                     }
-                    let eff_p = base_p * mod_mult;
+                    let eff_p = base_p * mod_mult * elite_dc_mult;
                     if eff_p >= 1.0 {
                         *turns = turns.saturating_sub(1);
                         if *turns > 0 && rng.chance((eff_p - 1.0).clamp(0.0, 0.85)) {
@@ -5075,6 +5459,8 @@ impl BattleEngine {
             .map(|s| {
                 let can_recover_cv = s.design.hull.ship_class == ShipClass::CV
                     && s.flight_deck_damaged_turns == 0
+                    && !s.fire_zones[FireZone::Superstructure.index()]
+                    && !s.fire_zones[FireZone::Midships.index()]
                     && !s.smoke_active;
                 (s.id, (s.alive, s.disengaged, s.pos, s.fire_stacks, can_recover_cv))
             })
@@ -5603,25 +5989,67 @@ fn find_free_deploy_hex(
     preferred
 }
 
+fn incoming_aspect_end(target_facing: Facing, target_pos: Hex, source_pos: Hex) -> i8 {
+    let incoming_bearing = target_pos.bearing_to(source_pos);
+    let diff = target_facing.angle_diff_deg(incoming_bearing);
+    if diff <= 60 {
+        1
+    } else if diff >= 120 {
+        -1
+    } else {
+        0
+    }
+}
+
+fn torp_impact_aspect_end(torp_dir: Dir12, target_facing: Facing) -> i8 {
+    let rev = Dir12::new((torp_dir.index() + 6) % 12);
+    let bow = Dir12::from_facing(target_facing);
+    let diff = (rev.index() as i32 - bow.index() as i32).rem_euclid(12);
+    let deg = diff.min(12 - diff) * 30;
+    if deg <= 60 {
+        1
+    } else if deg >= 120 {
+        -1
+    } else {
+        0
+    }
+}
+
 fn merchant_validated_design(name: String, hull: crate::data::HullDef) -> ValidatedShipDesign {
     ValidatedShipDesign {
+        schema_version: BLUEPRINT_SCHEMA_VERSION,
         name,
         main_gun_id: hull.main_gun_id.clone(),
         belt_armor_mm: hull.belt_armor_mm,
         deck_armor_mm: hull.deck_armor_mm,
+        turret_armor_mm: hull.turret_armor_mm,
+        tds_level: hull.stock_tds_level,
+        armor_scheme: ArmorScheme::AllOrNothing,
+        secondary_package: SecondaryPackage::Stock,
+        torpedo_package: TorpedoPackage::Stock,
+        propulsion_package: PropulsionPackage::Stock,
+        displacement_tons: hull.tonnage,
+        is_overweight: false,
+        boiler_redundancy: 0,
+        has_high_pressure_machinery: false,
+        has_oxygen_torpedoes: false,
+        has_heavy_torpedo_upgrade: false,
         max_speed_hex: hull.max_speed_hex,
         cruise_knots: hull.cruise_knots,
         severe_turn_penalty_pulses: hull.ship_class.severe_turn_penalty_pulses(),
         torpedo_defense: hull.torpedo_defense,
         flash_protection: hull.default_flash_protection,
         has_anti_flash_upgrade: false,
-        has_torpedo_bulge: false,
         floatplanes: 0,
         catapults: 0,
         smoke_charges: 0,
         extra_smoke_duration: 0,
         has_met_station: false,
         has_enhanced_fc: false,
+        has_radar_fc: false,
+        has_aa_director: false,
+        has_elite_dc: false,
+        has_aux_steering: false,
         has_deck_reload: false,
         has_enhanced_illum: false,
         has_fleet_radio: false,

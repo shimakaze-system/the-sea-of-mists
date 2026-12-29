@@ -8,15 +8,30 @@ export interface LocalBlueprint {
   updated_at: number;
 }
 
-const KEY_BLUEPRINTS = "som_local_blueprints_v1";
+const KEY_BLUEPRINTS = "som_local_blueprints_v2";
 const KEY_LANG = "som_lang";
+
+export function isSchemaV2Ships(ships: unknown): ships is ShipBlueprintConfig[] {
+  return (
+    Array.isArray(ships) &&
+    ships.length > 0 &&
+    ships.every(
+      (s) =>
+        typeof s === "object" &&
+        s !== null &&
+        (s as { schema_version?: unknown }).schema_version === 2 &&
+        typeof (s as { hull_id?: unknown }).hull_id === "string",
+    )
+  );
+}
 
 export function loadLocalBlueprints(): LocalBlueprint[] {
   try {
     const raw = localStorage.getItem(KEY_BLUEPRINTS);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as LocalBlueprint[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as LocalBlueprint[]).filter((bp) => isSchemaV2Ships(bp?.ships));
   } catch {
     return [];
   }

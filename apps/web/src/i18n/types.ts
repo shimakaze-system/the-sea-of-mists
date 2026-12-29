@@ -148,7 +148,58 @@ export interface TranslationDict {
   loadShareCodeBtn: string;
   loadBtn: string;
   cloudPasskeyHint: string;
+  overweightBadge: string;
+  overweightPenaltyBadge: string;
+  dispExceededBadge: string;
+  dispSafeBadge: string;
+  displacementLabel: string;
+  stdTonnageLabel: string;
+  owThresholdLabel: string;
+  tpRefundNote: string;
+  baseTpLabel: string;
+  secondaryPackageLabel: string;
+  secondaryPackages: Record<
+    "Stock" | "HeavyAntiSurface" | "DualPurposeAa" | "CloseInAaBoost" | "Removed",
+    string
+  >;
+  torpedoPackageLabel: string;
+  torpedoPackages: Record<"Stock" | "HeavyOrOxygen" | "HeavyOxygenIjn" | "Removed", string>;
+  propulsionPackageLabel: string;
+  propulsionPackages: Record<"Stock" | "HighPressureBoost" | "CompartmentalizedRedundancy", string>;
+  cvAirWingLabel: string;
+  airKinds: Record<"Recon" | "Fighter" | "Torpedo", string>;
+  armorSchemeLabel: string;
+  armorSchemes: Record<"AllOrNothing" | "Distributed", string>;
+  turretArmorLabel: string;
+  tdsLevelLabel: string;
+  mutexConflictLabel: string;
+  mutexBadge: string;
+  turretImmunityZoneLabel: string;
+  turretPenCol: string;
+  turretPenYes: string;
+  turretPenNo: string;
   // Battle
+  speedCapTag: string;
+  nonVitalZoneTag: string;
+  saturationLabel: string;
+  zoneBurningTag: string;
+  sealedLossLabel: string;
+  hullZones: Record<
+    "Bow" | "ForeTurrets" | "Superstructure" | "MidshipsCitadel" | "AftTurrets" | "Stern",
+    string
+  >;
+  hullZonesShort: Record<
+    "Bow" | "ForeTurrets" | "Superstructure" | "MidshipsCitadel" | "AftTurrets" | "Stern",
+    string
+  >;
+  zoneAppearances: Record<"Intact" | "Damaged" | "Charred", string>;
+  fireZoneNames: [string, string, string, string];
+  opticalReconTitle: string;
+  heavyDraftTag: string;
+  turretDestroyedTag: string;
+  opticalNoExtraSigns: string;
+  opticalFowNotice: string;
+  criticalHitLog: string;
   roomWaitingTitle: string;
   inviteCodeLabel: string;
   selectFleetLabel: string;
@@ -493,17 +544,29 @@ export interface TranslationDict {
       | "met_station"
       | "anti_flash"
       | "enhanced_fc"
+      | "radar_fc"
+      | "aa_director"
+      | "elite_dc"
+      | "aux_steering"
       | "floatplane_rig"
       | "heavy_smoke"
       | "torp_reload"
       | "star_shells"
-      | "torp_bulge"
       | "fleet_radio",
       string
     >;
     flagship: string;
     beltArmor: string;
     deckArmor: string;
+    displacement: string;
+    mainGunSwap: string;
+    secondaryPackage: string;
+    torpedoPackage: string;
+    propulsionPackage: string;
+    cvAirWing: string;
+    armorScheme: string;
+    turretArmor: string;
+    tdsLevel: string;
     scenarios: Record<"meeting" | "convoy" | "breakthrough" | "sea_control", string>;
     casualQueue: string;
     rankedQueue: string;
