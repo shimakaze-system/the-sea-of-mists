@@ -159,6 +159,9 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
       for (const az of ["belt", "deck", "immune", "overpen", "he"])
         expect(dict.armorZoneLabels[az], `${lang}.armorZoneLabels.${az}`).toBeTruthy();
       expect(dict.flightDeckDamagedLabel, `${lang}.flightDeckDamagedLabel`).toBeTruthy();
+      expect(dict.scenarios.campaign_verify_01, `${lang}.scenarios.campaign_verify_01`).toBeTruthy();
+      expect(dict.campaigns.verification_campaign?.name, `${lang}.campaigns.verification_campaign`).toBeTruthy();
+      expect(dict.campaignStages.verify_01_fog_patrol?.name, `${lang}.campaignStages.verify_01_fog_patrol`).toBeTruthy();
     }
   });
 });

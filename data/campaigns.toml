@@ -1,0 +1,69 @@
+# The Sea of Mists (迷霧之海) — Single-Player Campaign Definitions
+# Flat TOML schema parsed by `som_core::campaign::parse_campaigns_toml`.
+
+[[campaign]]
+id = "verification_campaign"
+name = "裝備限制驗證戰役"
+description = "驗證單人戰役框架的裝備黑白名單、禁止刪改初始艦、限制增派新艦艦級與新艦專屬裝備限制。"
+order = 1
+
+[[campaign_stage]]
+id = "verify_01_fog_patrol"
+campaign_id = "verification_campaign"
+order = 1
+prerequisite_stage_ids = []
+name = "測試關卡 01：迷霧巡邏與受限整編"
+briefing = "在能見度多變的海域迎擊來襲巡洋分隊。本關卡保留兩艘初始編制艦（不可裁撤或更換艦體），最多可增派 1 艘輕巡或驅逐艦；全軍禁用雷達射控、魚雷再裝填、高角指揮儀與重型氧氣魚雷包，且增派新艦僅能裝載最多 1 項基礎輔助裝備。"
+scenario_id = "campaign_verify_01"
+blue_tp_budget = 520
+red_tp_budget = 450
+seed = 193201
+require_screen_ship = true
+allow_remove_ships = false
+allow_change_initial_hull = false
+allow_add_ships = true
+max_added_ships = 1
+allowed_new_classes = ["DD", "CL"]
+forbidden_equipment = ["radar_fc", "torp_reload", "aa_director"]
+forbidden_torpedo_packages = ["HeavyOrOxygen"]
+new_ship_allowed_equipment = ["heavy_smoke", "star_shells", "aux_steering"]
+new_ship_max_equipment_slots = 1
+allow_main_gun_swap = true
+allow_armor_refit = true
+
+[[campaign_blue_ship]]
+stage_id = "verify_01_fog_patrol"
+slot_id = "slot_kent"
+name = "HMS 肯特"
+hull_id = "ca_county"
+flagship = true
+equipment_ids = ["enhanced_fc", "floatplane_rig"]
+
+[[campaign_blue_ship]]
+stage_id = "verify_01_fog_patrol"
+slot_id = "slot_vampire"
+name = "HMS 吸血鬼"
+hull_id = "dd_v_and_w"
+flagship = false
+equipment_ids = ["heavy_smoke"]
+
+[[campaign_red_ship]]
+stage_id = "verify_01_fog_patrol"
+name = "KMS 希佩爾海軍上將"
+hull_id = "ca_hipper"
+flagship = true
+equipment_ids = ["star_shells"]
+
+[[campaign_red_ship]]
+stage_id = "verify_01_fog_patrol"
+name = "KMS 狼"
+hull_id = "dd_raubtier"
+flagship = false
+equipment_ids = ["heavy_smoke"]
+
+[[campaign_red_ship]]
+stage_id = "verify_01_fog_patrol"
+name = "KMS 猞猁"
+hull_id = "dd_raubtier"
+flagship = false
+equipment_ids = []

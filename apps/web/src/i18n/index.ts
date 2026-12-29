@@ -53,6 +53,23 @@ const REFIT_ERROR_KEYS = [
   "invalid_room_params",
   "invalid_queue_params",
   "payload_too_large",
+  "UnknownStage",
+  "UnknownSlotId",
+  "DuplicateSlotId",
+  "InitialShipRemoved",
+  "InitialHullChanged",
+  "LockedShipModified",
+  "AddShipForbidden",
+  "TooManyAddedShips",
+  "NewShipHullForbidden",
+  "NewShipClassForbidden",
+  "NewShipNationForbidden",
+  "EquipmentForbiddenOnStage",
+  "EquipmentForbiddenOnNewShip",
+  "NewShipTooManyEquipment",
+  "SubsystemForbiddenOnStage",
+  "MainGunSwapForbidden",
+  "ArmorRefitForbidden",
 ] as const;
 
 export function translateError(dict: TranslationDict, msg: string): string {

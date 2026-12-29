@@ -8,6 +8,7 @@ import { detectLang, DICTS, persistLang, type LangCode } from "./i18n";
 import { api } from "./lib/api";
 import { startVersionWatcher } from "./lib/versionCheck";
 import { BattlePage } from "./pages/BattlePage";
+import { CampaignPage } from "./pages/CampaignPage";
 import { DockyardPage } from "./pages/DockyardPage";
 import { LeaderboardPage } from "./pages/LeaderboardPage";
 import { LobbyPage, type LocalPveLaunchConfig } from "./pages/LobbyPage";
@@ -19,16 +20,19 @@ import {
   TUTORIAL_SCENARIO_ID,
   TUTORIAL_TP_BUDGET,
 } from "./lib/tutorial";
+import { loadCampaignStageFleet } from "./lib/campaign";
 
 interface ParsedRoute {
   view: RouteView;
   roomId?: string;
   matchId?: string;
   shareCode?: string;
+  stageId?: string;
 }
 
 function parsePath(pathname: string): ParsedRoute {
   const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] === "campaign") return { view: "campaign", stageId: parts[1] };
   if (parts[0] === "tutorial") return { view: "tutorial" };
   if (parts[0] === "dockyard") return { view: "dockyard" };
   if (parts[0] === "bp" && parts[1]) return { view: "dockyard", shareCode: parts[1] };
@@ -160,6 +164,19 @@ export const App: React.FC = () => {
         />
       )}
 
+      {parsed.view === "campaign" && (
+        <CampaignPage
+          dict={dict}
+          catalog={catalog}
+          initialStageId={parsed.stageId}
+          onSelectStageUrl={(stageId) => navigate(`/campaign/${stageId}`)}
+          onLaunchCampaign={(cfg) => {
+            setLocalCfg(cfg);
+            navigate("/battle/local");
+          }}
+        />
+      )}
+
       {parsed.view === "dockyard" && (
         <DockyardPage
           dict={dict}
@@ -188,7 +205,26 @@ export const App: React.FC = () => {
           }
           roomId={parsed.roomId}
           roomPassword={roomPassword}
-          onExit={() => navigate("/")}
+          onExit={() =>
+            navigate(
+              parsed.roomId
+                ? "/"
+                : localCfg?.campaignStageId
+                  ? `/campaign/${localCfg.campaignStageId}`
+                  : "/",
+            )
+          }
+          onLaunchCampaignNext={(nextStage) => {
+            setLocalCfg({
+              scenarioId: nextStage.scenario_id,
+              tpBudget: nextStage.blue_tp_budget,
+              blueFleet: loadCampaignStageFleet(nextStage),
+              redFleet: nextStage.red_fleet,
+              campaignStageId: nextStage.id,
+              seed: nextStage.seed ?? undefined,
+            });
+            navigate("/battle/local");
+          }}
           onOpenReplay={(matchId) => navigate(`/replay/${matchId}`)}
           onOpenAccount={() => setShowAccount(true)}
         />

@@ -7,6 +7,7 @@ use som_core::ballistics::{
     ArmorZoneResult,
 };
 use som_core::bot;
+use som_core::campaign::{validate_campaign_fleet, CampaignDef, CampaignStageDef};
 use som_core::data::{ClassRedline, EquipmentDef, GunDef, HullDef, ScenarioDef, TorpedoDef};
 use som_core::engine::{BattleEngine, EngineSnapshot};
 use som_core::model::{EmergencyOrder, Phase, TurnOrders};
@@ -41,12 +42,23 @@ struct CatalogExport {
     hulls: Vec<HullDef>,
     equipment: Vec<EquipmentDef>,
     scenarios: Vec<ScenarioDef>,
+    campaigns: Vec<CampaignDef>,
+    campaign_stages: Vec<CampaignStageDef>,
     presets: Vec<PresetFleet>,
 }
 
 #[wasm_bindgen]
 pub fn get_catalog_json() -> Result<String, JsValue> {
     let reg = load_reg()?;
+    let mut campaigns: Vec<CampaignDef> = reg.campaigns.into_values().collect();
+    campaigns.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+    let mut campaign_stages: Vec<CampaignStageDef> = reg.campaign_stages.into_values().collect();
+    campaign_stages.sort_by(|a, b| {
+        a.campaign_id
+            .cmp(&b.campaign_id)
+            .then_with(|| a.order.cmp(&b.order))
+            .then_with(|| a.id.cmp(&b.id))
+    });
     let catalog = CatalogExport {
         guns: reg.guns.into_values().collect(),
         torpedoes: reg.torpedoes.into_values().collect(),
@@ -54,6 +66,8 @@ pub fn get_catalog_json() -> Result<String, JsValue> {
         hulls: reg.hulls.into_values().collect(),
         equipment: reg.equipment.into_values().collect(),
         scenarios: reg.scenarios.into_values().collect(),
+        campaigns,
+        campaign_stages,
         presets: vec![
             PresetFleet {
                 id: "rn_home_fleet",
@@ -109,6 +123,29 @@ pub fn validate_fleet_json(fleet_json: &str, tp_budget: u32) -> Result<String, J
     let reg = load_reg()?;
     let cfgs: Vec<ShipBlueprintConfig> = serde_json::from_str(fleet_json).map_err(to_js_err)?;
     match validate_fleet(&reg, &cfgs, tp_budget) {
+        Ok(designs) => {
+            let total_tp: u32 = designs.iter().map(|d| d.total_tp).sum();
+            serde_json::to_string(&serde_json::json!({
+                "ok": true,
+                "total_tp": total_tp,
+                "designs": designs,
+            }))
+            .map_err(to_js_err)
+        }
+        Err(err) => serde_json::to_string(&serde_json::json!({
+            "ok": false,
+            "error": err,
+            "message": err.to_string(),
+        }))
+        .map_err(to_js_err),
+    }
+}
+
+#[wasm_bindgen]
+pub fn validate_campaign_fleet_json(stage_id: &str, fleet_json: &str) -> Result<String, JsValue> {
+    let reg = load_reg()?;
+    let cfgs: Vec<ShipBlueprintConfig> = serde_json::from_str(fleet_json).map_err(to_js_err)?;
+    match validate_campaign_fleet(&reg, stage_id, &cfgs) {
         Ok(designs) => {
             let total_tp: u32 = designs.iter().map(|d| d.total_tp).sum();
             serde_json::to_string(&serde_json::json!({
@@ -217,6 +254,19 @@ impl WasmBattleEngine {
             seed,
         )
         .map_err(to_js_err)?;
+        Ok(Self { inner: engine })
+    }
+
+    pub fn new_campaign(
+        stage_id: &str,
+        blue_fleet_json: &str,
+        seed_str: &str,
+    ) -> Result<WasmBattleEngine, JsValue> {
+        let reg = load_reg()?;
+        let blue: Vec<ShipBlueprintConfig> =
+            serde_json::from_str(blue_fleet_json).map_err(to_js_err)?;
+        let seed: u64 = seed_str.parse().unwrap_or(2026);
+        let engine = BattleEngine::new_campaign(reg, stage_id, &blue, seed).map_err(to_js_err)?;
         Ok(Self { inner: engine })
     }
 

@@ -83,6 +83,11 @@ import { TutorialOverlay } from "../components/TutorialOverlay";
 import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone } from "../i18n/format";
 import { api, roomWsUrl } from "../lib/api";
+import {
+  getNextCampaignStage,
+  loadCampaignProgress,
+  markCampaignStageCompleted,
+} from "../lib/campaign";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { evaluateTutorialProgress } from "../lib/tutorial";
 import { useDraggable } from "../lib/useDraggable";
@@ -99,6 +104,7 @@ interface BattlePageProps {
   roomId?: string;
   roomPassword?: string;
   onExit: () => void;
+  onLaunchCampaignNext?: (stage: NonNullable<CatalogData["campaign_stages"]>[number]) => void;
   onOpenReplay: (matchId: string) => void;
   onOpenAccount: () => void;
 }
@@ -127,10 +133,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   roomId,
   roomPassword,
   onExit,
+  onLaunchCampaignNext,
   onOpenReplay,
   onOpenAccount,
 }) => {
   const [view, setView] = useState<PlayerView | null>(null);
+  const [campaignCleared, setCampaignCleared] = useState(false);
+  const [campaignNextStage, setCampaignNextStage] = useState<
+    NonNullable<CatalogData["campaign_stages"]>[number] | null
+  >(null);
   const [mySide, setMySide] = useState<number>(0);
   const [phaseKind, setPhaseKind] = useState<"waiting" | "planning" | "resolving" | "interrupt" | "finished">("waiting");
   const [pulseNum, setPulseNum] = useState(0);
@@ -496,9 +507,19 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         setView(v);
         setPhaseKind("finished");
         setInterruptMenuShipId(null);
+        const winner = info.phase.Finished.winner;
+        if (localConfig?.campaignStageId && winner === 0) {
+          const nextProg = markCampaignStageCompleted(localConfig.campaignStageId, v.turn, v.vp);
+          setCampaignCleared(true);
+          const allStages = catalog.campaign_stages ?? [];
+          const curStage = allStages.find((st) => st.id === localConfig.campaignStageId);
+          setCampaignNextStage(
+            curStage ? getNextCampaignStage(allStages, curStage, nextProg) : null,
+          );
+        }
         setMatchResult({
           matchId: null,
-          winner: info.phase.Finished.winner,
+          winner,
           reason: info.phase.Finished.reason,
           blueVp: v.vp,
           redVp: v.enemy_vp,
@@ -509,7 +530,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     }
   };
 
-  // Initialize Local PvE
+  // Initialize Local PvE / Tutorial / Campaign
   useEffect(() => {
     if (mode !== "local") return;
     const cfg: LocalPveLaunchConfig = localConfig ?? {
@@ -518,27 +539,44 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       blueFleet: catalog.presets[0].ships,
       redFleet: catalog.presets[1]?.ships ?? catalog.presets[0].ships,
     };
+    setCampaignCleared(false);
+    setCampaignNextStage(null);
     try {
-      const seed = String(Math.floor(Math.random() * 1_000_000_000));
+      const seed = cfg.seed != null ? String(cfg.seed) : String(Math.floor(Math.random() * 1_000_000_000));
       localSeedRef.current = seed;
       localCmdsRef.current = [];
       localSeqRef.current = 1;
-      const engine = new WasmBattleEngine(
-        cfg.scenarioId,
-        JSON.stringify(cfg.blueFleet),
-        JSON.stringify(cfg.redFleet),
-        cfg.tpBudget,
-        seed,
-      );
+      const engine = cfg.campaignStageId
+        ? WasmBattleEngine.new_campaign(
+            cfg.campaignStageId,
+            JSON.stringify(cfg.blueFleet),
+            seed,
+          )
+        : new WasmBattleEngine(
+            cfg.scenarioId,
+            JSON.stringify(cfg.blueFleet),
+            JSON.stringify(cfg.redFleet),
+            cfg.tpBudget,
+            seed,
+          );
       engineRef.current = engine;
       const v = JSON.parse(engine.view_for(0)) as PlayerView;
+      const campaignStage = cfg.campaignStageId
+        ? (catalog.campaign_stages ?? []).find((st) => st.id === cfg.campaignStageId)
+        : undefined;
       setMySide(0);
       setView(v);
       setPhaseKind("planning");
       setPlanningAimMode("move");
       setRoomScenario(cfg.scenarioId);
       setRoomTp(cfg.tpBudget);
-      setRoomTitle(isTutorial ? dict.tutorialBannerTitle : dict.localPveBadge);
+      setRoomTitle(
+        isTutorial
+          ? dict.tutorialBannerTitle
+          : campaignStage
+            ? dict.campaignStages[campaignStage.id]?.name ?? campaignStage.name
+            : dict.localPveBadge,
+      );
       setShipOrders({});
       setCoordActions([]);
       setCoordDraft(null);
@@ -3194,13 +3232,26 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <div className="mono" style={{ fontSize: 13, marginBottom: 8 }}>
                   {dict.vpLabel} {matchResult.blueVp} : {matchResult.redVp} ({matchResult.reason})
                 </div>
+                {campaignCleared && (
+                  <div className="badge badge-green" style={{ marginBottom: 10, fontSize: 12 }}>
+                    {dict.campaignVictoryUnlockedNotice}
+                  </div>
+                )}
                 {mode === "online" && (
                   <div className="mono" style={{ fontSize: 12, color: "#4A6572", marginBottom: 12 }}>
                     {dict.eloDeltaLabel}:{" "}
                     {matchResult.eloDelta >= 0 ? `+${matchResult.eloDelta}` : matchResult.eloDelta}
                   </div>
                 )}
-                <div className="row" style={{ justifyContent: "center" }}>
+                <div className="row" style={{ justifyContent: "center", flexWrap: "wrap" }}>
+                  {campaignNextStage && onLaunchCampaignNext && (
+                    <button
+                      className="btn btn-primary"
+                      onClick={() => onLaunchCampaignNext(campaignNextStage)}
+                    >
+                      {dict.campaignNextStageBtn}
+                    </button>
+                  )}
                   {matchResult.matchId && (
                     <button
                       className="btn btn-primary"
@@ -3215,7 +3266,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     </button>
                   )}
                   <button className="btn btn-navy" onClick={onExit}>
-                    {dict.returnLobbyBtn}
+                    {localConfig?.campaignStageId
+                      ? dict.campaignReturnBtn
+                      : dict.returnLobbyBtn}
                   </button>
                 </div>
               </div>
