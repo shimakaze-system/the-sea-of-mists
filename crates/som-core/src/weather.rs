@@ -1,11 +1,12 @@
-//! Dynamic weather state machine, 6-direction wind drift, smoke/mist patches,
-//! and meteorological forecasting horizon (1 / 2 / 4 turns).
+//! Dual-dimension dynamic weather & time-of-day state machine, dynamic 6-direction wind drift,
+//! drifting fog banks / local squalls, and confidence-decaying meteorological forecasting.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
-use crate::data::{WeatherKeyframe, WeatherKind};
+use crate::data::{ScenarioDef, TimeOfDay, WeatherKeyframe, WeatherKind};
 use crate::hex::{Facing, Hex};
+use crate::rng::DeterministicRng;
 
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct WeatherModifiers {
@@ -133,6 +134,128 @@ pub fn weather_modifiers(kind: WeatherKind) -> WeatherModifiers {
     }
 }
 
+/// Combined modifiers for the dual-dimension `(WeatherKind, TimeOfDay)` model.
+/// Legacy `WeatherKind::Night` normalizes cleanly to `(Clear, Night)`.
+pub fn combined_weather_modifiers(weather: WeatherKind, time_of_day: TimeOfDay) -> WeatherModifiers {
+    let (eff_weather, eff_time) = if weather == WeatherKind::Night {
+        (WeatherKind::Clear, TimeOfDay::Night)
+    } else {
+        (weather, time_of_day)
+    };
+    let mut wm = weather_modifiers(eff_weather);
+    match eff_time {
+        TimeOfDay::Day => wm,
+        TimeOfDay::Twilight => {
+            // Omnidirectional symmetric twilight modifier (no east/west sun bias).
+            wm.base_vis_hex = ((wm.base_vis_hex as f64) * 0.65).round().max(4.0) as u32;
+            wm.gun_acc_mod -= 0.08;
+            wm.dd_gun_acc_mod -= 0.08;
+            wm.air_recon_mult *= 0.75;
+            wm.allow_torpedo_planes = false;
+            wm.torpedo_spot_air_hex = wm.torpedo_spot_air_hex.saturating_sub(1);
+            wm.fire_flash_bonus_hex = wm.fire_flash_bonus_hex.max(6);
+            wm.fire_burning_bonus_hex = wm.fire_burning_bonus_hex.max(4);
+            wm
+        }
+        TimeOfDay::Night => {
+            wm.base_vis_hex = ((wm.base_vis_hex as f64) * 0.35).round().clamp(4.0, 7.0) as u32;
+            wm.gun_acc_mod = (wm.gun_acc_mod - 0.15).clamp(-0.35, -0.20);
+            wm.dd_gun_acc_mod = (wm.dd_gun_acc_mod - 0.15).clamp(-0.35, -0.20);
+            wm.torpedo_spot_ship_hex = 1;
+            wm.torpedo_spot_air_hex = 0;
+            wm.air_recon_mult = 0.0;
+            wm.allow_launch = false;
+            wm.allow_carrier_launch = false;
+            wm.allow_floatplane_launch = false;
+            wm.allow_torpedo_planes = false;
+            wm.fire_flash_bonus_hex = 8;
+            wm.fire_burning_bonus_hex = 6;
+            wm
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LocalClusterKind {
+    FogBank,
+    Squall,
+}
+
+impl LocalClusterKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LocalClusterKind::FogBank => "FogBank",
+            LocalClusterKind::Squall => "Squall",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledWeatherCluster {
+    pub kind: LocalClusterKind,
+    pub hexes: Vec<Hex>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnWeatherPlan {
+    pub turn: u32,
+    pub weather: WeatherKind,
+    pub time_of_day: TimeOfDay,
+    pub wind_dir: Facing,
+    pub wind_strength: u8,
+    #[serde(default)]
+    pub spawn_cluster: Option<ScheduledWeatherCluster>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AirOpsForecast {
+    Open,
+    Restricted,
+    Grounded,
+}
+
+impl AirOpsForecast {
+    pub fn from_conditions(weather: WeatherKind, time_of_day: TimeOfDay) -> Self {
+        let wm = combined_weather_modifiers(weather, time_of_day);
+        if !wm.allow_carrier_launch && !wm.allow_floatplane_launch {
+            Self::Grounded
+        } else if !wm.allow_carrier_launch || !wm.allow_torpedo_planes {
+            Self::Restricted
+        } else {
+            Self::Open
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForecastTurnView {
+    pub turn: u32,
+    pub time_of_day: TimeOfDay,
+    pub weather: Option<WeatherKind>,
+    pub alt_weather: Option<WeatherKind>,
+    pub confidence_pct: u8,
+    pub wind_dir: Option<Facing>,
+    pub wind_strength: Option<u8>,
+    pub air_ops: Option<AirOpsForecast>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomingWeatherWarning {
+    pub arrival_turn: u32,
+    pub kind: LocalClusterKind,
+    pub hexes: Vec<Hex>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetIntelSummary {
+    pub tier: u8,
+    pub surviving_stations: u8,
+    pub total_stations: u8,
+    pub air_recon_synergy: bool,
+    pub degraded: bool,
+}
+
 /// Evaluates scheduled weather for a given turn number.
 pub fn weather_at_turn(schedule: &[WeatherKeyframe], turn: u32) -> WeatherKind {
     let mut current = WeatherKind::Clear;
@@ -144,6 +267,236 @@ pub fn weather_at_turn(schedule: &[WeatherKeyframe], turn: u32) -> WeatherKind {
         }
     }
     current
+}
+
+/// Resolves deterministic `TimeOfDay` for `turn` under `time_schedule_id`.
+pub fn time_of_day_for_schedule(
+    time_schedule_id: &str,
+    turn: u32,
+    turn_limit: u32,
+    legacy_weather: WeatherKind,
+) -> TimeOfDay {
+    match time_schedule_id {
+        "all_day" => TimeOfDay::Day,
+        "dawn_to_day" => {
+            let night_end = (turn_limit / 6).max(2);
+            let twi_end = (turn_limit / 3).max(night_end + 2);
+            if turn <= night_end {
+                TimeOfDay::Night
+            } else if turn <= twi_end {
+                TimeOfDay::Twilight
+            } else {
+                TimeOfDay::Day
+            }
+        }
+        "dusk_to_night" => {
+            let day_end = (turn_limit / 3).max(3);
+            let twi_end = (turn_limit * 2 / 3).max(day_end + 3);
+            if turn <= day_end {
+                TimeOfDay::Day
+            } else if turn <= twi_end {
+                TimeOfDay::Twilight
+            } else {
+                TimeOfDay::Night
+            }
+        }
+        "midnight" => TimeOfDay::Night,
+        _ => {
+            if legacy_weather == WeatherKind::Night {
+                TimeOfDay::Night
+            } else {
+                TimeOfDay::Day
+            }
+        }
+    }
+}
+
+fn next_weather_markov(rng: &mut DeterministicRng, cur: WeatherKind, scenario_mode: &str) -> WeatherKind {
+    let r = rng.next_f64();
+    // Scenario-biased climate weights for skirmish matches
+    match cur {
+        WeatherKind::Clear => match scenario_mode {
+            "breakthrough" => {
+                if r < 0.45 { WeatherKind::Clear } else if r < 0.80 { WeatherKind::LightMist } else { WeatherKind::DenseFog }
+            }
+            "convoy" => {
+                if r < 0.45 { WeatherKind::Clear } else if r < 0.72 { WeatherKind::LightMist } else if r < 0.88 { WeatherKind::Rain } else { WeatherKind::Rough }
+            }
+            _ => {
+                if r < 0.55 { WeatherKind::Clear } else if r < 0.80 { WeatherKind::LightMist } else if r < 0.92 { WeatherKind::Rain } else { WeatherKind::Rough }
+            }
+        },
+        WeatherKind::LightMist => {
+            if r < 0.42 {
+                WeatherKind::LightMist
+            } else if r < 0.65 {
+                WeatherKind::Clear
+            } else if r < 0.82 {
+                WeatherKind::DenseFog
+            } else if r < 0.94 {
+                WeatherKind::Rain
+            } else {
+                WeatherKind::Rough
+            }
+        }
+        WeatherKind::DenseFog => {
+            if r < 0.45 {
+                WeatherKind::DenseFog
+            } else if r < 0.88 {
+                WeatherKind::LightMist
+            } else {
+                WeatherKind::Rain
+            }
+        }
+        WeatherKind::Rain => {
+            if r < 0.40 {
+                WeatherKind::Rain
+            } else if r < 0.65 {
+                WeatherKind::LightMist
+            } else if r < 0.82 {
+                WeatherKind::Rough
+            } else {
+                WeatherKind::Clear
+            }
+        }
+        WeatherKind::Rough => {
+            if r < 0.40 {
+                WeatherKind::Rough
+            } else if r < 0.70 {
+                WeatherKind::Rain
+            } else if r < 0.88 {
+                WeatherKind::Clear
+            } else {
+                WeatherKind::LightMist
+            }
+        }
+        WeatherKind::Night => WeatherKind::Clear,
+    }
+}
+
+fn build_upwind_cluster(
+    rng: &mut DeterministicRng,
+    wind_dir: Facing,
+    width: i32,
+    height: i32,
+    kind: LocalClusterKind,
+) -> ScheduledWeatherCluster {
+    // Pick an edge on the upwind side of the board so clusters drift across the combat area.
+    let upwind = Facing::new((wind_dir.index() + 3) % 6);
+    let (center_col, center_row) = match upwind.index() {
+        0 => ((width / 4) + (rng.next_u64() as i32 % (width / 2).max(1)), 1),
+        1 => (width - 2, (height / 5) + (rng.next_u64() as i32 % (height * 3 / 5).max(1))),
+        2 => (width - 2, (height / 4) + (rng.next_u64() as i32 % (height / 2).max(1))),
+        3 => ((width / 4) + (rng.next_u64() as i32 % (width / 2).max(1)), height - 2),
+        4 => (1, (height / 4) + (rng.next_u64() as i32 % (height / 2).max(1))),
+        _ => (1, (height / 5) + (rng.next_u64() as i32 % (height * 3 / 5).max(1))),
+    };
+    let anchor = Hex::from_offset(
+        center_col.clamp(1, (width - 2).max(1)),
+        center_row.clamp(1, (height - 2).max(1)),
+    );
+    let mut hexes = vec![anchor];
+    let radius = if kind == LocalClusterKind::Squall { 2 } else { 1 };
+    for dq in -radius..=radius {
+        for dr in -radius..=radius {
+            let h = Hex::new(anchor.q + dq, anchor.r + dr);
+            if h == anchor || !h.in_bounds(width, height) {
+                continue;
+            }
+            if anchor.distance(h) <= (radius as u32) && rng.next_f64() < 0.72 {
+                hexes.push(h);
+            }
+        }
+    }
+    hexes.truncate(9);
+    ScheduledWeatherCluster { kind, hexes }
+}
+
+/// Builds the full deterministic turn-by-turn weather, time-of-day, wind, and cluster timeline.
+/// Tutorial and campaign stages retain exact scripted schedules when `time_schedule_id == "default"`.
+pub fn generate_weather_timeline(
+    scenario: &ScenarioDef,
+    time_schedule_id: &str,
+    seed: u64,
+    scripted: bool,
+) -> Vec<TurnWeatherPlan> {
+    let mut rng = DeterministicRng::from_seed(seed ^ 0xA24B_AED4_963E_E407);
+    let mut cur_weather = {
+        let w = weather_at_turn(&scenario.weather_schedule, 1);
+        if w == WeatherKind::Night {
+            WeatherKind::Clear
+        } else {
+            w
+        }
+    };
+    let mut cur_wind_dir = scenario.wind_dir;
+    let mut cur_wind_strength = scenario.wind_strength.clamp(1, 3);
+    let mut weather_hold = 3 + (rng.next_u64() % 3) as u32;
+    let mut wind_hold = 3 + (rng.next_u64() % 3) as u32;
+    let mut out = Vec::with_capacity(scenario.turn_limit as usize);
+
+    for turn in 1..=scenario.turn_limit {
+        let raw_sched = weather_at_turn(&scenario.weather_schedule, turn);
+        let time_of_day = time_of_day_for_schedule(time_schedule_id, turn, scenario.turn_limit, raw_sched);
+
+        let weather = if scripted {
+            if raw_sched == WeatherKind::Night {
+                WeatherKind::Clear
+            } else {
+                raw_sched
+            }
+        } else {
+            if turn > 1 {
+                if weather_hold == 0 {
+                    cur_weather = next_weather_markov(&mut rng, cur_weather, scenario.mode.as_str());
+                    weather_hold = 3 + (rng.next_u64() % 3) as u32;
+                } else {
+                    weather_hold -= 1;
+                }
+            }
+            cur_weather
+        };
+
+        if !scripted && turn > 1 {
+            if wind_hold == 0 {
+                let turn_delta = (rng.next_u64() % 3) as i8 - 1;
+                cur_wind_dir = cur_wind_dir.turn(turn_delta);
+                let str_delta = (rng.next_u64() % 3) as i8 - 1;
+                cur_wind_strength = ((cur_wind_strength as i8) + str_delta).clamp(1, 3) as u8;
+                wind_hold = 3 + (rng.next_u64() % 3) as u32;
+            } else {
+                wind_hold -= 1;
+            }
+        }
+
+        let spawn_cluster = if !scripted && turn >= 2 && (turn - 2) % 5 == 0 {
+            let kind = if cur_weather == WeatherKind::Rain || rng.next_f64() < 0.45 {
+                LocalClusterKind::Squall
+            } else {
+                LocalClusterKind::FogBank
+            };
+            Some(build_upwind_cluster(
+                &mut rng,
+                cur_wind_dir,
+                scenario.map_width,
+                scenario.map_height,
+                kind,
+            ))
+        } else {
+            None
+        };
+
+        out.push(TurnWeatherPlan {
+            turn,
+            weather,
+            time_of_day,
+            wind_dir: cur_wind_dir,
+            wind_strength: cur_wind_strength,
+            spawn_cluster,
+        });
+    }
+
+    out
 }
 
 /// Forecast horizon (turns ahead): 0 stations -> 1 (vague trend), 1 station -> 2, >= 2 stations -> 4.
@@ -192,6 +545,161 @@ pub fn weather_trend_for_side(
     Some(trend.to_string())
 }
 
+fn pick_alt_weather(actual: WeatherKind, seed: u64, turn: u32) -> WeatherKind {
+    let candidates: &[WeatherKind] = match actual {
+        WeatherKind::Clear => &[WeatherKind::LightMist, WeatherKind::Rough],
+        WeatherKind::LightMist => &[WeatherKind::Clear, WeatherKind::DenseFog, WeatherKind::Rain],
+        WeatherKind::DenseFog => &[WeatherKind::LightMist, WeatherKind::Rain],
+        WeatherKind::Rain => &[WeatherKind::LightMist, WeatherKind::Rough],
+        WeatherKind::Rough => &[WeatherKind::Rain, WeatherKind::Clear],
+        WeatherKind::Night => &[WeatherKind::Clear],
+    };
+    let idx = ((seed.wrapping_add(turn as u64 * 31)) as usize) % candidates.len();
+    candidates[idx]
+}
+
+/// Builds the full tiered confidence-decaying forecast, met intel summary, and upwind cluster warnings.
+pub fn build_detailed_forecast(
+    timeline: &[TurnWeatherPlan],
+    current_turn: u32,
+    turn_limit: u32,
+    surviving_stations: usize,
+    total_stations: usize,
+    air_recon_synergy: bool,
+    seed: u64,
+) -> (
+    Vec<(u32, WeatherKind)>,
+    Option<String>,
+    Vec<ForecastTurnView>,
+    MetIntelSummary,
+    Vec<IncomingWeatherWarning>,
+) {
+    let tier: u8 = if surviving_stations >= 2 || (surviving_stations >= 1 && air_recon_synergy) {
+        2
+    } else if surviving_stations == 1 {
+        1
+    } else {
+        0
+    };
+    let summary = MetIntelSummary {
+        tier,
+        surviving_stations: surviving_stations.min(255) as u8,
+        total_stations: total_stations.min(255) as u8,
+        air_recon_synergy: surviving_stations >= 1 && air_recon_synergy,
+        degraded: total_stations > 0 && surviving_stations < total_stations,
+    };
+
+    let plan_for = |t: u32| timeline.iter().find(|p| p.turn == t);
+
+    let trend = if current_turn < turn_limit {
+        match (plan_for(current_turn), plan_for(current_turn + 1)) {
+            (Some(cur), Some(nxt)) => {
+                let cv = combined_weather_modifiers(cur.weather, cur.time_of_day).base_vis_hex;
+                let nv = combined_weather_modifiers(nxt.weather, nxt.time_of_day).base_vis_hex;
+                Some(
+                    if nv > cv {
+                        "improving"
+                    } else if nv < cv {
+                        "worsening"
+                    } else {
+                        "steady"
+                    }
+                    .to_string(),
+                )
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    let mut legacy_forecast = Vec::new();
+    let mut detailed = Vec::new();
+    let mut warnings = Vec::new();
+
+    for offset in 1..=4u32 {
+        let t = current_turn + offset;
+        if t > turn_limit {
+            break;
+        }
+        let Some(plan) = plan_for(t) else {
+            continue;
+        };
+        let air_ops = AirOpsForecast::from_conditions(plan.weather, plan.time_of_day);
+        match tier {
+            0 => {
+                // Day/Twilight/Night progression is always deterministic and known.
+                detailed.push(ForecastTurnView {
+                    turn: t,
+                    time_of_day: plan.time_of_day,
+                    weather: None,
+                    alt_weather: None,
+                    confidence_pct: 0,
+                    wind_dir: None,
+                    wind_strength: None,
+                    air_ops: None,
+                });
+            }
+            1 => {
+                if offset <= 2 {
+                    legacy_forecast.push((t, plan.weather));
+                    detailed.push(ForecastTurnView {
+                        turn: t,
+                        time_of_day: plan.time_of_day,
+                        weather: Some(plan.weather),
+                        alt_weather: None,
+                        confidence_pct: 100,
+                        wind_dir: Some(plan.wind_dir),
+                        wind_strength: Some(plan.wind_strength),
+                        air_ops: Some(air_ops),
+                    });
+                } else {
+                    let conf = if offset == 3 { 70 } else { 55 };
+                    detailed.push(ForecastTurnView {
+                        turn: t,
+                        time_of_day: plan.time_of_day,
+                        weather: Some(plan.weather),
+                        alt_weather: Some(pick_alt_weather(plan.weather, seed, t)),
+                        confidence_pct: conf,
+                        wind_dir: Some(plan.wind_dir),
+                        wind_strength: None,
+                        air_ops: Some(air_ops),
+                    });
+                }
+            }
+            _ => {
+                let conf = match offset {
+                    1 | 2 => 100,
+                    3 => 95,
+                    _ => 90,
+                };
+                legacy_forecast.push((t, plan.weather));
+                detailed.push(ForecastTurnView {
+                    turn: t,
+                    time_of_day: plan.time_of_day,
+                    weather: Some(plan.weather),
+                    alt_weather: None,
+                    confidence_pct: conf,
+                    wind_dir: Some(plan.wind_dir),
+                    wind_strength: Some(plan.wind_strength),
+                    air_ops: Some(air_ops),
+                });
+                if offset <= 2 {
+                    if let Some(cl) = &plan.spawn_cluster {
+                        warnings.push(IncomingWeatherWarning {
+                            arrival_turn: t,
+                            kind: cl.kind,
+                            hexes: cl.hexes.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    (legacy_forecast, trend, detailed, summary, warnings)
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CoverDensity {
     Dense,
@@ -230,10 +738,32 @@ mod smoke_cells_serde {
     }
 }
 
+mod squall_cells_serde {
+    use super::*;
+
+    pub fn serialize<S>(map: &BTreeMap<Hex, u8>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let items: Vec<(Hex, u8)> = map.iter().map(|(h, r)| (*h, *r)).collect();
+        items.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<BTreeMap<Hex, u8>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let items: Vec<(Hex, u8)> = Vec::deserialize(deserializer)?;
+        Ok(items.into_iter().collect())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MistField {
     #[serde(with = "smoke_cells_serde")]
     pub cells: BTreeMap<Hex, SmokeCell>,
+    #[serde(default, with = "squall_cells_serde")]
+    pub squall_cells: BTreeMap<Hex, u8>,
 }
 
 impl MistField {
@@ -255,11 +785,45 @@ impl MistField {
         self.cells.insert(pos, cell);
     }
 
+    /// Spawns a multi-hex fog bank cluster (core `Dense`, rim `Light`).
+    pub fn spawn_fog_bank(&mut self, hexes: &[Hex], duration_turns: u8) {
+        let Some(&center) = hexes.first() else {
+            return;
+        };
+        for &h in hexes {
+            let density = if h == center || h.distance(center) == 0 {
+                CoverDensity::Dense
+            } else {
+                CoverDensity::Light
+            };
+            self.cells.insert(
+                h,
+                SmokeCell {
+                    pos: h,
+                    density,
+                    turns_remaining: duration_turns.max(2),
+                    is_mist_band: true,
+                },
+            );
+        }
+    }
+
+    /// Spawns a multi-hex drifting local squall band.
+    pub fn spawn_squall(&mut self, hexes: &[Hex], duration_turns: u8) {
+        for &h in hexes {
+            self.squall_cells.insert(h, duration_turns.max(2));
+        }
+    }
+
+    pub fn is_in_squall(&self, pos: Hex) -> bool {
+        self.squall_cells.contains_key(&pos)
+    }
+
     pub fn density_at(&self, pos: Hex) -> Option<CoverDensity> {
         self.cells.get(&pos).map(|c| c.density)
     }
 
-    /// Drifts all smoke/mist hexes downwind according to `wind_strength` and decays remaining turns.
+    /// Drifts all smoke/mist/squall hexes downwind according to `wind_strength` and decays remaining turns.
     pub fn drift_and_decay(
         &mut self,
         wind_dir: Facing,
@@ -268,23 +832,45 @@ impl MistField {
         width: i32,
         height: i32,
     ) {
-        let rain_decay = if weather == WeatherKind::Rain { 2 } else { 1 };
+        let base_rain_decay = if weather == WeatherKind::Rain { 2 } else { 1 };
         let drift_steps = match wind_strength {
             0 => 0,
             1..=2 => 1,
             _ => 2,
         };
+
+        // Drift squall cells first so overlapping ship smoke receives extra rain washout.
+        let mut next_squalls: BTreeMap<Hex, u8> = BTreeMap::new();
+        for (&pos, &rem) in &self.squall_cells {
+            if rem <= 1 {
+                continue;
+            }
+            let mut drifted = pos;
+            for _ in 0..drift_steps {
+                drifted = drifted.step(wind_dir);
+            }
+            if drifted.in_bounds(width, height) {
+                next_squalls.insert(drifted, rem - 1);
+            }
+        }
+
         let mut next: BTreeMap<Hex, SmokeCell> = BTreeMap::new();
         for mut cell in self.cells.values().cloned() {
+            let in_squall = self.squall_cells.contains_key(&cell.pos);
+            let decay = if in_squall {
+                base_rain_decay.max(2)
+            } else {
+                base_rain_decay
+            };
             if !cell.is_mist_band {
-                // Preserve Light transition even under Rain when decaying from Dense (2 -> 1 Light).
-                if cell.density == CoverDensity::Dense && cell.turns_remaining == 2 && rain_decay >= 2 {
+                // Preserve Light transition even under Rain/Squall when decaying from Dense (2 -> 1 Light).
+                if cell.density == CoverDensity::Dense && cell.turns_remaining == 2 && decay >= 2 {
                     cell.turns_remaining = 1;
                     cell.density = CoverDensity::Light;
-                } else if cell.turns_remaining <= rain_decay {
+                } else if cell.turns_remaining <= decay {
                     continue;
                 } else {
-                    cell.turns_remaining -= rain_decay;
+                    cell.turns_remaining -= decay;
                     if cell.turns_remaining == 1 {
                         cell.density = CoverDensity::Light;
                     }
@@ -306,6 +892,7 @@ impl MistField {
             }
         }
         self.cells = next;
+        self.squall_cells = next_squalls;
     }
 
     /// Counts light-mist penalties and whether dense smoke/fog blocks direct LOS.
@@ -337,6 +924,41 @@ impl MistField {
             return None;
         }
         Some(light_count * 2)
+    }
+
+    /// Optical range penalty from local squalls along the line of sight.
+    pub fn squall_los_penalty(&self, from: Hex, to: Hex) -> u32 {
+        if self.squall_cells.is_empty() || from.distance(to) <= 1 {
+            return 0;
+        }
+        if self.is_in_squall(from) || self.is_in_squall(to) {
+            return 4;
+        }
+        let count = from
+            .line_to(to)
+            .into_iter()
+            .filter(|h| self.is_in_squall(*h))
+            .count() as u32;
+        (count * 2).min(6)
+    }
+
+    /// Gunnery accuracy penalty from passing through or firing inside a local squall.
+    /// Undamaged radar fire control reduces this penalty by 60%.
+    pub fn squall_gunnery_penalty(&self, from: Hex, to: Hex, radar_active: bool) -> f64 {
+        if self.squall_cells.is_empty() {
+            return 0.0;
+        }
+        let hit_squall = self.is_in_squall(from)
+            || self.is_in_squall(to)
+            || from.line_to(to).into_iter().any(|h| self.is_in_squall(h));
+        if !hit_squall {
+            return 0.0;
+        }
+        if radar_active {
+            0.06
+        } else {
+            0.15
+        }
     }
 
     /// Computes gunnery accuracy penalty from smoke/mist along the firing line (Ch. 03 L55-56).

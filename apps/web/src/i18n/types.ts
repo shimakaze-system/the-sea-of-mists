@@ -621,4 +621,26 @@ export interface TranslationDict {
   campaignReturnBtn: string;
   campaigns: Record<string, { name: string; description: string }>;
   campaignStages: Record<string, { name: string; briefing: string }>;
+  // Maps, terrain, dual-dimension weather forecast, compass, minimap
+  mapLabel: string;
+  timeScheduleLabel: string;
+  mapPresets: Record<string, string>;
+  timeSchedules: Record<string, string>;
+  terrain: Record<string, string>;
+  timeOfDay: Record<string, string>;
+  metChartTitle: string;
+  metTierLabel: string;
+  metStationsLabel: string;
+  metReconSynergy: string;
+  metConfidenceLabel: string;
+  metAltWeather: string;
+  metAirOps: Record<string, string>;
+  metIncomingTitle: string;
+  metClusterKind: Record<string, string>;
+  metNoData: string;
+  windStrengthLabel: string;
+  minimapTitle: string;
+  terrainBlockedTag: string;
+  indirectFireTag: string;
+  squallPenaltyTag: string;
 }

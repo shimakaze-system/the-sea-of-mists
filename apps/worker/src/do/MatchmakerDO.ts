@@ -7,7 +7,9 @@ import type {
 import type { Env } from "../env";
 import { validateFleet } from "../wasm";
 import {
+  MAP_PRESET_POOL,
   MAX_WS_MESSAGE_BYTES,
+  RANKED_RANDOM_MAPS,
   formatErrorMessage,
   isRecordObject,
   isValidPvpScenario,
@@ -100,6 +102,8 @@ export class MatchmakerDO extends DurableObject<Env> {
         this.queue.delete(b.user_id);
 
         const scenarioId = overlap[Math.floor(Math.random() * overlap.length)];
+        const mapPool = a.mode === "ranked" ? RANKED_RANDOM_MAPS : MAP_PRESET_POOL;
+        const mapId = mapPool[Math.floor(Math.random() * mapPool.length)];
         const roomId = `r_${randomId(8)}`;
         const roomStub = this.env.BATTLE_ROOM.get(this.env.BATTLE_ROOM.idFromName(roomId));
         await roomStub.fetch("https://do/init", {
@@ -109,6 +113,8 @@ export class MatchmakerDO extends DurableObject<Env> {
             room_id: roomId,
             title: a.mode === "ranked" ? "Ranked Match" : "Casual Match",
             scenario_id: scenarioId,
+            map_id: mapId,
+            time_schedule_id: "default",
             tp_budget: a.tp_budget,
             is_ranked: a.mode === "ranked",
             invite_code: randomCode(6),
@@ -139,6 +145,7 @@ export class MatchmakerDO extends DurableObject<Env> {
           type: "match_found",
           room_id: roomId,
           scenario_id: scenarioId,
+          map_id: mapId,
           tp_budget: a.tp_budget,
           is_ranked: a.mode === "ranked",
         };

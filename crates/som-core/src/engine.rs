@@ -11,7 +11,7 @@ use crate::combat::{
     is_severe_fire_shutdown, resolve_shell, sample_hit_zone, secondary_fire_detonation_chance,
     CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ShotContext,
 };
-use crate::data::{DataRegistry, ScenarioMode, ShipClass, WeatherKind};
+use crate::data::{DataRegistry, ScenarioMode, ShipClass, TimeOfDay, WeatherKind};
 use crate::gunnery::{
     main_firing_group_for_pulse, secondary_effective_range, secondary_fires_on_pulse,
     traverse_delay_pulses, SalvoMode, SecondaryStance, TurretStatus, TurretTrainedSide,
@@ -24,14 +24,17 @@ use crate::refit::{
     BLUEPRINT_SCHEMA_VERSION,
 };
 use crate::rng::DeterministicRng;
-use crate::spotting::{detect_from_aircraft, detect_from_ship, DetectionTier, SpotTargetInfo};
+use crate::spotting::{
+    detect_from_aircraft_in, detect_from_ship_in, DetectionTier, SpotTargetInfo,
+};
+use crate::terrain::{is_shoal_restricted, GunneryLineResult, TerrainKind, TerrainMap};
 use crate::torpedo::{
     broadside_side_for_dir12, movement_pulses, spread_launch_plan, TorpedoSalvoMode, TorpedoSide,
     TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode,
 };
 use crate::weather::{
-    forecast_for_side, weather_at_turn, weather_modifiers, weather_trend_for_side, CoverDensity,
-    MistField,
+    build_detailed_forecast, combined_weather_modifiers, generate_weather_timeline,
+    CoverDensity, LocalClusterKind, MistField,
 };
 
 pub const SNAPSHOT_VERSION: u32 = 1;
@@ -78,12 +81,48 @@ impl BattleEngine {
         red_tp_budget: u32,
         seed: u64,
     ) -> Result<Self, String> {
+        Self::new_with_options(
+            reg,
+            scenario_id,
+            fleet_blue,
+            fleet_red,
+            blue_tp_budget,
+            red_tp_budget,
+            seed,
+            Some("open_ocean"),
+            Some("default"),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_options(
+        reg: DataRegistry,
+        scenario_id: &str,
+        fleet_blue: &[ShipBlueprintConfig],
+        fleet_red: &[ShipBlueprintConfig],
+        blue_tp_budget: u32,
+        red_tp_budget: u32,
+        seed: u64,
+        map_id: Option<&str>,
+        time_schedule_id: Option<&str>,
+    ) -> Result<Self, String> {
         let scenario = reg.scenario(scenario_id)?.clone();
         let blue_designs = validate_fleet(&reg, fleet_blue, blue_tp_budget)
             .map_err(|e: RefitError| format!("Blue fleet invalid: {e}"))?;
         let red_designs = validate_fleet(&reg, fleet_red, red_tp_budget)
             .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
-        Self::from_validated_designs(reg, &scenario, blue_designs, red_designs, seed)
+        let req_map = map_id.unwrap_or("open_ocean");
+        let req_time = time_schedule_id.unwrap_or("default");
+        Self::from_validated_designs(
+            reg,
+            &scenario,
+            blue_designs,
+            red_designs,
+            seed,
+            req_map,
+            req_time,
+            false,
+        )
     }
 
     pub fn new_campaign(
@@ -103,22 +142,85 @@ impl BattleEngine {
         let red_designs =
             validate_fleet_with_options(&reg, &stage.red_fleet, stage.red_tp_budget, false)
                 .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
-        Self::from_validated_designs(reg, &scenario, blue_designs, red_designs, seed)
+        Self::from_validated_designs(
+            reg,
+            &scenario,
+            blue_designs,
+            red_designs,
+            seed,
+            "open_ocean",
+            "default",
+            true,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_validated_designs(
         reg: DataRegistry,
         scenario: &crate::data::ScenarioDef,
         blue_designs: Vec<ValidatedShipDesign>,
         red_designs: Vec<ValidatedShipDesign>,
         seed: u64,
+        requested_map_id: &str,
+        requested_time_schedule: &str,
+        force_scripted_weather: bool,
     ) -> Result<Self, String> {
+        let obj_center = Hex::from_offset(scenario.map_width / 2, scenario.map_height / 2);
+        let objective_hexes = match scenario.mode {
+            ScenarioMode::SeaControl => vec![
+                Hex::from_offset(scenario.map_width / 2, (scenario.map_height / 4).max(3)),
+                obj_center,
+                Hex::from_offset(
+                    scenario.map_width / 2,
+                    (scenario.map_height * 3 / 4).min(scenario.map_height - 4),
+                ),
+            ],
+            _ => vec![obj_center],
+        };
+
+        let (map_id, terrain) = TerrainMap::generate(
+            requested_map_id,
+            scenario.map_width,
+            scenario.map_height,
+            &objective_hexes,
+            seed,
+        );
+
+        let is_scripted_weather = force_scripted_weather
+            || scenario.id == "tutorial"
+            || scenario.id.starts_with("campaign_")
+            || requested_map_id == "open_ocean" && requested_time_schedule == "default";
+        let time_schedule_id = if crate::data::TIME_SCHEDULE_IDS.contains(&requested_time_schedule) {
+            requested_time_schedule.to_string()
+        } else {
+            "default".to_string()
+        };
+        let weather_timeline =
+            generate_weather_timeline(scenario, &time_schedule_id, seed, is_scripted_weather);
+        let first_plan = weather_timeline.first().cloned();
+        let initial_weather = first_plan
+            .as_ref()
+            .map(|p| p.weather)
+            .unwrap_or(WeatherKind::Clear);
+        let initial_time_of_day = first_plan
+            .as_ref()
+            .map(|p| p.time_of_day)
+            .unwrap_or(TimeOfDay::Day);
+        let initial_wind_dir = first_plan
+            .as_ref()
+            .map(|p| p.wind_dir)
+            .unwrap_or(scenario.wind_dir);
+        let initial_wind_strength = first_plan
+            .as_ref()
+            .map(|p| p.wind_strength)
+            .unwrap_or(scenario.wind_strength);
+
         let mut ships = Vec::new();
         let mut used_hexes: BTreeSet<Hex> = BTreeSet::new();
         let mut next_id = 1u32;
 
         // Deploy Blue on the West edge facing SE (2), Red on the East edge facing NW (5),
-        // strictly guaranteeing 1 ship per hex even for large fleets.
+        // strictly guaranteeing 1 ship per hex and avoiding islands/shoals.
         let mid_row = scenario.map_height / 2;
         let blue_start_idx = ships.len();
         for (idx, d) in blue_designs.into_iter().enumerate() {
@@ -129,6 +231,7 @@ impl BattleEngine {
                 scenario.map_width,
                 scenario.map_height,
                 &mut used_hexes,
+                &terrain,
             );
             ships.push(ShipState::new(next_id, 0, d, pos, Facing::new(2)));
             next_id += 1;
@@ -145,6 +248,7 @@ impl BattleEngine {
                 scenario.map_width,
                 scenario.map_height,
                 &mut used_hexes,
+                &terrain,
             );
             ships.push(ShipState::new(next_id, 1, d, pos, Facing::new(5)));
             next_id += 1;
@@ -163,6 +267,7 @@ impl BattleEngine {
                         scenario.map_width,
                         scenario.map_height,
                         &mut used_hexes,
+                        &terrain,
                     );
                     let design = merchant_validated_design(
                         format!("商船-{}", idx + 1),
@@ -179,20 +284,6 @@ impl BattleEngine {
             .filter(|s| s.side == 0 && !s.is_merchant)
             .map(|s| s.design.hull.tonnage as u64)
             .sum();
-
-        let initial_weather = weather_at_turn(&scenario.weather_schedule, 1);
-        let obj_center = Hex::from_offset(scenario.map_width / 2, scenario.map_height / 2);
-        let objective_hexes = match scenario.mode {
-            ScenarioMode::SeaControl => vec![
-                Hex::from_offset(scenario.map_width / 2, (scenario.map_height / 4).max(3)),
-                obj_center,
-                Hex::from_offset(
-                    scenario.map_width / 2,
-                    (scenario.map_height * 3 / 4).min(scenario.map_height - 4),
-                ),
-            ],
-            _ => vec![obj_center],
-        };
 
         let mut sides = [SideState::default(), SideState::default()];
         sides[0].cp = if scenario.id == "tutorial" {
@@ -218,6 +309,8 @@ impl BattleEngine {
         let state = BattleState {
             scenario_id: scenario.id.clone(),
             scenario_mode: scenario.mode,
+            map_id,
+            time_schedule_id,
             map_width: scenario.map_width,
             map_height: scenario.map_height,
             turn_limit: scenario.turn_limit,
@@ -225,8 +318,11 @@ impl BattleEngine {
             phase: Phase::Planning,
             interrupt_post_gunnery: false,
             weather: initial_weather,
-            wind_dir: scenario.wind_dir,
-            wind_strength: scenario.wind_strength,
+            time_of_day: initial_time_of_day,
+            wind_dir: initial_wind_dir,
+            wind_strength: initial_wind_strength,
+            terrain,
+            weather_timeline,
             objective_hex: obj_center,
             objective_hexes,
             objective_vp_per_turn: scenario.objective_vp_per_turn,
@@ -302,6 +398,12 @@ impl BattleEngine {
         if st.flights.iter().any(|f| f.owner_side > 1) {
             return Err("invalid snapshot flight owner_side index".into());
         }
+        if st.terrain.cells.len() > (st.map_width as usize * st.map_height as usize) {
+            return Err("invalid snapshot terrain cell count".into());
+        }
+        if st.weather_timeline.len() > 256 {
+            return Err("invalid snapshot weather timeline length".into());
+        }
         Ok(Self {
             reg,
             rng: snap.rng,
@@ -317,17 +419,25 @@ impl BattleEngine {
             .values()
             .map(|c| (c.pos, c.density))
             .collect();
+        let squall_cells: Vec<Hex> = self.state.mist.squall_cells.keys().copied().collect();
         GodView {
             scenario_id: self.state.scenario_id.clone(),
+            scenario_mode: self.state.scenario_mode,
+            map_id: self.state.map_id.clone(),
+            time_schedule_id: self.state.time_schedule_id.clone(),
             turn: self.state.turn,
             turn_limit: self.state.turn_limit,
             map_width: self.state.map_width,
             map_height: self.state.map_height,
             phase: self.state.phase.clone(),
             weather: self.state.weather,
+            time_of_day: self.state.time_of_day,
             wind_dir: self.state.wind_dir,
+            wind_strength: self.state.wind_strength,
             objective_hex: self.state.objective_hex,
             objective_hexes: self.state.objective_hexes.clone(),
+            terrain_cells: self.state.terrain.to_cells_vec(),
+            squall_cells,
             cp: [self.state.sides[0].cp, self.state.sides[1].cp],
             cp_cap: [
                 self.cp_status_for_side(0).cp_cap,
@@ -478,36 +588,44 @@ impl BattleEngine {
             .collect();
 
         // Ch. 03 L90: Bridge/FC damage disrupts meteorological station forecasting.
+        let total_met_stations = friendlies
+            .iter()
+            .filter(|s| s.design.has_met_station)
+            .count();
         let met_stations = friendlies
             .iter()
             .filter(|s| {
                 s.alive && !s.disengaged && s.design.has_met_station && s.fc_damage_turns == 0
             })
             .count();
+        let air_recon_synergy = self.state.flights.iter().any(|f| {
+            f.active
+                && f.owner_side == side
+                && matches!(
+                    f.mission,
+                    AirMission::SectorRecon { .. } | AirMission::ArtillerySpotting { .. }
+                )
+        });
 
-        let (forecast, forecast_trend) = self
-            .reg
-            .scenarios
-            .get(&self.state.scenario_id)
-            .map(|sc| {
-                let trend =
-                    weather_trend_for_side(&sc.weather_schedule, self.state.turn, self.state.turn_limit);
-                if met_stations == 0 {
-                    // Ch. 03 L84: 0 met stations receive only vague trend, not exact weather.
-                    (Vec::new(), trend)
-                } else {
-                    (
-                        forecast_for_side(
-                            &sc.weather_schedule,
-                            self.state.turn,
-                            self.state.turn_limit,
-                            met_stations,
-                        ),
-                        trend,
-                    )
-                }
-            })
-            .unwrap_or_else(|| (Vec::new(), None));
+        let (
+            forecast,
+            forecast_trend,
+            detailed_forecast,
+            met_intel,
+            incoming_weather_warnings,
+        ) = if !self.state.weather_timeline.is_empty() {
+            build_detailed_forecast(
+                &self.state.weather_timeline,
+                self.state.turn,
+                self.state.turn_limit,
+                met_stations,
+                total_met_stations,
+                air_recon_synergy,
+                self.state.cue_seed ^ (side as u64).wrapping_mul(0x9E37),
+            )
+        } else {
+            (Vec::new(), None, Vec::new(), Default::default(), Vec::new())
+        };
 
         let pulse_salt = match self.state.phase {
             Phase::Resolving { pulse } | Phase::InterruptPause { pulse, .. } => pulse as u64,
@@ -672,7 +790,7 @@ impl BattleEngine {
             })
             .collect();
 
-        let wm_vis = weather_modifiers(self.state.weather).base_vis_hex;
+        let wm_vis = combined_weather_modifiers(self.state.weather, self.state.time_of_day).base_vis_hex;
         let smoke_vis_range = wm_vis + 4;
         let friendly_observers: Vec<Hex> = friendlies
             .iter()
@@ -857,11 +975,26 @@ impl BattleEngine {
             _ => None,
         };
 
+        let squall_cells: Vec<Hex> = self
+            .state
+            .mist
+            .squall_cells
+            .keys()
+            .copied()
+            .filter(|h| {
+                friendly_observers
+                    .iter()
+                    .any(|obs| obs.distance(*h) <= smoke_vis_range)
+            })
+            .collect();
         let cp_status = self.cp_status_for_side(side);
         PlayerView {
             side,
             turn: self.state.turn,
             turn_limit: self.state.turn_limit,
+            scenario_mode: self.state.scenario_mode,
+            map_id: self.state.map_id.clone(),
+            time_schedule_id: self.state.time_schedule_id.clone(),
             map_width: self.state.map_width,
             map_height: self.state.map_height,
             phase_label,
@@ -872,11 +1005,18 @@ impl BattleEngine {
             vp: self.state.sides[side].vp,
             enemy_vp: self.state.sides[enemy_side].vp,
             weather: self.state.weather,
+            time_of_day: self.state.time_of_day,
             wind_dir: self.state.wind_dir,
+            wind_strength: self.state.wind_strength,
             objective_hex: self.state.objective_hex,
             objective_hexes: self.state.objective_hexes.clone(),
             forecast,
             forecast_trend,
+            detailed_forecast,
+            met_intel,
+            incoming_weather_warnings,
+            terrain_cells: self.state.terrain.to_cells_vec(),
+            squall_cells,
             friendly_ships: friendlies,
             friendly_flights,
             spotted_enemy_flights,
@@ -1579,7 +1719,10 @@ impl BattleEngine {
                     }
                     if let Some(hex) = so.fire_star_shell {
                         let max_ss_range = star_shell_ranges.get(&ship.id).copied().unwrap_or(12);
-                        if self.state.weather == WeatherKind::Night
+                        let illum_ok = (self.state.time_of_day != TimeOfDay::Day
+                            || self.state.weather == WeatherKind::Night)
+                            && self.state.weather != WeatherKind::DenseFog;
+                        if illum_ok
                             && ship.star_shells_left > 0
                             && !ship.dc_boost_this_turn
                             && hex.in_bounds(self.state.map_width, self.state.map_height)
@@ -1619,8 +1762,11 @@ impl BattleEngine {
                 }
             }
 
-            // Auto-fire night star shells for ships with EnhancedIllumination if an enemy is spotted/cued nearby
-            if self.state.weather == WeatherKind::Night {
+            // Auto-fire night/twilight star shells for ships with EnhancedIllumination if an enemy is spotted/cued nearby
+            if (self.state.time_of_day != TimeOfDay::Day
+                || self.state.weather == WeatherKind::Night)
+                && self.state.weather != WeatherKind::DenseFog
+            {
                 let mut auto_illum: Vec<(u32, Hex)> = Vec::new();
                 for s in &self.state.ships {
                     if s.side == side
@@ -2364,8 +2510,10 @@ impl BattleEngine {
             self.apply_collision(pulse, a, b);
         }
 
-        // Apply unblocked movements and edge exits
+        // Apply unblocked movements, terrain groundings, and edge exits
         let mut exit_logs: Vec<(u32, usize, String, &'static str)> = Vec::new();
+        let mut grounding_logs: Vec<(u32, usize, TerrainKind, f64)> = Vec::new();
+        let mut grounding_sunk: Vec<(u32, usize, ShipClass, String)> = Vec::new();
         for (&sid, &dest) in &proposed {
             if blocked.contains(&sid) {
                 continue;
@@ -2394,6 +2542,58 @@ impl BattleEngine {
                     };
                     exit_logs.push((sid, ship.side, ship.design.name.clone(), kind));
                     continue;
+                }
+                let terrain_kind = self.state.terrain.kind_at(dest);
+                if terrain_kind.is_island() {
+                    // Hard grounding: stop in previous deep-water hex, bow crush damage + flooding
+                    let dmg = (ship.max_structure * (0.09 + 0.04 * ship.speed_hex.max(1) as f64))
+                        .clamp(12.0, 260.0);
+                    ship.apply_zone_hit_damage(HullZone::Bow, dmg);
+                    ship.structure = ship.structure.max(0.0);
+                    ship.record_buoyancy_damage(dmg * 0.65, 0.30);
+                    ship.buoyancy = ship.buoyancy.max(0.0);
+                    ship.flooding_severity = (ship.flooding_severity + 1).min(4);
+                    ship.telegraph = Telegraph::Stop;
+                    ship.sync_speed();
+                    ship.turning_cooldown_pulses = ship.turning_cooldown_pulses.max(2);
+                    ship.pulses_since_turn = 0;
+                    grounding_logs.push((sid, ship.side, terrain_kind, dmg));
+                    if ship.structure <= 0.0 || ship.buoyancy <= 0.0 {
+                        ship.alive = false;
+                        self.state.stats.ships_sunk[ship.side] += 1;
+                        grounding_sunk.push((
+                            ship.id,
+                            ship.side,
+                            ship.design.hull.ship_class,
+                            ship.design.name.clone(),
+                        ));
+                    }
+                    continue;
+                }
+                if terrain_kind.is_shoal() && is_shoal_restricted(ship.design.hull.ship_class) {
+                    // Capital/CA/CV/Merchant enters shoal: hull scrape, flooding risk, locked to Slow
+                    let dmg = (ship.max_structure * (0.045 + 0.02 * ship.speed_hex.max(1) as f64))
+                        .clamp(6.0, 130.0);
+                    ship.apply_zone_hit_damage(HullZone::MidshipsCitadel, dmg);
+                    ship.structure = ship.structure.max(0.0);
+                    ship.record_buoyancy_damage(dmg * 0.55, 0.25);
+                    ship.buoyancy = ship.buoyancy.max(0.0);
+                    if self.rng.chance(0.45) {
+                        ship.flooding_severity = (ship.flooding_severity + 1).min(4);
+                    }
+                    ship.telegraph = Telegraph::Slow;
+                    ship.sync_speed();
+                    grounding_logs.push((sid, ship.side, terrain_kind, dmg));
+                    if ship.structure <= 0.0 || ship.buoyancy <= 0.0 {
+                        ship.alive = false;
+                        self.state.stats.ships_sunk[ship.side] += 1;
+                        grounding_sunk.push((
+                            ship.id,
+                            ship.side,
+                            ship.design.hull.ship_class,
+                            ship.design.name.clone(),
+                        ));
+                    }
                 }
                 if let Some(&new_facing) = follow_facing.get(&sid) {
                     ship.facing = new_facing;
@@ -2426,6 +2626,26 @@ impl BattleEngine {
                     self.state.sides[0].vp += 350;
                 }
             }
+        }
+
+        for (sid, side, tk, dmg) in grounding_logs {
+            self.log_event(
+                pulse,
+                "grounding",
+                format!("Ship #{sid} grounded on {:?} (-{dmg:.0})", tk),
+                Some(sid),
+                None,
+                "",
+                Some(side),
+                Some(LogEventPayload::Grounding {
+                    ship_id: sid,
+                    terrain: tk,
+                    damage: dmg.round() as u32,
+                }),
+            );
+        }
+        for (sid, s_side, s_cls, s_name) in grounding_sunk {
+            self.emit_ship_sunk(pulse, sid, s_side, s_cls, &s_name, "grounding");
         }
 
         for (sid, side, name, kind) in exit_logs {
@@ -2791,6 +3011,11 @@ impl BattleEngine {
                 t.active = false;
                 continue;
             }
+            if self.state.terrain.kind_at(t.pos) != TerrainKind::DeepWater {
+                t.trail.push(t.pos);
+                t.active = false;
+                continue;
+            }
             t.trail.push(t.pos);
             if t.trail.len() > 6 {
                 let overflow = t.trail.len() - 6;
@@ -2813,7 +3038,7 @@ impl BattleEngine {
     /// Supports aspect-angle hit probability, real friendly fire after 1-hex arming distance,
     /// 8% dud rate (torpedo removed & logged), and pass-through on miss.
     fn check_torpedo_collisions(&mut self, pulse: u8) {
-        let wm = weather_modifiers(self.state.weather);
+        let wm = combined_weather_modifiers(self.state.weather, self.state.time_of_day);
         enum TorpOutcome {
             Hit {
                 salvo_id: u32,
@@ -3360,7 +3585,12 @@ impl BattleEngine {
             }
         }
 
-        if !AirFlight::can_operate(self.state.weather, kind, is_floatplane) {
+        if !AirFlight::can_operate_in(
+            self.state.weather,
+            self.state.time_of_day,
+            kind,
+            is_floatplane,
+        ) {
             return;
         }
 
@@ -3736,7 +3966,7 @@ impl BattleEngine {
                         == DetectionTier::Tier2Spotted;
                     if spotted {
                         if let Some(&(_, tpos, _, _, _)) = ship_pos_map.get(&target_ship_id) {
-                            if f.pos.distance(tpos) <= 2 {
+                            if f.pos.distance(tpos) <= 2 && !self.state.mist.is_in_squall(tpos) {
                                 engaged_attack_aa.insert(f.id);
                                 let (eff_aa, credit_opt) =
                                     Self::weighted_aa_at(f.pos, f.owner_side, &ship_pos_map);
@@ -4010,7 +4240,7 @@ impl BattleEngine {
     }
 
     fn refresh_spotting(&mut self, pulse: u8, emit_interrupts: bool) {
-        let wm = weather_modifiers(self.state.weather);
+        let wm = combined_weather_modifiers(self.state.weather, self.state.time_of_day);
 
         for obs_side in 0..2 {
             let tgt_side = 1 - obs_side;
@@ -4075,7 +4305,14 @@ impl BattleEngine {
                     .unwrap_or(DetectionTier::Undetected);
                 let mut surface_best = DetectionTier::Undetected;
                 for op in &obs_positions {
-                    let t = detect_from_ship(*op, info, self.state.weather, &self.state.mist);
+                    let t = detect_from_ship_in(
+                        *op,
+                        info,
+                        self.state.weather,
+                        self.state.time_of_day,
+                        &self.state.mist,
+                        &self.state.terrain,
+                    );
                     if t > surface_best {
                         surface_best = t;
                     }
@@ -4084,11 +4321,12 @@ impl BattleEngine {
                 let mut spotted_by_air = false;
                 let beacon = info.fired_recently || info.fire_stacks >= 2 || info.is_illuminated;
                 for (ap, ar) in &air_positions {
-                    if detect_from_aircraft(
+                    if detect_from_aircraft_in(
                         *ap,
                         info.pos,
                         *ar,
                         self.state.weather,
+                        self.state.time_of_day,
                         info.size_spot_mod,
                         beacon,
                     ) {
@@ -4311,12 +4549,12 @@ impl BattleEngine {
     }
 
     fn resolve_gunnery(&mut self, pulse: u8) {
-        let wm = weather_modifiers(self.state.weather);
+        let wm = combined_weather_modifiers(self.state.weather, self.state.time_of_day);
         let shooters: Vec<ShipState> = self.state.ships.clone();
 
         // First identify which ships will actually fire main battery this pulse and at whom,
         // so Multi_Ship_Penalty accurately counts only capital ships actually firing on the target (Ch. 05 L28).
-        let mut planned_main_shots: Vec<(usize, u32, u32, u32, bool)> = Vec::new(); // (idx, tid, range, barrels, air_spotted)
+        let mut planned_main_shots: Vec<(usize, u32, u32, u32, bool, f64)> = Vec::new(); // (idx, tid, range, barrels, air_spotted, indirect_island_pen)
         let mut capital_target_counts: BTreeMap<u32, usize> = BTreeMap::new();
 
         for (idx, att) in shooters.iter().enumerate() {
@@ -4362,6 +4600,15 @@ impl BattleEngine {
                     if range == 0 || range > gun.max_range_hex {
                         return false;
                     }
+                    match self.state.terrain.gunnery_line(att.pos, tgt.pos) {
+                        GunneryLineResult::BlockedByHighIsland => return false,
+                        GunneryLineResult::LowIslandIndirect
+                            if att.design.hull.ship_class == ShipClass::DD =>
+                        {
+                            return false;
+                        }
+                        _ => {}
+                    }
                     let arc = FiringArc::from_relative(att.facing, att.pos.bearing_to(tgt.pos));
                     if att.main_turrets.is_empty() {
                         arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok) > 0
@@ -4379,6 +4626,10 @@ impl BattleEngine {
             };
             let tgt = shooters.iter().find(|s| s.id == tid).unwrap();
             let range = att.pos.distance(tgt.pos);
+            let indirect_pen = match self.state.terrain.gunnery_line(att.pos, tgt.pos) {
+                GunneryLineResult::LowIslandIndirect => 0.15,
+                _ => 0.0,
+            };
             let arc = FiringArc::from_relative(att.facing, att.pos.bearing_to(tgt.pos));
             let barrels = if att.main_turrets.is_empty() {
                 arc.active_turrets(att.fore_turrets_ok, att.aft_turrets_ok)
@@ -4410,7 +4661,7 @@ impl BattleEngine {
             if att.design.hull.ship_class.is_capital_or_cv() && !att.concentrated_fire_this_turn {
                 *capital_target_counts.entry(tid).or_insert(0) += 1;
             }
-            planned_main_shots.push((idx, tid, range, barrels, air_spotted));
+            planned_main_shots.push((idx, tid, range, barrels, air_spotted, indirect_pen));
         }
 
         let mut damage_queue: Vec<(u32, u32, usize, Hex, crate::combat::ShellHitResult)> =
@@ -4432,7 +4683,7 @@ impl BattleEngine {
         )> = Vec::new();
 
         // Resolve main battery salvos
-        for (idx, tid, range, barrels, air_spotted) in planned_main_shots {
+        for (idx, tid, range, barrels, air_spotted, indirect_island_penalty) in planned_main_shots {
             let att = &shooters[idx];
             let tgt = shooters.iter().find(|s| s.id == tid).unwrap();
             let gun = self.reg.gun(&att.design.main_gun_id).unwrap();
@@ -4447,10 +4698,15 @@ impl BattleEngine {
                 (multi_count - 2) as f64 * 0.03
             };
 
+            let radar_active = att.design.has_radar_fc && att.fc_damage_turns == 0;
             let smoke_pen = self
                 .state
                 .mist
-                .smoke_gunnery_penalty(att.pos, tgt.pos, air_spotted);
+                .smoke_gunnery_penalty(att.pos, tgt.pos, air_spotted)
+                + self
+                    .state
+                    .mist
+                    .squall_gunnery_penalty(att.pos, tgt.pos, radar_active);
             let tgt_in_light_smoke = matches!(
                 self.state.mist.density_at(tgt.pos),
                 Some(CoverDensity::Light)
@@ -4493,7 +4749,9 @@ impl BattleEngine {
                 enhanced_fc: att.design.has_enhanced_fc,
                 attacker_radar_fc: att.design.has_radar_fc,
                 weather: self.state.weather,
+                time_of_day: self.state.time_of_day,
                 smoke_acc_penalty: smoke_pen + super_fire_pen,
+                indirect_island_penalty,
                 attacker_turning: att.turning_cooldown_pulses > 0,
                 attacker_flank: att.telegraph == Telegraph::Flank,
                 attacker_fc_damaged: att.fc_damage_turns > 0,
@@ -4601,6 +4859,8 @@ impl BattleEngine {
                                     let d = att.pos.distance(e.pos);
                                     d > 0 && d <= sec_range
                                 }
+                                && self.state.terrain.gunnery_line(att.pos, e.pos)
+                                    == GunneryLineResult::Clear
                                 && broadside_side_for_dir12(
                                     att.facing,
                                     Dir12::from_bearing(att.pos, e.pos),
@@ -4628,7 +4888,8 @@ impl BattleEngine {
                         continue;
                     };
                     let range = att.pos.distance(tgt.pos);
-                    let smoke_pen = self.state.mist.smoke_gunnery_penalty(att.pos, tgt.pos, false);
+                    let smoke_pen = self.state.mist.smoke_gunnery_penalty(att.pos, tgt.pos, false)
+                        + self.state.mist.squall_gunnery_penalty(att.pos, tgt.pos, false);
                     let sec_super_fire_pen = if att.fire_zones[FireZone::Superstructure.index()] {
                         0.05
                     } else {
@@ -4658,7 +4919,9 @@ impl BattleEngine {
                         enhanced_fc: false,
                         attacker_radar_fc: false,
                         weather: self.state.weather,
+                        time_of_day: self.state.time_of_day,
                         smoke_acc_penalty: smoke_pen + sec_super_fire_pen,
+                        indirect_island_penalty: 0.0,
                         attacker_turning: att.turning_cooldown_pulses > 0,
                         attacker_flank: att.telegraph == Telegraph::Flank,
                         attacker_fc_damaged: att.fc_damage_turns > 0,
@@ -5358,8 +5621,9 @@ impl BattleEngine {
     }
 
     fn run_end_of_turn(&mut self) {
-        let wm = weather_modifiers(self.state.weather);
+        let wm = combined_weather_modifiers(self.state.weather, self.state.time_of_day);
         let wind_dir = self.state.wind_dir;
+        let squall_snap = self.state.mist.squall_cells.clone();
 
         // Snapshot positions for straddle LOS decay check (Ch. 05 L29)
         let ship_pos_snap: BTreeMap<u32, Hex> = self
@@ -5484,15 +5748,20 @@ impl BattleEngine {
             }
 
             let stop_bonus = if s.telegraph == Telegraph::Stop { 1.1 } else { 1.0 };
+            let eff_fire_dc_mult = if squall_snap.contains_key(&s.pos) {
+                wm.fire_dc_mult.max(1.25)
+            } else {
+                wm.fire_dc_mult
+            };
             for _pass in 0..dc_passes {
                 // Extinguish attempt vs downwind fire spread (spread only on pass 0)
                 if s.fire_stacks > 0 {
-                    let ext_prob =
-                        (0.45 * fire_mult * elite_dc_mult * wm.fire_dc_mult).clamp(0.1, 0.95);
+                    let ext_prob = (0.45_f64 * fire_mult * elite_dc_mult * eff_fire_dc_mult)
+                        .clamp(0.1, 0.95);
                     if self.rng.chance(ext_prob) {
                         s.extinguish_fire_zones(1, s.dc_priority == DcPriority::Fire);
                     } else if _pass == 0 && s.fire_stacks < 4 {
-                        let spread_p = (0.18 / wm.fire_dc_mult)
+                        let spread_p = (0.18 / eff_fire_dc_mult)
                             * if s.dc_priority == DcPriority::Fire { 0.45 } else { 1.0 };
                         if self.rng.chance(spread_p) {
                             let step_aft = wind_dir.angle_diff_deg(s.facing) <= 90;
@@ -5770,12 +6039,63 @@ impl BattleEngine {
             return;
         }
 
-        // 7. Advance turn & weather clock FIRST, then enforce flight endurance & new-weather recall
+        // 7. Advance turn & dual-dimension weather/time/wind timeline FIRST, then spawn clusters & recall aircraft
         self.state.turn += 1;
-        if let Some(sc) = self.reg.scenarios.get(&self.state.scenario_id) {
-            self.state.weather = weather_at_turn(&sc.weather_schedule, self.state.turn);
+        let prev_weather = self.state.weather;
+        let prev_time = self.state.time_of_day;
+        let prev_wind = self.state.wind_dir;
+        let prev_strength = self.state.wind_strength;
+        if let Some(plan) = self
+            .state
+            .weather_timeline
+            .iter()
+            .find(|p| p.turn == self.state.turn)
+            .cloned()
+        {
+            self.state.weather = plan.weather;
+            self.state.time_of_day = plan.time_of_day;
+            self.state.wind_dir = plan.wind_dir;
+            self.state.wind_strength = plan.wind_strength;
+            if let Some(cluster) = plan.spawn_cluster {
+                match cluster.kind {
+                    LocalClusterKind::FogBank => {
+                        self.state.mist.spawn_fog_bank(&cluster.hexes, 6);
+                    }
+                    LocalClusterKind::Squall => {
+                        self.state.mist.spawn_squall(&cluster.hexes, 5);
+                    }
+                }
+            }
+        }
+        if self.state.weather != prev_weather
+            || self.state.time_of_day != prev_time
+            || self.state.wind_dir != prev_wind
+            || self.state.wind_strength != prev_strength
+        {
+            self.log_event(
+                6,
+                "weather_shift",
+                format!(
+                    "Weather shifted to {:?} / {:?}, wind {} (str {})",
+                    self.state.time_of_day,
+                    self.state.weather,
+                    self.state.wind_dir.index(),
+                    self.state.wind_strength
+                ),
+                None,
+                None,
+                "weather",
+                None,
+                Some(LogEventPayload::WeatherShift {
+                    weather: self.state.weather,
+                    time_of_day: self.state.time_of_day,
+                    wind_dir: self.state.wind_dir.index(),
+                    wind_strength: self.state.wind_strength,
+                }),
+            );
         }
         let next_weather = self.state.weather;
+        let next_time = self.state.time_of_day;
         let home_info: BTreeMap<u32, (bool, bool, Hex, u8, bool)> = self
             .state
             .ships
@@ -5851,10 +6171,12 @@ impl BattleEngine {
                 continue;
             }
 
-            let can_fly = AirFlight::can_operate(next_weather, f.kind, f.is_floatplane);
+            let can_fly =
+                AirFlight::can_operate_in(next_weather, next_time, f.kind, f.is_floatplane);
             if !can_fly {
                 // Ch. 06 L53: Forced recall in severe weather carries crash risk
-                if matches!(next_weather, WeatherKind::DenseFog | WeatherKind::Night)
+                if (matches!(next_weather, WeatherKind::DenseFog | WeatherKind::Night)
+                    || next_time == TimeOfDay::Night)
                     && self.rng.chance(0.20)
                 {
                     f.strength = f.strength.saturating_sub(1);
@@ -6312,15 +6634,22 @@ fn find_free_deploy_hex(
     width: i32,
     height: i32,
     used: &mut BTreeSet<Hex>,
+    terrain: &TerrainMap,
 ) -> Hex {
-    if preferred.in_bounds(width, height) && used.insert(preferred) {
+    if preferred.in_bounds(width, height)
+        && terrain.kind_at(preferred) == TerrainKind::DeepWater
+        && used.insert(preferred)
+    {
         return preferred;
     }
-    for radius in 1..=6 {
+    for radius in 1..=8 {
         for dq in -radius..=radius {
             for dr in -radius..=radius {
                 let candidate = Hex::new(preferred.q + dq, preferred.r + dr);
-                if candidate.in_bounds(width, height) && used.insert(candidate) {
+                if candidate.in_bounds(width, height)
+                    && terrain.kind_at(candidate) == TerrainKind::DeepWater
+                    && used.insert(candidate)
+                {
                     return candidate;
                 }
             }

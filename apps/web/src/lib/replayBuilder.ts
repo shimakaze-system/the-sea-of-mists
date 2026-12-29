@@ -37,12 +37,14 @@ const MAX_REPLAY_STEPS = 4000;
 const MAX_REPLAY_COMMANDS = 10_000;
 
 const defaultCreateEngine: ReplayEngineFactory = (archive) =>
-  new WasmBattleEngine(
+  WasmBattleEngine.new_with_options(
     archive.scenario_id,
     JSON.stringify(archive.blue_fleet),
     JSON.stringify(archive.red_fleet),
     archive.tp_budget,
     archive.seed,
+    archive.map_id ?? "open_ocean",
+    archive.time_schedule_id ?? "default",
   );
 
 export function buildReplayFrames(

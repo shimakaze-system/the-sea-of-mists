@@ -6,7 +6,9 @@ import {
   calculateEloDelta,
   formatErrorMessage,
   isRecordObject,
+  isValidMapId,
   isValidPvpScenario,
+  isValidTimeScheduleId,
   isValidTpBudget,
   randomCode,
   sha256Hex,
@@ -58,6 +60,17 @@ describe("worker utilities", () => {
     expect(isValidPvpScenario("sea_control")).toBe(true);
     expect(isValidPvpScenario("tutorial")).toBe(false);
     expect(isValidPvpScenario("")).toBe(false);
+
+    expect(isValidMapId("random")).toBe(true);
+    expect(isValidMapId("open_ocean")).toBe(true);
+    expect(isValidMapId("coastal_fjord")).toBe(true);
+    expect(isValidMapId("invalid_map")).toBe(false);
+    expect(isValidMapId(123)).toBe(false);
+
+    expect(isValidTimeScheduleId("default")).toBe(true);
+    expect(isValidTimeScheduleId("dusk_to_night")).toBe(true);
+    expect(isValidTimeScheduleId("midnight")).toBe(true);
+    expect(isValidTimeScheduleId("noon_forever")).toBe(false);
 
     expect(isRecordObject({ type: "ping" })).toBe(true);
     expect(isRecordObject(null)).toBe(false);

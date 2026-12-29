@@ -3,9 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::data::WeatherKind;
+use crate::data::{TimeOfDay, WeatherKind};
 use crate::hex::Hex;
-use crate::weather::weather_modifiers;
+use crate::weather::combined_weather_modifiers;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AirKind {
@@ -55,7 +55,16 @@ pub struct AirFlight {
 
 impl AirFlight {
     pub fn can_operate(weather: WeatherKind, kind: AirKind, is_floatplane: bool) -> bool {
-        let wm = weather_modifiers(weather);
+        Self::can_operate_in(weather, TimeOfDay::Day, kind, is_floatplane)
+    }
+
+    pub fn can_operate_in(
+        weather: WeatherKind,
+        time_of_day: TimeOfDay,
+        kind: AirKind,
+        is_floatplane: bool,
+    ) -> bool {
+        let wm = combined_weather_modifiers(weather, time_of_day);
         let deck_ok = if is_floatplane {
             wm.allow_floatplane_launch
         } else {

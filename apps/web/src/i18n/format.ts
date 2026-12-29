@@ -107,6 +107,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "turret_damaged":
     case "secondary_damaged":
     case "critical_hit":
+    case "grounding":
       return "danger";
     case "torpedo_launch":
     case "aerial_torpedo_drop":
@@ -119,6 +120,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "cp_changed":
     case "coordinated_action_executed":
     case "flight_launched":
+    case "weather_shift":
       return "order";
     default:
       return "info";
@@ -380,6 +382,21 @@ export function formatPulseEvent(
     case "torpedo_wall_ship_canceled": {
       return interpolate(dict.logEvents.torpedo_wall_ship_canceled, {
         ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+      });
+    }
+    case "grounding": {
+      return interpolate(dict.logEvents.grounding, {
+        ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+        terrain: dict.terrain[p.terrain] ?? p.terrain,
+        damage: Math.round(p.damage),
+      });
+    }
+    case "weather_shift": {
+      return interpolate(dict.logEvents.weather_shift, {
+        weather: dict.weather[p.weather] ?? p.weather,
+        time: dict.timeOfDay[p.time_of_day] ?? p.time_of_day,
+        wind: dict.bearings[String(p.wind_dir)] ?? String(p.wind_dir),
+        strength: p.wind_strength,
       });
     }
   }

@@ -4,10 +4,13 @@ import type {
   ContactCueView,
   CoverDensity,
   Hex,
+  IncomingWeatherWarning,
   SecondaryStance,
   ShipState,
   SpottedEnemyFlightView,
   SpottedEnemyView,
+  TerrainKind,
+  TimeOfDay,
   TorpedoMountState,
   TorpedoSalvoMode,
   TorpedoSpeedSetting,
@@ -200,6 +203,14 @@ export interface HexCanvasProps {
   selectedShipSecondaryRangeHex?: number;
   weather: string;
   windDir: number;
+  windStrength?: number;
+  timeOfDay?: TimeOfDay;
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>;
+  squallCells?: ReadonlyArray<Hex>;
+  scenarioMode?: string;
+  incomingWeatherWarnings?: ReadonlyArray<IncomingWeatherWarning>;
+  minimapLabel?: string;
+  windCompassLabel?: string;
   atlas?: SpriteAtlasProvider;
   interactionMode?: CanvasInteractionMode;
   reachableMoves?: ReachableMoveOption[];
@@ -379,6 +390,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   selectedShipRangeHex = 14,
   selectedShipSecondaryRangeHex = 0,
   weather,
+  windDir,
+  windStrength = 1,
+  timeOfDay = "Day",
+  terrainCells = [],
+  squallCells = [],
+  scenarioMode,
+  incomingWeatherWarnings = [],
+  minimapLabel = "MAP",
+  windCompassLabel = "WIND",
   atlas = defaultPixelAtlas,
   interactionMode = "view",
   reachableMoves = [],
@@ -414,6 +434,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   onClickHex,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapDragRef = useRef(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const popoverDrag = useDraggable<HTMLDivElement>({
     boundsRef: containerRef,
@@ -428,6 +450,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   });
   const [size, setSize] = useState({ width: 820, height: 540 });
   const [hasMeasured, setHasMeasured] = useState(false);
+  const [minimapOpen, setMinimapOpen] = useState(true);
   const [zoom, setZoom] = useState(1.0);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
@@ -435,6 +458,22 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const [nowPerfMs, setNowPerfMs] = useState(() => (typeof performance !== "undefined" ? performance.now() : 0));
   const autoFitKeyRef = useRef<string>("");
   const lastFocusNonceRef = useRef<number>(-1);
+
+  const terrainMap = useMemo(() => {
+    const m = new Map<string, TerrainKind>();
+    for (const [h, k] of terrainCells) {
+      m.set(`${h.q},${h.r}`, k);
+    }
+    return m;
+  }, [terrainCells]);
+
+  const squallSet = useMemo(() => {
+    const s = new Set<string>();
+    for (const h of squallCells) {
+      s.add(`${h.q},${h.r}`);
+    }
+    return s;
+  }, [squallCells]);
 
   const dragRef = useRef<{
     dragging: boolean;
@@ -508,7 +547,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       renderTorpedoes.length > 0 ||
       salvoVfx.length > 0 ||
       hasActiveVfx ||
-      hasSelectedTargetLine,
+      hasSelectedTargetLine ||
+      weather === "Rain" ||
+      weather === "Rough" ||
+      squallCells.length > 0 ||
+      incomingWeatherWarnings.length > 0 ||
+      terrainCells.length > 0,
   );
   useEffect(() => {
     if (!needsAnimation) return;
@@ -675,9 +719,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         mounts: torpedoAimOrigin.mounts,
         enemyTracks: torpedoAimOrigin.enemyTracks,
         friendlyTracks: torpedoAimOrigin.friendlyTracks,
+        terrainCells,
       },
     );
-  }, [interactionMode, cursorPos, torpedoAimOrigin, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
+  }, [interactionMode, cursorPos, torpedoAimOrigin, zoom, pan, size, mapBounds, mapWidth, mapHeight, terrainCells]);
 
   const hoveredAirPreview = useMemo((): {
     targetHex: Hex;
@@ -721,8 +766,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
     const pulsePhase = animTimeMs * 0.0055;
 
-    // Background sea tint based on weather
-    ctx.fillStyle = weather === "Night" ? "#0C1824" : weather === "DenseFog" ? "#263F52" : PALETTE.seaDeep;
+    // Background sea tint based on weather and time of day
+    const isNightView = weather === "Night" || timeOfDay === "Night";
+    const isTwilightView = !isNightView && timeOfDay === "Twilight";
+    ctx.fillStyle = isNightView
+      ? "#0A1522"
+      : isTwilightView
+        ? "#162A3E"
+        : weather === "DenseFog"
+          ? "#263F52"
+          : PALETTE.seaDeep;
     ctx.fillRect(0, 0, size.width, size.height);
 
     const effR = HEX_RADIUS * zoom;
@@ -740,6 +793,52 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     }
     const hoveredDestKey = hoveredMove ? `${hoveredMove.endHex.q},${hoveredMove.endHex.r}` : null;
 
+    // Precompute bathymetry halo set (deep water hexes bordering any island or shoal)
+    const shelfSet = new Set<string>();
+    if (terrainMap.size > 0) {
+      for (const [h] of terrainCells) {
+        for (let f = 0; f < 6; f++) {
+          const nb = stepHex(h, f);
+          const nk = `${nb.q},${nb.r}`;
+          if (!terrainMap.has(nk)) shelfSet.add(nk);
+        }
+      }
+    }
+
+    const colAxisLabel = (col: number): string => {
+      let n = col;
+      let out = "";
+      do {
+        out = String.fromCharCode(65 + (n % 26)) + out;
+        n = Math.floor(n / 26) - 1;
+      } while (n >= 0);
+      return out;
+    };
+
+    // Precompute objective 4-hex control tint
+    const objControlColor = (obj: Hex): { fill: string; stroke: string } => {
+      const hasBlue = friendlyShips.some(
+        (s) => s.alive && !s.disengaged && hexDistance(s.pos, obj) <= 4,
+      );
+      const hasRed = enemyShips.some(
+        (e) => (!isFullShip(e) || (e.alive && !e.disengaged)) && hexDistance(e.pos, obj) <= 4,
+      );
+      if (hasBlue && !hasRed) {
+        return { fill: "rgba(56, 178, 224, 0.06)", stroke: "rgba(92, 206, 244, 0.58)" };
+      }
+      if (hasRed && !hasBlue) {
+        return { fill: "rgba(218, 72, 72, 0.06)", stroke: "rgba(240, 108, 108, 0.58)" };
+      }
+      if (hasBlue && hasRed) {
+        return { fill: "rgba(224, 168, 56, 0.07)", stroke: "rgba(244, 202, 102, 0.72)" };
+      }
+      return { fill: "rgba(201, 161, 74, 0.03)", stroke: "rgba(201, 161, 74, 0.44)" };
+    };
+
+    const isExtractionMode =
+      scenarioMode === "ConvoyEscort" || scenarioMode === "Breakthrough";
+    const friendlyEdgeCol = mySide === 0 ? 0 : mapWidth - 1;
+
     // Draw flat-top odd-q hex grid
     for (let row = 0; row < mapHeight; row++) {
       for (let col = 0; col < mapWidth; col++) {
@@ -750,13 +849,39 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           continue;
         }
         const key = `${h.q},${h.r}`;
+        const terrainKind = terrainMap.get(key) ?? "DeepWater";
         const corners = hexCorners(cx, cy, effR - 0.5);
         ctx.beginPath();
         corners.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
         ctx.closePath();
 
-        ctx.fillStyle = (col + row) % 2 === 0 ? "rgba(27,52,75,0.45)" : "rgba(20,39,56,0.45)";
-        ctx.fill();
+        if (terrainKind === "DeepWater") {
+          ctx.fillStyle = (col + row) % 2 === 0 ? "rgba(27,52,75,0.45)" : "rgba(20,39,56,0.45)";
+          ctx.fill();
+          if (shelfSet.has(key)) {
+            ctx.fillStyle = "rgba(56, 134, 148, 0.24)";
+            ctx.fill();
+          }
+        } else {
+          const tPat = atlas.getTerrainPattern(terrainKind);
+          ctx.fillStyle =
+            tPat ??
+            (terrainKind === "Shoal"
+              ? "#4c9e9a"
+              : terrainKind === "LowIsland"
+                ? "#8a9972"
+                : "#5c6055");
+          ctx.fill();
+        }
+
+        // Scenario extraction zone highlight (eastern column) & friendly disengagement band
+        if (isExtractionMode && col === mapWidth - 1) {
+          ctx.fillStyle = "rgba(232, 182, 74, 0.16)";
+          ctx.fill();
+        } else if (col === friendlyEdgeCol) {
+          ctx.fillStyle = "rgba(92, 206, 244, 0.08)";
+          ctx.fill();
+        }
 
         if (objectiveSet.has(key)) {
           ctx.fillStyle = "rgba(166, 124, 46, 0.25)";
@@ -764,10 +889,54 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.strokeStyle = PALETTE.brassLight;
           ctx.lineWidth = 2;
           ctx.stroke();
+        } else if (terrainKind === "Shoal") {
+          ctx.save();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = "rgba(162, 232, 224, 0.82)";
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.restore();
+        } else if (terrainKind === "LowIsland") {
+          ctx.strokeStyle = "#d9c89a";
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+        } else if (terrainKind === "HighIsland") {
+          ctx.strokeStyle = "#2b3027";
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+          // Inner elevation contour ridge
+          const inner = hexCorners(cx, cy, effR * 0.56);
+          ctx.beginPath();
+          inner.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+          ctx.closePath();
+          ctx.fillStyle = "rgba(148, 152, 134, 0.42)";
+          ctx.fill();
+          ctx.strokeStyle = "rgba(42, 46, 38, 0.7)";
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
         } else {
-          ctx.strokeStyle = "rgba(74, 101, 114, 0.4)";
+          ctx.strokeStyle = "rgba(74, 101, 114, 0.36)";
           ctx.lineWidth = 1;
           ctx.stroke();
+        }
+
+        // Animated white shoreline surf pixels on water-facing island edges
+        if ((terrainKind === "LowIsland" || terrainKind === "HighIsland") && effR >= 10) {
+          const surfPhase = Math.sin(animTimeMs * 0.004 + col * 1.1 + row * 0.7);
+          const surfAlpha = (0.35 + (surfPhase * 0.5 + 0.5) * 0.48).toFixed(2);
+          ctx.fillStyle = `rgba(240, 252, 255, ${surfAlpha})`;
+          for (let f = 0; f < 6; f++) {
+            const nb = stepHex(h, f);
+            const nKey = `${nb.q},${nb.r}`;
+            const nk = terrainMap.get(nKey);
+            if (!nk || nk === "Shoal") {
+              const nw = hexToWorld(nb, HEX_RADIUS);
+              const [nx, ny] = toScreen(nw.x, nw.y);
+              const mx = cx + (nx - cx) * (0.48 + surfPhase * 0.03);
+              const my = cy + (ny - cy) * (0.48 + surfPhase * 0.03);
+              ctx.fillRect(Math.round(mx - 1), Math.round(my - 1), 3, 2);
+            }
+          }
         }
 
         if (
@@ -808,21 +977,152 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             ctx.fill();
           }
         }
+
+        if (squallSet.has(key)) {
+          const sqPat = atlas.getSquallPattern();
+          if (sqPat) {
+            ctx.fillStyle = sqPat;
+            ctx.fill();
+          } else {
+            ctx.fillStyle = "rgba(38, 72, 108, 0.36)";
+            ctx.fill();
+          }
+          ctx.strokeStyle = "rgba(130, 196, 240, 0.58)";
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+        }
       }
     }
 
-    // Objective crosshairs
+    // Objective 4-hex control radius rings (matches engine.rs distance <= 4)
     for (const obj of objectiveHexes) {
+      const ctrl = objControlColor(obj);
       const w = hexToWorld(obj, HEX_RADIUS);
       const [cx, cy] = toScreen(w.x, w.y);
+      const ringR = effR * (4 * Math.sqrt(3) * 0.96);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+      ctx.fillStyle = ctrl.fill;
+      ctx.fill();
+      ctx.setLineDash([7, 5]);
+      ctx.strokeStyle = ctrl.stroke;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.restore();
+
+      // Center crosshair
       ctx.strokeStyle = PALETTE.brassLight;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(cx - 8, cy);
       ctx.lineTo(cx + 8, cy);
       ctx.moveTo(cx, cy - 8);
       ctx.lineTo(cx, cy + 8);
       ctx.stroke();
+    }
+
+    // Friendly disengagement dashed boundary line
+    {
+      const edgeH0 = offsetToHex(friendlyEdgeCol, 0);
+      const edgeH1 = offsetToHex(friendlyEdgeCol, mapHeight - 1);
+      const w0 = hexToWorld(edgeH0, HEX_RADIUS);
+      const w1 = hexToWorld(edgeH1, HEX_RADIUS);
+      const [x0, y0] = toScreen(w0.x, w0.y);
+      const [, y1] = toScreen(w1.x, w1.y);
+      const edgeX = mySide === 0 ? x0 - effR : x0 + effR;
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.strokeStyle = "rgba(116, 206, 240, 0.52)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(edgeX, y0 - effR);
+      ctx.lineTo(edgeX, y1 + effR);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Tier-2 incoming weather arrival forecast zones (pulsing dashed hexes)
+    if (incomingWeatherWarnings.length > 0) {
+      const warnPulse = 0.45 + (Math.sin(animTimeMs * 0.005) * 0.5 + 0.5) * 0.45;
+      for (const warn of incomingWeatherWarnings) {
+        if (!warn.hexes || warn.hexes.length === 0) continue;
+        const isSq = warn.kind === "Squall";
+        const strokeCol = isSq
+          ? `rgba(110, 198, 255, ${warnPulse.toFixed(2)})`
+          : `rgba(255, 224, 140, ${warnPulse.toFixed(2)})`;
+        const fillCol = isSq ? "rgba(64, 146, 224, 0.14)" : "rgba(235, 202, 120, 0.12)";
+        let sumX = 0;
+        let sumY = 0;
+        for (const h of warn.hexes) {
+          const hw = hexToWorld(h, HEX_RADIUS);
+          const [hx, hy] = toScreen(hw.x, hw.y);
+          sumX += hx;
+          sumY += hy;
+          const corners = hexCorners(hx, hy, effR - 2);
+          ctx.save();
+          ctx.beginPath();
+          corners.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+          ctx.closePath();
+          ctx.fillStyle = fillCol;
+          ctx.fill();
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1.8;
+          ctx.stroke();
+          ctx.restore();
+        }
+        const ax = sumX / warn.hexes.length;
+        const ay = sumY / warn.hexes.length;
+        ctx.save();
+        ctx.font = "bold 10px monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        const badge = `T${warn.arrival_turn} ${isSq ? "SQ" : "FG"}`;
+        const tw = ctx.measureText(badge).width + 6;
+        ctx.fillStyle = "rgba(12, 26, 39, 0.84)";
+        ctx.fillRect(Math.round(ax - tw / 2), Math.round(ay - 7), Math.round(tw), 14);
+        ctx.strokeStyle = isSq ? "#6ec6ff" : "#ffe08c";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(Math.round(ax - tw / 2), Math.round(ay - 7), Math.round(tw), 14);
+        ctx.fillStyle = isSq ? "#bfe4ff" : "#fff2c2";
+        ctx.fillText(badge, ax, ay);
+        ctx.restore();
+      }
+    }
+
+    // 4-edge naval chart coordinate axes (A.. across top/bottom, 01.. along left/right)
+    if (effR >= 8) {
+      ctx.save();
+      ctx.font = `${effR >= 16 ? 10 : 8}px monospace`;
+      ctx.fillStyle = "rgba(214, 224, 210, 0.68)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const colStep = effR < 12 ? 2 : 1;
+      for (let col = 0; col < mapWidth; col += colStep) {
+        const lbl = colAxisLabel(col);
+        const topW = hexToWorld(offsetToHex(col, 0), HEX_RADIUS);
+        const botW = hexToWorld(offsetToHex(col, mapHeight - 1), HEX_RADIUS);
+        const [tx, ty] = toScreen(topW.x, topW.y);
+        const [bx, by] = toScreen(botW.x, botW.y);
+        if (tx >= 12 && tx <= size.width - 12) {
+          ctx.fillText(lbl, tx, Math.max(10, ty - effR - 8));
+          ctx.fillText(lbl, bx, Math.min(size.height - 10, by + effR + 10));
+        }
+      }
+      const rowStep = effR < 12 ? 2 : 1;
+      for (let row = 0; row < mapHeight; row += rowStep) {
+        const lbl = String(row + 1).padStart(2, "0");
+        const lW = hexToWorld(offsetToHex(0, row), HEX_RADIUS);
+        const rW = hexToWorld(offsetToHex(mapWidth - 1, row), HEX_RADIUS);
+        const [lx, ly] = toScreen(lW.x, lW.y);
+        const [rx, ry] = toScreen(rW.x, rW.y);
+        if (ly >= 12 && ly <= size.height - 12) {
+          ctx.fillText(lbl, Math.max(12, lx - effR - 10), ly);
+          ctx.fillText(lbl, Math.min(size.width - 12, rx + effR + 10), ry);
+        }
+      }
+      ctx.restore();
     }
 
     // 12-direction torpedo fan wedges, 1-hex arming ring, and BOTH enemy & friendly predicted tracks
@@ -2528,6 +2828,124 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.fillStyle = weather === "DenseFog" ? "rgba(242,246,248,0.14)" : "rgba(242,246,248,0.06)";
       ctx.fillRect(0, 0, size.width, size.height);
     }
+
+    // Omnidirectional Twilight wash (no east/west sun bias)
+    if (isTwilightView) {
+      ctx.fillStyle = "rgba(68, 42, 82, 0.16)";
+      ctx.fillRect(0, 0, size.width, size.height);
+    }
+
+    // Night vignette
+    if (isNightView) {
+      const vg = ctx.createRadialGradient(
+        size.width / 2,
+        size.height / 2,
+        Math.min(size.width, size.height) * 0.25,
+        size.width / 2,
+        size.height / 2,
+        Math.max(size.width, size.height) * 0.72,
+      );
+      vg.addColorStop(0, "rgba(8, 16, 30, 0.16)");
+      vg.addColorStop(1, "rgba(4, 10, 20, 0.46)");
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, size.width, size.height);
+    }
+
+    // Animated wind-aligned Rain / Squall pixel streaks
+    const weatherRand = (seed: number) => {
+      const s = Math.sin(seed * 12.9898) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    if (weather === "Rain" || squallCells.length > 0) {
+      const windRad = dirToRadians(windDir);
+      const dx = Math.cos(windRad) * 9;
+      const dy = Math.sin(windRad) * 9 + 11;
+      const count = weather === "Rain" ? 42 : 18;
+      ctx.save();
+      ctx.strokeStyle = weather === "Rain" ? "rgba(186, 222, 248, 0.34)" : "rgba(186, 222, 248, 0.20)";
+      ctx.lineWidth = 1;
+      const shift = (animTimeMs * 0.18) % 1000;
+      for (let i = 0; i < count; i++) {
+        const rx = ((weatherRand(i * 19 + 3) * size.width + shift * (dx * 0.12)) % size.width + size.width) % size.width;
+        const ry = ((weatherRand(i * 31 + 7) * size.height + shift * (dy * 0.12)) % size.height + size.height) % size.height;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx + dx, ry + dy);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Animated whitecap ripples in Rough seas
+    if (weather === "Rough") {
+      const windRad = dirToRadians(windDir);
+      const shift = (animTimeMs * 0.03) % 1000;
+      ctx.save();
+      ctx.fillStyle = "rgba(224, 246, 255, 0.28)";
+      for (let i = 0; i < 28; i++) {
+        const wx = ((weatherRand(i * 13 + 11) * size.width + shift * Math.cos(windRad)) % size.width + size.width) % size.width;
+        const wy = ((weatherRand(i * 29 + 5) * size.height + shift * Math.sin(windRad)) % size.height + size.height) % size.height;
+        ctx.fillRect(Math.round(wx), Math.round(wy), 5, 2);
+      }
+      ctx.restore();
+    }
+
+    // Top-right corner Wind Compass Rose (pixel-styled brass bezel + 3-bar strength gauge)
+    if (size.width >= 260 && size.height >= 200) {
+      const rcx = size.width - 44;
+      const rcy = 48;
+      const rad = 24;
+      ctx.save();
+      ctx.fillStyle = "rgba(12, 26, 39, 0.84)";
+      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(rcx, rcy, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(201, 161, 74, 0.35)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(rcx - rad + 5, rcy);
+      ctx.lineTo(rcx + rad - 5, rcy);
+      ctx.moveTo(rcx, rcy - rad + 5);
+      ctx.lineTo(rcx, rcy + rad - 5);
+      ctx.stroke();
+
+      ctx.font = "bold 9px monospace";
+      ctx.fillStyle = PALETTE.cream;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("N", rcx, rcy - rad + 8);
+
+      const wa = dirToRadians(windDir);
+      const ax = rcx + Math.cos(wa) * (rad - 8);
+      const ay = rcy + Math.sin(wa) * (rad - 8);
+      const bx = rcx - Math.cos(wa) * 10;
+      const by = rcy - Math.sin(wa) * 10;
+      ctx.strokeStyle = "#7CE8FF";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(ax, ay);
+      ctx.stroke();
+      drawArrowHead(ctx, ax, ay, wa, 7, "#FFE28A");
+
+      // Strength bars (1..3) below compass
+      const clampedStr = Math.max(1, Math.min(3, Math.round(windStrength)));
+      const barY = rcy + rad + 6;
+      ctx.fillStyle = "rgba(12, 26, 39, 0.82)";
+      ctx.fillRect(rcx - 24, barY - 2, 48, 12);
+      for (let b = 0; b < 3; b++) {
+        ctx.fillStyle = b < clampedStr ? PALETTE.brassLight : "rgba(183, 203, 216, 0.25)";
+        ctx.fillRect(rcx - 19 + b * 14, barY + 1, 10, 6);
+      }
+      ctx.font = "bold 8px monospace";
+      ctx.fillStyle = "#B7CBD8";
+      ctx.fillText(windCompassLabel, rcx, barY + 17);
+      ctx.restore();
+    }
   }, [
     size,
     zoom,
@@ -2549,6 +2967,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     airAimDraft,
     hoveredAirPreview,
     smokeCells,
+    terrainCells,
+    terrainMap,
+    squallCells,
+    squallSet,
+    timeOfDay,
+    windDir,
+    windStrength,
+    scenarioMode,
+    incomingWeatherWarnings,
+    windCompassLabel,
     selectedShip,
     selectedShipId,
     inspectedEnemyId,
@@ -2578,6 +3006,116 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     highlightedTarget,
     torpedoPrediction,
     salvoVfx,
+  ]);
+
+  const MINIMAP_W = 176;
+  const MINIMAP_H = 116;
+
+  const panToMinimapPoint = (clientX: number, clientY: number, el: HTMLCanvasElement) => {
+    const rect = el.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    const wx = mapBounds.cx + (nx - 0.5) * mapBounds.width;
+    const wy = mapBounds.cy + (ny - 0.5) * mapBounds.height;
+    setPan({
+      x: Math.round(-(wx - mapBounds.cx) * zoom),
+      y: Math.round(-(wy - mapBounds.cy) * zoom),
+    });
+  };
+
+  useEffect(() => {
+    if (!minimapOpen) return;
+    const mc = minimapCanvasRef.current;
+    if (!mc) return;
+    const mctx = mc.getContext("2d");
+    if (!mctx) return;
+    mc.width = MINIMAP_W;
+    mc.height = MINIMAP_H;
+    mctx.imageSmoothingEnabled = false;
+    mctx.fillStyle = timeOfDay === "Night" || weather === "Night" ? "#08121d" : "#11283b";
+    mctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H);
+
+    const toMini = (h: Hex): [number, number] => {
+      const w = hexToWorld(h, HEX_RADIUS);
+      const mx = ((w.x - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
+      const my = ((w.y - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
+      return [mx, my];
+    };
+
+    // Terrain pixels
+    for (const [h, k] of terrainCells) {
+      const [mx, my] = toMini(h);
+      mctx.fillStyle =
+        k === "Shoal" ? "#4eb5ae" : k === "LowIsland" ? "#9aa87c" : "#676b5e";
+      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
+    }
+
+    // Smoke / squalls
+    for (const [h] of smokeCells) {
+      const [mx, my] = toMini(h);
+      mctx.fillStyle = "rgba(220, 234, 240, 0.52)";
+      mctx.fillRect(Math.round(mx - 1), Math.round(my - 1), 3, 3);
+    }
+    for (const h of squallCells) {
+      const [mx, my] = toMini(h);
+      mctx.fillStyle = "rgba(86, 158, 224, 0.55)";
+      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
+    }
+
+    // Objectives
+    for (const obj of objectiveHexes) {
+      const [mx, my] = toMini(obj);
+      mctx.fillStyle = PALETTE.brassLight;
+      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 5, 5);
+    }
+
+    // Friendly & spotted enemy ships
+    for (const s of friendlyShips) {
+      if (!s.alive || s.disengaged) continue;
+      const [mx, my] = toMini(s.pos);
+      mctx.fillStyle = s.id === selectedShipId ? "#ffe28a" : "#5ce1ff";
+      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
+    }
+    for (const e of enemyShips) {
+      if (isFullShip(e) && (!e.alive || e.disengaged)) continue;
+      const [mx, my] = toMini(e.pos);
+      mctx.fillStyle = "#ff5a52";
+      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
+    }
+
+    // Current viewport box
+    const tl = fromScreen(0, 0);
+    const br = fromScreen(size.width, size.height);
+    const vx1 = ((tl.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
+    const vy1 = ((tl.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
+    const vx2 = ((br.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
+    const vy2 = ((br.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
+    mctx.strokeStyle = "#fbf6ec";
+    mctx.lineWidth = 1;
+    mctx.strokeRect(
+      Math.max(1, vx1),
+      Math.max(1, vy1),
+      Math.min(MINIMAP_W - 2, Math.max(4, vx2 - vx1)),
+      Math.min(MINIMAP_H - 2, Math.max(4, vy2 - vy1)),
+    );
+  }, [
+    minimapOpen,
+    mapBounds.cx,
+    mapBounds.cy,
+    mapBounds.width,
+    mapBounds.height,
+    terrainCells,
+    smokeCells,
+    squallCells,
+    objectiveHexes,
+    friendlyShips,
+    enemyShips,
+    selectedShipId,
+    timeOfDay,
+    weather,
+    zoom,
+    pan,
+    size,
   ]);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -2638,6 +3176,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
             salvoMode: torpedoAimOrigin.salvoMode ?? "FullBroadside",
             mountId: torpedoAimOrigin.mountId,
             mounts: torpedoAimOrigin.mounts,
+            terrainCells,
           },
         );
         if (preview.valid) {
@@ -2886,6 +3425,43 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           {anchoredShipPopover.content}
         </div>
       )}
+
+      {/* Collapsible Tactical Minimap */}
+      <div className="tactical-minimap-box" onMouseDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()}>
+        {minimapOpen && (
+          <div className="tactical-minimap-frame">
+            <canvas
+              ref={minimapCanvasRef}
+              className="tactical-minimap-canvas"
+              width={MINIMAP_W}
+              height={MINIMAP_H}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                minimapDragRef.current = true;
+                panToMinimapPoint(e.clientX, e.clientY, e.currentTarget);
+              }}
+              onMouseMove={(e) => {
+                if (!minimapDragRef.current) return;
+                e.stopPropagation();
+                panToMinimapPoint(e.clientX, e.clientY, e.currentTarget);
+              }}
+              onMouseUp={() => {
+                minimapDragRef.current = false;
+              }}
+              onMouseLeave={() => {
+                minimapDragRef.current = false;
+              }}
+            />
+          </div>
+        )}
+        <button
+          type="button"
+          className="btn btn-sm btn-navy tactical-minimap-toggle"
+          onClick={() => setMinimapOpen((v) => !v)}
+        >
+          {minimapLabel} {minimapOpen ? "▾" : "▴"}
+        </button>
+      </div>
 
       {/* Zoom controls in bottom-right */}
       <div

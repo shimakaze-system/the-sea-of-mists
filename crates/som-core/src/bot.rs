@@ -118,7 +118,65 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             ShipClass::Merchant => 1,
         };
 
-        if dist > hold_dist {
+        let restricted_shoal = crate::terrain::is_shoal_restricted(ship.design.hull.ship_class);
+        let is_bad = |h: Hex| {
+            !h.in_bounds(engine.state.map_width, engine.state.map_height)
+                || engine.state.terrain.is_island(h)
+                || (restricted_shoal && engine.state.terrain.is_shoal(h))
+        };
+        let on_shoal = restricted_shoal && engine.state.terrain.is_shoal(ship.pos);
+        let ahead_blocked = (1..=3).any(|step| {
+            let mut h = ship.pos;
+            for _ in 0..step {
+                h = h.step(ship.facing);
+            }
+            is_bad(h)
+        });
+
+        if on_shoal {
+            ord.telegraph = Some(Telegraph::Slow);
+            if ship.can_turn_now() {
+                if let Some(best_dir) = [0i8, -1, 1, -2, 2, 3].into_iter().find(|&d| {
+                    let nf = ship.facing.turn(d);
+                    let nh = ship.pos.step(nf);
+                    nh.in_bounds(engine.state.map_width, engine.state.map_height)
+                        && !is_bad(nh)
+                }) {
+                    ord.turn = if best_dir > 0 {
+                        TurnCmd::Right
+                    } else if best_dir < 0 {
+                        TurnCmd::Left
+                    } else {
+                        TurnCmd::None
+                    };
+                }
+            }
+        } else if ahead_blocked {
+            ord.telegraph = Some(Telegraph::Half);
+            if ship.can_turn_now() {
+                let left_clear = !(1..=3).any(|step| {
+                    let mut h = ship.pos;
+                    let nf = ship.facing.turn(-1);
+                    for _ in 0..step {
+                        h = h.step(nf);
+                    }
+                    is_bad(h)
+                });
+                let right_clear = !(1..=3).any(|step| {
+                    let mut h = ship.pos;
+                    let nf = ship.facing.turn(1);
+                    for _ in 0..step {
+                        h = h.step(nf);
+                    }
+                    is_bad(h)
+                });
+                ord.turn = match (left_clear, right_clear) {
+                    (true, false) => TurnCmd::Left,
+                    (false, true) => TurnCmd::Right,
+                    _ => if diff >= 0 { TurnCmd::Right } else { TurnCmd::Left },
+                };
+            }
+        } else if dist > hold_dist {
             ord.telegraph = Some(Telegraph::Full);
             if ship.can_turn_now() {
                 if diff > 0 {

@@ -21,6 +21,8 @@ export interface LocalPveLaunchConfig {
   redFleet: ShipBlueprintConfig[];
   campaignStageId?: string;
   seed?: number;
+  mapId?: string;
+  timeScheduleId?: string;
 }
 
 interface LobbyPageProps {
@@ -49,9 +51,19 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const skirmishScenarios = catalog.scenarios.filter(
     (s) => s.id !== "tutorial" && !s.id.startsWith("campaign_"),
   );
+  const mapPresetOptions =
+    catalog.map_presets && catalog.map_presets.length > 0
+      ? catalog.map_presets.map((m) => m.id)
+      : ["open_ocean", "shattered_archipelago", "twin_straits", "atoll_shoals", "coastal_fjord"];
+  const timeScheduleOptions =
+    catalog.time_schedules && catalog.time_schedules.length > 0
+      ? catalog.time_schedules.map((t) => t.id)
+      : ["default", "all_day", "dawn_to_day", "dusk_to_night", "midnight"];
 
   // Local PvE setup
   const [pveScenario, setPveScenario] = useState(skirmishScenarios[0]?.id ?? "meeting");
+  const [pveMapId, setPveMapId] = useState("random");
+  const [pveTimeScheduleId, setPveTimeScheduleId] = useState("default");
   const [pveTp, setPveTp] = useState(1000);
   const [pveBlueId, setPveBlueId] = useState("preset:rn_home_fleet");
   const [pveRedId, setPveRedId] = useState("preset:ijn_combined_fleet");
@@ -60,6 +72,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const [showCreate, setShowCreate] = useState(false);
   const [roomTitle, setRoomTitle] = useState("");
   const [roomScenario, setRoomScenario] = useState("meeting");
+  const [roomMapId, setRoomMapId] = useState("random");
+  const [roomTimeScheduleId, setRoomTimeScheduleId] = useState("default");
   const [roomTp, setRoomTp] = useState(1000);
   const [roomRanked, setRoomRanked] = useState(false);
   const [roomPassword, setRoomPassword] = useState("");
@@ -258,6 +272,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
       const res = await api.createRoom({
         title: roomTitle.trim() || `${user.display_name} · ${dict.scenarios[roomScenario] ?? roomScenario}`,
         scenario_id: roomScenario,
+        map_id: roomMapId,
+        time_schedule_id: roomTimeScheduleId,
         tp_budget: roomTp,
         is_ranked: roomRanked,
         password: roomPassword || undefined,
@@ -428,6 +444,38 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             </div>
           </div>
 
+          <div className="grid-2">
+            <div className="field">
+              <label className="label">{dict.mapLabel}</label>
+              <select
+                className="select"
+                value={pveMapId}
+                onChange={(e) => setPveMapId(e.target.value)}
+              >
+                <option value="random">{dict.mapPresets.random ?? "Random"}</option>
+                {mapPresetOptions.map((id) => (
+                  <option key={id} value={id}>
+                    {dict.mapPresets[id] ?? id}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label className="label">{dict.timeScheduleLabel}</label>
+              <select
+                className="select"
+                value={pveTimeScheduleId}
+                onChange={(e) => setPveTimeScheduleId(e.target.value)}
+              >
+                {timeScheduleOptions.map((id) => (
+                  <option key={id} value={id}>
+                    {dict.timeSchedules[id] ?? id}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
           <button
             className="btn btn-primary"
             onClick={() =>
@@ -436,6 +484,8 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 tpBudget: pveTp,
                 blueFleet: resolveFleet(pveBlueId),
                 redFleet: resolveFleet(pveRedId),
+                mapId: pveMapId,
+                timeScheduleId: pveTimeScheduleId,
               })
             }
           >
@@ -574,7 +624,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                       <strong>{r.title}</strong>{" "}
                       <span style={{ color: "#4A6572", fontSize: 11 }}>({r.host_name})</span>
                     </td>
-                    <td>{dict.scenarios[r.scenario_id] ?? r.scenario_id}</td>
+                    <td>
+                      <div>{dict.scenarios[r.scenario_id] ?? r.scenario_id}</div>
+                      {r.map_id && (
+                        <span className="map-meta-pill">
+                          {dict.mapPresets[r.map_id] ?? r.map_id}
+                        </span>
+                      )}
+                    </td>
                     <td className="mono">{r.tp_budget}</td>
                     <td className="mono">{r.invite_code}</td>
                     <td>
@@ -717,6 +774,37 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   <option value={600}>600 TP</option>
                   <option value={1000}>1000 TP</option>
                   <option value={1500}>1500 TP</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label className="label">{dict.mapLabel}</label>
+                <select
+                  className="select"
+                  value={roomMapId}
+                  onChange={(e) => setRoomMapId(e.target.value)}
+                >
+                  <option value="random">{dict.mapPresets.random ?? "Random"}</option>
+                  {mapPresetOptions.map((id) => (
+                    <option key={id} value={id}>
+                      {dict.mapPresets[id] ?? id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">{dict.timeScheduleLabel}</label>
+                <select
+                  className="select"
+                  value={roomTimeScheduleId}
+                  onChange={(e) => setRoomTimeScheduleId(e.target.value)}
+                >
+                  {timeScheduleOptions.map((id) => (
+                    <option key={id} value={id}>
+                      {dict.timeSchedules[id] ?? id}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>

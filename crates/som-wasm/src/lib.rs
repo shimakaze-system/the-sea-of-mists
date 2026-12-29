@@ -35,6 +35,17 @@ struct PresetFleet {
 }
 
 #[derive(Serialize)]
+struct MapPresetDef {
+    id: &'static str,
+    ranked_pool: bool,
+}
+
+#[derive(Serialize)]
+struct TimeScheduleDef {
+    id: &'static str,
+}
+
+#[derive(Serialize)]
 struct CatalogExport {
     guns: Vec<GunDef>,
     torpedoes: Vec<TorpedoDef>,
@@ -45,6 +56,8 @@ struct CatalogExport {
     campaigns: Vec<CampaignDef>,
     campaign_stages: Vec<CampaignStageDef>,
     presets: Vec<PresetFleet>,
+    map_presets: Vec<MapPresetDef>,
+    time_schedules: Vec<TimeScheduleDef>,
 }
 
 #[wasm_bindgen]
@@ -95,6 +108,17 @@ pub fn get_catalog_json() -> Result<String, JsValue> {
                 ships: mn_force_de_raid_fleet(),
             },
         ],
+        map_presets: som_core::terrain::MAP_PRESET_IDS
+            .iter()
+            .map(|id| MapPresetDef {
+                id,
+                ranked_pool: som_core::terrain::RANKED_MAP_PRESET_IDS.contains(id),
+            })
+            .collect(),
+        time_schedules: som_core::data::TIME_SCHEDULE_IDS
+            .iter()
+            .map(|id| TimeScheduleDef { id })
+            .collect(),
     };
     serde_json::to_string(&catalog).map_err(to_js_err)
 }
@@ -252,6 +276,40 @@ impl WasmBattleEngine {
             tp_budget,
             tp_budget,
             seed,
+        )
+        .map_err(to_js_err)?;
+        Ok(Self { inner: engine })
+    }
+
+    pub fn new_with_options(
+        scenario_id: &str,
+        blue_fleet_json: &str,
+        red_fleet_json: &str,
+        tp_budget: u32,
+        seed_str: &str,
+        map_id: &str,
+        time_schedule_id: &str,
+    ) -> Result<WasmBattleEngine, JsValue> {
+        let reg = load_reg()?;
+        let blue: Vec<ShipBlueprintConfig> =
+            serde_json::from_str(blue_fleet_json).map_err(to_js_err)?;
+        let red: Vec<ShipBlueprintConfig> =
+            serde_json::from_str(red_fleet_json).map_err(to_js_err)?;
+        let seed: u64 = seed_str.parse().unwrap_or(2026);
+        let engine = BattleEngine::new_with_options(
+            reg,
+            scenario_id,
+            &blue,
+            &red,
+            tp_budget,
+            tp_budget,
+            seed,
+            if map_id.is_empty() { None } else { Some(map_id) },
+            if time_schedule_id.is_empty() {
+                None
+            } else {
+                Some(time_schedule_id)
+            },
         )
         .map_err(to_js_err)?;
         Ok(Self { inner: engine })

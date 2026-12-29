@@ -14,6 +14,8 @@ export interface SpriteAtlasProvider {
   ): HTMLCanvasElement;
   getTorpedoSprite(facing: number, tint: TorpedoTint): HTMLCanvasElement;
   getMistPattern(density: "Light" | "Dense"): CanvasPattern | null;
+  getTerrainPattern(kind: "Shoal" | "LowIsland" | "HighIsland"): CanvasPattern | null;
+  getSquallPattern(): CanvasPattern | null;
 }
 
 export const SHIP_SPRITE_SIZE = 32;
@@ -105,6 +107,8 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
   private cache = new Map<string, HTMLCanvasElement>();
   private torpedoCache = new Map<string, HTMLCanvasElement>();
   private mistCache = new Map<string, CanvasPattern | null>();
+  private terrainCache = new Map<string, CanvasPattern | null>();
+  private squallPattern: CanvasPattern | null | undefined = undefined;
 
   getShipSprite(
     shipClass: ShipClass,
@@ -194,6 +198,89 @@ export class ProceduralPixelAtlas implements SpriteAtlasProvider {
     const pattern = ctx.createPattern(c, "repeat");
     this.mistCache.set(density, pattern);
     return pattern;
+  }
+
+  getTerrainPattern(kind: "Shoal" | "LowIsland" | "HighIsland"): CanvasPattern | null {
+    if (this.terrainCache.has(kind)) {
+      return this.terrainCache.get(kind) ?? null;
+    }
+    const c = document.createElement("canvas");
+    c.width = 16;
+    c.height = 16;
+    const ctx = c.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    if (kind === "Shoal") {
+      // Sandy turquoise shallow shelf with pixel speckles
+      ctx.fillStyle = "rgba(84, 178, 172, 0.58)";
+      ctx.fillRect(0, 0, 16, 16);
+      ctx.fillStyle = "rgba(198, 224, 198, 0.48)";
+      for (let y = 0; y < 16; y += 2) {
+        for (let x = (y % 4 === 0 ? 0 : 1); x < 16; x += 4) {
+          ctx.fillRect(x, y, 2, 1);
+        }
+      }
+      ctx.fillStyle = "rgba(56, 134, 140, 0.45)";
+      ctx.fillRect(2, 6, 3, 1);
+      ctx.fillRect(10, 12, 3, 1);
+    } else if (kind === "LowIsland") {
+      // Low scrub/sandstone island with olive turf dither
+      ctx.fillStyle = "#8a9972";
+      ctx.fillRect(0, 0, 16, 16);
+      ctx.fillStyle = "#a3b086";
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (BAYER_4[y & 3][x & 3] < 6) {
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+      ctx.fillStyle = "#6c7b58";
+      ctx.fillRect(2, 4, 2, 2);
+      ctx.fillRect(11, 9, 2, 2);
+      ctx.fillStyle = "#c8ba92";
+      ctx.fillRect(6, 13, 2, 1);
+    } else {
+      // High basalt ridge island with crisp contour shading
+      ctx.fillStyle = "#5c6055";
+      ctx.fillRect(0, 0, 16, 16);
+      ctx.fillStyle = "#767b6c";
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          if (BAYER_4[y & 3][x & 3] < 5) {
+            ctx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+      ctx.fillStyle = "#43473e";
+      ctx.fillRect(0, 11, 16, 2);
+      ctx.fillRect(4, 3, 6, 2);
+      ctx.fillStyle = "#919686";
+      ctx.fillRect(2, 1, 4, 1);
+      ctx.fillRect(9, 7, 5, 1);
+    }
+    const pattern = ctx.createPattern(c, "repeat");
+    this.terrainCache.set(kind, pattern);
+    return pattern;
+  }
+
+  getSquallPattern(): CanvasPattern | null {
+    if (this.squallPattern !== undefined) {
+      return this.squallPattern;
+    }
+    const c = document.createElement("canvas");
+    c.width = 12;
+    c.height = 12;
+    const ctx = c.getContext("2d")!;
+    ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = "rgba(38, 66, 94, 0.34)";
+    ctx.fillRect(0, 0, 12, 12);
+    ctx.fillStyle = "rgba(182, 212, 236, 0.45)";
+    ctx.fillRect(2, 1, 1, 3);
+    ctx.fillRect(3, 0, 1, 1);
+    ctx.fillRect(8, 6, 1, 3);
+    ctx.fillRect(9, 5, 1, 1);
+    this.squallPattern = ctx.createPattern(c, "repeat");
+    return this.squallPattern;
   }
 }
 

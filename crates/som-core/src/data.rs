@@ -143,6 +143,41 @@ impl WeatherKind {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TimeOfDay {
+    #[default]
+    Day,
+    Twilight,
+    Night,
+}
+
+impl TimeOfDay {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "Day" => Ok(TimeOfDay::Day),
+            "Twilight" => Ok(TimeOfDay::Twilight),
+            "Night" => Ok(TimeOfDay::Night),
+            other => Err(format!("unknown time_of_day '{other}'")),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TimeOfDay::Day => "Day",
+            TimeOfDay::Twilight => "Twilight",
+            TimeOfDay::Night => "Night",
+        }
+    }
+}
+
+pub const TIME_SCHEDULE_IDS: [&str; 5] = [
+    "default",
+    "all_day",
+    "dawn_to_day",
+    "dusk_to_night",
+    "midnight",
+];
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EquipmentEffect {
     MeteorologicalStation,
