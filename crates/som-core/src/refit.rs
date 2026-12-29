@@ -77,6 +77,8 @@ pub struct ValidatedShipDesign {
     pub has_enhanced_fc: bool,
     pub has_deck_reload: bool,
     pub has_enhanced_illum: bool,
+    #[serde(default)]
+    pub has_fleet_radio: bool,
     pub is_flagship: bool,
     pub total_tp: u32,
 }
@@ -251,6 +253,7 @@ pub fn validate_ship_design(
     let mut has_enhanced_fc = false;
     let mut has_deck_reload = false;
     let mut has_enhanced_illum = false;
+    let mut has_fleet_radio = false;
 
     let mut seen_eq: BTreeSet<&str> = BTreeSet::new();
     for eq_id in &cfg.equipment_ids {
@@ -289,6 +292,7 @@ pub fn validate_ship_design(
                 torpedo_defense = (1.0 - (1.0 - torpedo_defense) * 0.70).min(0.65);
                 cruise_knots = (cruise_knots - 0.5).max(10.0);
             }
+            EquipmentEffect::FleetFlagshipRadio => has_fleet_radio = true,
         }
     }
 
@@ -328,6 +332,7 @@ pub fn validate_ship_design(
         has_enhanced_fc,
         has_deck_reload,
         has_enhanced_illum,
+        has_fleet_radio,
         is_flagship: cfg.flagship,
         hull,
         total_tp,

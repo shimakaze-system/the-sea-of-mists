@@ -24,7 +24,7 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     let obj = view.objective_hex;
     let mut wall_ship_ids: BTreeSet<u32> = BTreeSet::new();
 
-    if view.cp >= 2 {
+    if view.cp >= 3 {
         if let Some((eid, epos)) = view
             .spotted_enemies
             .iter()
@@ -59,6 +59,16 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                     pulse: 2,
                 });
             }
+        }
+    }
+
+    // Use 1 CP EmergencyDcPush for a heavily burning or flooding warship if CP remains
+    let planned_cp: u32 = coordinated_actions.iter().map(CoordinatedAction::cp_cost).sum();
+    if view.cp.saturating_sub(planned_cp) >= 1 {
+        if let Some(urgent) = view.friendly_ships.iter().find(|s| {
+            s.alive && !s.disengaged && !s.is_merchant && (s.fire_stacks >= 2 || s.flooding_severity >= 2)
+        }) {
+            coordinated_actions.push(CoordinatedAction::EmergencyDcPush { ship_id: urgent.id });
         }
     }
 

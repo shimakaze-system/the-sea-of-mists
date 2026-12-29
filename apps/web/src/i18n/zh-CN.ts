@@ -443,6 +443,7 @@ export const zhCN: TranslationDict = {
     ship_sunk_flooding: "{ship} 因进水过重倾覆沉没！",
     ship_sunk_fire: "{ship} 因大火失控沉没！",
     ship_sunk_shockwave: "{ship} 遭殉爆冲击波击沉！",
+    cp_changed: "指挥点 {delta}（{reason}，当前 {cp}/{cap}）",
     unknown_ship: "舰船 #{id}",
   },
   hulls: {
@@ -518,6 +519,7 @@ export const zhCN: TranslationDict = {
     torp_reload: "鱼雷快速装填",
     star_shells: "照明弹组",
     torp_bulge: "防雷鼓包",
+    fleet_radio: "舰队旗舰电台",
   },
   scenarios: {
     meeting: "遭遇战",
@@ -596,7 +598,7 @@ export const zhCN: TranslationDict = {
     },
     cp_coord: {
       title: "指挥点（CP）与协同作战",
-      body: "教学关卡提供额外 CP。在右侧「协同作战」面板可耗费 CP 排入集火射击、鱼雷墙或紧急损管推进。",
+      body: "指挥点由旗舰产出（健康旗舰 +1/回合，装备「舰队旗舰电台」额外 +1 并将上限提升至 8；旗舰沉没或舰桥受损则归零，非旗舰携带电台可提供 +1 备用产出）。在右侧「协同作战」面板可消耗 CP 排入紧急损管 (1)、集火射击 (2) 或鱼雷墙 (3)。",
       task: "排入任一项协同作战指令。",
     },
     interrupt_resolve: {
@@ -630,4 +632,23 @@ export const zhCN: TranslationDict = {
   coordConcFire: "集火射击",
   coordTorpWall: "鱼雷墙",
   coordDcPush: "紧急损管",
+  cpBreakdownTitle: "指挥点来源明细",
+  cpNextTurnRegen: "下回合预估产出",
+  cpFlagshipHealthy: "旗舰健康 (+1/回合)",
+  cpFlagshipBridgeHit: "旗舰舰桥受损 (+0)",
+  cpFlagshipSunk: "旗舰已沉没/脱离 (+0)",
+  cpRadioBonus: "旗舰电台 (+1/回合, 上限 +2)",
+  cpBackupRadio: "备用舰队电台 (+1/回合)",
+  cpIntelTurnCap: "本回合侦察/跨射回点",
+  cpReasons: {
+    flagship_turn_regen: "旗舰回合产出",
+    flagship_radio_regen: "旗舰与电台产出",
+    backup_radio_regen: "备用电台产出",
+    intel_spotting: "侦察发现",
+    main_straddle: "主炮跨射",
+    enemy_sunk: "击沉敌舰",
+    enemy_flagship_sunk: "击沉敌旗舰",
+    coordinated_action: "协同作战消耗",
+    emergency_order: "紧急指令消耗",
+  },
 };

@@ -234,6 +234,7 @@ export interface ValidatedShipDesign {
   has_enhanced_fc: boolean;
   has_deck_reload: boolean;
   has_enhanced_illum: boolean;
+  has_fleet_radio?: boolean;
   is_flagship: boolean;
   total_tp: number;
 }
@@ -458,7 +459,37 @@ export type LogEventPayload =
       ship_id: number;
       ship_class?: ShipClass | null;
       cause?: string;
+    }
+  | {
+      type: "cp_changed";
+      side: number;
+      delta: number;
+      cp_after: number;
+      cp_cap: number;
+      reason: CpChangeReason;
     };
+
+export type CpChangeReason =
+  | "flagship_turn_regen"
+  | "flagship_radio_regen"
+  | "backup_radio_regen"
+  | "intel_spotting"
+  | "main_straddle"
+  | "enemy_sunk"
+  | "enemy_flagship_sunk"
+  | "coordinated_action"
+  | "emergency_order";
+
+export interface CpStatusSummary {
+  cp_cap: number;
+  regen_preview: number;
+  flagship_alive: boolean;
+  flagship_bridge_damaged: boolean;
+  flagship_has_radio: boolean;
+  backup_radio_active: boolean;
+  intel_cp_earned_turn: number;
+  intel_cp_cap_turn: number;
+}
 
 export interface PulseEvent {
   turn: number;
@@ -514,6 +545,9 @@ export interface PlayerView {
   map_height: number;
   phase_label: string;
   cp: number;
+  cp_cap?: number;
+  cp_regen_preview?: number;
+  cp_status?: CpStatusSummary;
   vp: number;
   enemy_vp: number;
   weather: WeatherKind;
@@ -548,6 +582,7 @@ export interface GodView {
   objective_hex: Hex;
   objective_hexes: Hex[];
   cp: [number, number];
+  cp_cap?: [number, number];
   vp: [number, number];
   ships: ShipState[];
   torpedoes: TorpedoSpread[];

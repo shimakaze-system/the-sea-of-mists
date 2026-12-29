@@ -98,7 +98,11 @@ interface PhaseInfo {
   pending_sides: [boolean, boolean] | null;
 }
 
-const CP_MAX_CAP = 5;
+function coordActionCost(a: CoordinatedAction): number {
+  if ("EmergencyDcPush" in a) return 1;
+  if ("ConcentratedFire" in a) return 2;
+  return 3;
+}
 const LOG_AUTO_HIDE_MS = 6000;
 
 export const BattlePage: React.FC<BattlePageProps> = ({
@@ -126,6 +130,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [shipOrders, setShipOrders] = useState<Record<number, ShipOrder>>({});
   const [coordActions, setCoordActions] = useState<CoordinatedAction[]>([]);
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
+  const [cpPopoverOpen, setCpPopoverOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [roomClosedReason, setRoomClosedReason] = useState<
@@ -1719,7 +1724,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     </>
   ) : null;
   const currentCp = view?.cp ?? 0;
-  const remainingAfterSpend = Math.max(0, currentCp - emergencyCpSpend);
+  const cpStatus = view?.cp_status;
+  const cpCap = view?.cp_cap ?? cpStatus?.cp_cap ?? 6;
+  const cpRegenPreview = view?.cp_regen_preview ?? cpStatus?.regen_preview ?? 0;
+  const plannedCoordCp = phaseKind === "planning" ? coordActions.reduce((acc, a) => acc + coordActionCost(a), 0) : 0;
+  const totalCpSpend = phaseKind === "planning" ? plannedCoordCp : emergencyCpSpend;
+  const remainingAfterSpend = Math.max(0, currentCp - totalCpSpend);
+  const cpPipCount = Math.max(cpCap, currentCp);
 
   const tutorialCompletedSteps = isTutorial
     ? evaluateTutorialProgress({
@@ -1940,21 +1951,70 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         </div>
 
         <div className="row">
-          {/* Prominent Brass-Framed CP Meter */}
-          <div className="cp-meter" aria-label={dict.cpFullLabel}>
-            <span className="cp-meter-label">{dict.cpFullLabel}</span>
-            <span className="cp-meter-value">{currentCp}</span>
-            <span className="cp-meter-max">/ {CP_MAX_CAP}</span>
-            <div className="cp-pips">
-              {Array.from({ length: CP_MAX_CAP }, (_, i) => {
-                let cls = "cp-pip";
-                if (i < remainingAfterSpend) cls += " filled";
-                else if (i < currentCp) cls += " spending";
-                return <span key={i} className={cls} />;
-              })}
-            </div>
-            {emergencyCpSpend > 0 && (
-              <span className="cp-spend-badge">-{emergencyCpSpend}</span>
+          {/* Prominent Brass-Framed Dynamic CP Meter */}
+          <div
+            className="cp-meter-wrap"
+            onMouseEnter={() => setCpPopoverOpen(true)}
+            onMouseLeave={() => setCpPopoverOpen(false)}
+          >
+            <button
+              type="button"
+              className="cp-meter"
+              aria-label={dict.cpFullLabel}
+              aria-expanded={cpPopoverOpen}
+              onClick={() => setCpPopoverOpen((v) => !v)}
+            >
+              <span className="cp-meter-label">{dict.cpFullLabel}</span>
+              <span className="cp-meter-value">{currentCp}</span>
+              <span className="cp-meter-max">/ {cpCap}</span>
+              <span className={`cp-regen-badge${cpRegenPreview === 0 ? " halted" : ""}`}>
+                +{cpRegenPreview}/T
+              </span>
+              <div className="cp-pips">
+                {Array.from({ length: cpPipCount }, (_, i) => {
+                  let cls = "cp-pip";
+                  if (i < remainingAfterSpend) cls += i >= cpCap ? " overcap" : " filled";
+                  else if (i < currentCp) cls += " spending";
+                  return <span key={i} className={cls} />;
+                })}
+              </div>
+              {totalCpSpend > 0 && (
+                <span className="cp-spend-badge">-{totalCpSpend}</span>
+              )}
+            </button>
+            {cpPopoverOpen && (
+              <div className="cp-meter-popover" role="tooltip">
+                <div className="cp-meter-popover-title">{dict.cpBreakdownTitle}</div>
+                <div className="cp-meter-popover-row">
+                  <span>{dict.cpNextTurnRegen}</span>
+                  <strong>+{cpRegenPreview}</strong>
+                </div>
+                <div className="cp-meter-popover-row">
+                  <span>
+                    {cpStatus?.flagship_alive === false
+                      ? dict.cpFlagshipSunk
+                      : cpStatus?.flagship_bridge_damaged
+                        ? dict.cpFlagshipBridgeHit
+                        : dict.cpFlagshipHealthy}
+                  </span>
+                </div>
+                {cpStatus?.flagship_has_radio && cpStatus.flagship_alive && !cpStatus.flagship_bridge_damaged && (
+                  <div className="cp-meter-popover-row" style={{ color: "#a7f3d0" }}>
+                    <span>{dict.cpRadioBonus}</span>
+                  </div>
+                )}
+                {cpStatus?.backup_radio_active && (
+                  <div className="cp-meter-popover-row" style={{ color: "#fde68a" }}>
+                    <span>{dict.cpBackupRadio}</span>
+                  </div>
+                )}
+                <div className="cp-meter-popover-row" style={{ marginTop: 3, borderTop: "1px solid rgba(255,255,255,0.12)", paddingTop: 3 }}>
+                  <span>{dict.cpIntelTurnCap}</span>
+                  <span>
+                    {cpStatus?.intel_cp_earned_turn ?? 0}/{cpStatus?.intel_cp_cap_turn ?? 2}
+                  </span>
+                </div>
+              </div>
             )}
           </div>
 
@@ -3133,19 +3193,28 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             {view && phaseKind === "planning" && (() => {
               const aliveFriendly = view.friendly_ships.filter((s) => s.alive && !s.disengaged);
               const firstEnemy = view.spotted_enemies[0] ?? null;
-              const coordUsedCp = coordActions.reduce((acc, a) => {
-                if ("EmergencyDcPush" in a) return acc + 1;
-                return acc + 2;
-              }, 0);
+              const coordUsedCp = coordActions.reduce((acc, a) => acc + coordActionCost(a), 0);
               const availCp = Math.max(0, (view.cp ?? 0) - coordUsedCp);
               const canEdit = !submittedWait;
+              const usedDcShips = new Set(
+                coordActions.flatMap((a) => ("EmergencyDcPush" in a ? [a.EmergencyDcPush.ship_id] : [])),
+              );
+              const usedConcShips = new Set(
+                coordActions.flatMap((a) => ("ConcentratedFire" in a ? a.ConcentratedFire.ship_ids : [])),
+              );
+              const usedWallShips = new Set(
+                coordActions.flatMap((a) => ("TorpedoWall" in a ? a.TorpedoWall.ship_ids : [])),
+              );
               const pushCoord = (action: CoordinatedAction) => {
                 setCoordActions((prev) => [...prev, action]);
                 if (isTutorial) {
                   setTutorialFlags((prev) => (prev.touchedCoord ? prev : { ...prev, touchedCoord: true }));
                 }
               };
-              const torpCapable = aliveFriendly.filter((s) => getShipTorpedoMounts(s).some((m) => m.loaded));
+              const concCandidates = aliveFriendly.filter((s) => !s.is_merchant && !usedConcShips.has(s.id));
+              const torpCapable = aliveFriendly.filter(
+                (s) => !usedWallShips.has(s.id) && getShipTorpedoMounts(s).some((m) => m.loaded),
+              );
               return (
                 <div
                   style={{
@@ -3165,12 +3234,24 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                     <button
                       className="btn btn-sm"
-                      disabled={!canEdit || availCp < 2 || !firstEnemy || aliveFriendly.length < 2}
+                      disabled={!canEdit || availCp < 1 || !selectedShip || usedDcShips.has(selectedShip.id)}
+                      onClick={() =>
+                        selectedShip &&
+                        pushCoord({
+                          EmergencyDcPush: { ship_id: selectedShip.id },
+                        })
+                      }
+                    >
+                      {dict.coordDcPush} (1 CP)
+                    </button>
+                    <button
+                      className="btn btn-sm"
+                      disabled={!canEdit || availCp < 2 || !firstEnemy || concCandidates.length < 2}
                       onClick={() =>
                         firstEnemy &&
                         pushCoord({
                           ConcentratedFire: {
-                            ship_ids: aliveFriendly.slice(0, 2).map((s) => s.id),
+                            ship_ids: concCandidates.slice(0, 2).map((s) => s.id),
                             target_ship_id: firstEnemy.id,
                           },
                         })
@@ -3180,7 +3261,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     </button>
                     <button
                       className="btn btn-sm"
-                      disabled={!canEdit || availCp < 2 || !firstEnemy || torpCapable.length < 2}
+                      disabled={!canEdit || availCp < 3 || !firstEnemy || torpCapable.length < 2}
                       onClick={() =>
                         firstEnemy &&
                         pushCoord({
@@ -3192,30 +3273,19 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         })
                       }
                     >
-                      {dict.coordTorpWall} (2 CP)
-                    </button>
-                    <button
-                      className="btn btn-sm"
-                      disabled={!canEdit || availCp < 1 || !selectedShip}
-                      onClick={() =>
-                        selectedShip &&
-                        pushCoord({
-                          EmergencyDcPush: { ship_id: selectedShip.id },
-                        })
-                      }
-                    >
-                      {dict.coordDcPush} (1 CP)
+                      {dict.coordTorpWall} (3 CP)
                     </button>
                   </div>
                   {coordActions.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginTop: 4 }}>
                       {coordActions.map((a, idx) => {
+                        const cost = coordActionCost(a);
                         const label =
                           "ConcentratedFire" in a
-                            ? dict.coordConcFire
+                            ? `${dict.coordConcFire} (${cost})`
                             : "TorpedoWall" in a
-                              ? dict.coordTorpWall
-                              : dict.coordDcPush;
+                              ? `${dict.coordTorpWall} (${cost})`
+                              : `${dict.coordDcPush} (${cost})`;
                         return (
                           <span key={idx} className="torp-slot-badge" style={{ color: "#134e4a", background: "#e6f8f4" }}>
                             {label}

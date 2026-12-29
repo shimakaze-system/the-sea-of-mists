@@ -362,4 +362,24 @@ export interface TranslationDict {
   coordConcFire: string;
   coordTorpWall: string;
   coordDcPush: string;
+  cpBreakdownTitle: string;
+  cpNextTurnRegen: string;
+  cpFlagshipHealthy: string;
+  cpFlagshipBridgeHit: string;
+  cpFlagshipSunk: string;
+  cpRadioBonus: string;
+  cpBackupRadio: string;
+  cpIntelTurnCap: string;
+  cpReasons: Record<
+    | "flagship_turn_regen"
+    | "flagship_radio_regen"
+    | "backup_radio_regen"
+    | "intel_spotting"
+    | "main_straddle"
+    | "enemy_sunk"
+    | "enemy_flagship_sunk"
+    | "coordinated_action"
+    | "emergency_order",
+    string
+  >;
 }

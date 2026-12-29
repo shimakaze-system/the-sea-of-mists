@@ -22,9 +22,11 @@ pub use engine::{BattleEngine, EngineSnapshot};
 pub use hex::{DepthLayer, Facing, FiringArc, Hex};
 pub use json::ToJson;
 pub use model::{
-    BattleState, CoordinatedAction, EmergencyAction, EmergencyOrder, GodView, InterruptTrigger,
-    LogEventPayload, Phase, PlayerView, PulseEvent, ScheduledTorpedo, ShipOrder, ShipState,
-    SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders, CP_CAP, CP_INITIAL, CP_PER_TURN,
+    BattleState, CoordinatedAction, CpChangeReason, CpStatusSummary, EmergencyAction,
+    EmergencyOrder, GodView, InterruptTrigger, LogEventPayload, Phase, PlayerView, PulseEvent,
+    ScheduledTorpedo, ShipOrder, ShipState, SpottedTorpedoView, Telegraph, TurnCmd, TurnOrders,
+    CP_BASE_CAP, CP_CAP, CP_INITIAL, CP_INTEL_REWARD_CAP_PER_TURN, CP_PER_TURN,
+    CP_RADIO_CAP_BONUS,
 };
 pub use refit::{
     iron_mist_sample_fleet, km_raider_squadron_fleet, mn_force_de_raid_fleet,
@@ -181,7 +183,7 @@ mod tests {
             }
         }
         assert_eq!(e1.view_for(0).to_json(), e2.view_for(0).to_json());
-        assert_eq!(e1.state.sides[0].cp, CP_CAP); // 3 + 2 = 5 (capped)
+        assert_eq!(e1.state.sides[0].cp, CP_INITIAL + 1); // 3 + 1 healthy flagship regen = 4
     }
 
     #[test]
@@ -742,6 +744,7 @@ mod tests {
             multi_ship_penalty: 0.0,
             target_speed_hex: 0,
             shell_pref: crate::combat::ShellPreference::PreferAP,
+            concentrated_fire: false,
         };
         for _ in 0..200 {
             let res = crate::combat::resolve_shell(&mut rng, g102, &ctx);
@@ -1375,7 +1378,7 @@ mod tests {
         let reg = DataRegistry::load_default().unwrap();
         let blue = vec![
             ShipBlueprintConfig::stock("HMS 訓練旗艦", "bb_queen_elizabeth")
-                .with_equipment(&["met_station", "anti_flash", "star_shells"])
+                .with_equipment(&["met_station", "fleet_radio", "star_shells"])
                 .as_flagship(),
             ShipBlueprintConfig::stock("妙高型教學巡洋艦", "ca_myoko")
                 .with_equipment(&["floatplane_rig", "star_shells"]),
@@ -1621,6 +1624,7 @@ mod tests {
             multi_ship_penalty: 0.0,
             target_speed_hex: 2,
             shell_pref: ShellPreference::Auto,
+            concentrated_fire: false,
         };
         // 203mm penetrates CA belt at 8 hexes -> AP
         assert_eq!(select_shell_for_context(gun_203, &base_ctx), ShellType::AP);
@@ -2257,6 +2261,193 @@ mod tests {
                     if *ship_id == mn_cl_id && cause == "flooding"
             )),
             "victim must see its own EOT flooding sinking"
+        );
+    }
+
+    #[test]
+    fn cp_rework_flagship_radio_and_backup_rules() {
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![
+            ShipBlueprintConfig::stock("BB Flag", "bb_queen_elizabeth")
+                .with_equipment(&["fleet_radio"])
+                .as_flagship(),
+            ShipBlueprintConfig::stock("CL Backup1", "cl_emerald")
+                .with_equipment(&["fleet_radio"]),
+            ShipBlueprintConfig::stock("CL Backup2", "cl_emerald")
+                .with_equipment(&["fleet_radio"]),
+            ShipBlueprintConfig::stock("DD Screen", "dd_v_and_w"),
+        ];
+        let red = vec![
+            ShipBlueprintConfig::stock("Red BB", "bb_nagato").as_flagship(),
+            ShipBlueprintConfig::stock("Red DD", "dd_fubuki"),
+        ];
+        let mut eng = BattleEngine::new(reg, "meeting", &blue, &red, 77).unwrap();
+
+        // Healthy flagship + fleet_radio => cap 8, regen 2; Red healthy flagship w/o radio => cap 6, regen 1
+        let st_b = eng.cp_status_for_side(0);
+        assert_eq!(st_b.cp_cap, CP_BASE_CAP + CP_RADIO_CAP_BONUS);
+        assert_eq!(st_b.regen_preview, 2);
+        assert!(st_b.flagship_alive && !st_b.flagship_bridge_damaged && st_b.flagship_has_radio);
+        assert!(!st_b.backup_radio_active);
+
+        let st_r = eng.cp_status_for_side(1);
+        assert_eq!(st_r.cp_cap, CP_BASE_CAP);
+        assert_eq!(st_r.regen_preview, 1);
+
+        // One turn passes: blue 3 + 2 = 5, red 3 + 1 = 4
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        run_one_turn(&mut eng);
+        assert_eq!(eng.state.sides[0].cp, 5);
+        assert_eq!(eng.state.sides[1].cp, 4);
+
+        // Bridge damage on Blue flagship drops cap to 6 and activates backup radio (+1/turn, no stacking)
+        let b_flag_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.is_flagship).unwrap();
+        eng.state.ships[b_flag_idx].fc_damage_turns = 2;
+        let st_b_dmg = eng.cp_status_for_side(0);
+        assert_eq!(st_b_dmg.cp_cap, CP_BASE_CAP);
+        assert!(st_b_dmg.flagship_bridge_damaged);
+        assert!(st_b_dmg.backup_radio_active);
+        assert_eq!(st_b_dmg.regen_preview, 1);
+
+        // Over-cap CP is preserved (not deducted) when cap falls from 8 -> 6
+        eng.state.sides[0].cp = 7;
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert_eq!(eng.state.sides[0].cp, 7, "existing CP above lowered cap must be preserved");
+
+        // Sink Blue flagship (no flagship transfer) and sink Red flagship (no radio backup => 0 regen)
+        let b_flag_id = eng.state.ships[b_flag_idx].id;
+        eng.state.ships[b_flag_idx].alive = false;
+        assert!(
+            !eng.state.ships.iter().any(|s| s.side == 0 && s.is_flagship && s.alive),
+            "flagship must not transfer upon sinking"
+        );
+        let st_b_sunk = eng.cp_status_for_side(0);
+        assert!(!st_b_sunk.flagship_alive);
+        assert!(st_b_sunk.backup_radio_active);
+        assert_eq!(st_b_sunk.regen_preview, 1);
+
+        let r_flag_idx = eng.state.ships.iter().position(|s| s.side == 1 && s.is_flagship).unwrap();
+        eng.state.ships[r_flag_idx].alive = false;
+        let st_r_sunk = eng.cp_status_for_side(1);
+        assert!(!st_r_sunk.flagship_alive);
+        assert!(!st_r_sunk.backup_radio_active);
+        assert_eq!(st_r_sunk.regen_preview, 0);
+
+        let red_cp_before = eng.state.sides[1].cp;
+        eng.state.phase = Phase::EndOfTurn;
+        eng.step().unwrap();
+        assert_eq!(eng.state.sides[1].cp, red_cp_before);
+        assert_ne!(b_flag_id, eng.state.ships[r_flag_idx].id);
+    }
+
+    #[test]
+    fn cp_rework_rewards_coordinated_actions_and_fow_isolation() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            91,
+        )
+        .unwrap();
+
+        // Tiered costs check
+        assert_eq!(CoordinatedAction::EmergencyDcPush { ship_id: 1 }.cp_cost(), 1);
+        assert_eq!(
+            CoordinatedAction::ConcentratedFire {
+                ship_ids: vec![1, 2],
+                target_ship_id: 5
+            }
+            .cp_cost(),
+            2
+        );
+        assert_eq!(
+            CoordinatedAction::TorpedoWall {
+                ship_ids: vec![1, 2],
+                target_ship_id: 5,
+                pulse: 2
+            }
+            .cp_cost(),
+            3
+        );
+
+        // Intel reward capped at +2/turn, while EnemySunk (+2) & EnemyFlagshipSunk (+3) bypass intel cap
+        eng.state.sides[0].cp = 0;
+        eng.state.sides[0].intel_cp_earned_turn = 0;
+        eng.grant_cp_with_reason(1, 0, 1, CpChangeReason::IntelSpotting, true);
+        eng.grant_cp_with_reason(1, 0, 1, CpChangeReason::MainStraddle, true);
+        eng.grant_cp_with_reason(1, 0, 1, CpChangeReason::IntelSpotting, true);
+        assert_eq!(eng.state.sides[0].cp, 2, "intel+straddle capped at +2 per turn");
+
+        let red_dd_id = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == 1 && !s.is_flagship)
+            .unwrap()
+            .id;
+        let red_flag_id = eng
+            .state
+            .ships
+            .iter()
+            .find(|s| s.side == 1 && s.is_flagship)
+            .unwrap()
+            .id;
+        eng.award_sink_cp_for_ship(2, red_dd_id);
+        assert_eq!(eng.state.sides[0].cp, 4, "sinking enemy warship grants +2 CP bypassing intel cap");
+        eng.state.sides[0].cp = 2;
+        eng.award_sink_cp_for_ship(3, red_flag_id);
+        assert_eq!(eng.state.sides[0].cp, 5, "sinking enemy flagship grants +3 CP");
+
+        // FoW isolation: Blue's cp_changed events never appear in Red's view_for(1)
+        assert!(
+            eng.view_for(0).events.iter().any(|e| matches!(e.payload, Some(LogEventPayload::CpChanged { side: 0, .. }))),
+            "blue must see its own cp_changed logs"
+        );
+        assert!(
+            eng.view_for(1).events.iter().all(|e| !matches!(e.payload, Some(LogEventPayload::CpChanged { side: 0, .. }))),
+            "red must never see blue's cp_changed logs"
+        );
+
+        // EmergencyDcPush (1 CP) extinguishes 1 fire stack immediately & boosts EoT DC; dedup blocks double-use
+        let blue_bb_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB).unwrap();
+        let blue_ca_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA).unwrap();
+        let blue_bb_id = eng.state.ships[blue_bb_idx].id;
+        let blue_ca_id = eng.state.ships[blue_ca_idx].id;
+        let target_id = red_dd_id;
+
+        eng.state.ships[blue_bb_idx].fire_stacks = 2;
+        eng.state.ships[blue_bb_idx].straddle_target = Some(target_id);
+        eng.state.ships[blue_bb_idx].straddle_bonus = 0.12;
+        eng.state.ships[blue_ca_idx].straddle_bonus = 0.0;
+        eng.state.sides[0].cp = 5;
+
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![],
+                coordinated_actions: vec![
+                    CoordinatedAction::EmergencyDcPush { ship_id: blue_bb_id },
+                    CoordinatedAction::EmergencyDcPush { ship_id: blue_bb_id }, // duplicate same-kind ignored
+                    CoordinatedAction::ConcentratedFire {
+                        ship_ids: vec![blue_bb_id, blue_ca_id],
+                        target_ship_id: target_id,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+
+        assert_eq!(eng.state.sides[0].cp, 2, "5 - 1 (DC) - 2 (ConcFire) = 2");
+        assert_eq!(eng.state.ships[blue_bb_idx].fire_stacks, 1, "DC Push immediately removes 1 fire stack");
+        assert!(eng.state.ships[blue_bb_idx].dc_boost_this_turn);
+        assert!(
+            (eng.state.ships[blue_ca_idx].straddle_bonus - 0.12).abs() < 1e-6,
+            "ConcentratedFire shares highest straddle bonus across participants"
         );
     }
 }

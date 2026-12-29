@@ -68,6 +68,8 @@ const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "ship_sunk", ship_id: 1, ship_class: "BB", cause: "fire" },
   { type: "ship_sunk", ship_id: 12, ship_class: "CL", cause: "shockwave" },
   { type: "ship_sunk", ship_id: 99, ship_class: null, cause: "" },
+  { type: "cp_changed", side: 0, delta: 2, cp_after: 5, cp_cap: 8, reason: "flagship_radio_regen" },
+  { type: "cp_changed", side: 0, delta: -3, cp_after: 2, cp_cap: 8, reason: "coordinated_action" },
 ];
 
 function wrap(payload: LogEventPayload): PulseEvent {
@@ -199,5 +201,18 @@ describe("formatPulseEvent structured combat logs", () => {
         wrap({ type: "emergency_order", side: 0, ship_id: 1, action: "PopSmoke", cp_cost: 1 }),
       ),
     ).toBe("order");
+    expect(
+      getPulseEventTone(
+        wrap({ type: "cp_changed", side: 0, delta: 1, cp_after: 4, cp_cap: 6, reason: "intel_spotting" }),
+      ),
+    ).toBe("order");
+    expect(
+      formatPulseEvent(
+        DICTS["zh-TW"],
+        wrap({ type: "cp_changed", side: 0, delta: 2, cp_after: 5, cp_cap: 8, reason: "flagship_radio_regen" }),
+        FRIENDLY,
+        ENEMIES,
+      ),
+    ).toBe("指揮點 +2（旗艦與電台產出，目前 5/8）");
   });
 });

@@ -112,6 +112,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
       return "torpedo";
     case "emergency_order":
     case "formation_detached":
+    case "cp_changed":
       return "order";
     default:
       return "info";
@@ -273,6 +274,16 @@ export function formatPulseEvent(
                     ? dict.logEvents.ship_sunk_shockwave
                     : dict.logEvents.ship_sunk;
       return interpolate(tmpl, { ship: shipLabel });
+    }
+    case "cp_changed": {
+      const signed = p.delta >= 0 ? `+${p.delta}` : String(p.delta);
+      const reason = dict.cpReasons[p.reason] ?? p.reason;
+      return interpolate(dict.logEvents.cp_changed, {
+        delta: signed,
+        reason,
+        cp: p.cp_after,
+        cap: p.cp_cap,
+      });
     }
   }
 }

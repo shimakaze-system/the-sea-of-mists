@@ -10,7 +10,7 @@ export const TUTORIAL_BLUE_FLEET: ShipBlueprintConfig[] = [
     main_gun_override: null,
     belt_delta_mm: 0,
     deck_delta_mm: 0,
-    equipment_ids: ["met_station", "anti_flash", "star_shells"],
+    equipment_ids: ["met_station", "fleet_radio", "star_shells"],
     flagship: true,
   },
   {

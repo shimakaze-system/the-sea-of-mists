@@ -55,3 +55,10 @@ name = "强化防雷隔舱 / 凸起"
 tp_cost = 45
 allowed_classes = ["BB", "BC", "CV"]
 effect = "torpedo_bulge"
+
+[[equipment]]
+id = "fleet_radio"
+name = "舰队旗舰电台"
+tp_cost = 35
+allowed_classes = ["BB", "BC", "CV", "CA", "CL"]
+effect = "fleet_flagship_radio"
