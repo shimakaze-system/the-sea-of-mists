@@ -101,6 +101,8 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "magazine_detonation":
     case "ship_sunk":
     case "air_shot_down_by_aa":
+    case "air_damaged_by_aa":
+    case "flight_lost":
     case "fighter_shot_down_flight":
     case "turret_damaged":
     case "secondary_damaged":
@@ -115,6 +117,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "formation_detached":
     case "cp_changed":
     case "coordinated_action_executed":
+    case "flight_launched":
       return "order";
     default:
       return "info";
@@ -220,15 +223,64 @@ export function formatPulseEvent(
         },
       );
     case "air_shot_down_by_aa":
-      return interpolate(dict.logEvents.air_shot_down_by_aa, {
-        flight: p.flight_id,
-        target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
-      });
+      return interpolate(
+        p.is_floatplane ? dict.logEvents.floatplane_shot_down_by_aa : dict.logEvents.air_shot_down_by_aa,
+        {
+          flight: p.flight_id,
+          target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
+        },
+      );
+    case "air_damaged_by_aa":
+      return interpolate(
+        p.is_floatplane ? dict.logEvents.floatplane_damaged_by_aa : dict.logEvents.air_damaged_by_aa,
+        {
+          flight: p.flight_id,
+          target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
+        },
+      );
     case "air_repelled_by_aa":
       return interpolate(dict.logEvents.air_repelled_by_aa, {
         flight: p.flight_id,
         target: resolveShipLabel(dict, p.target_ship_id, friendlyShips, spottedEnemies),
       });
+    case "flight_launched": {
+      const missionLabel =
+        p.mission_kind === "spotting"
+          ? dict.airMissionNameSpotting
+          : p.mission_kind === "cap"
+            ? dict.airMissionNameCap
+            : p.mission_kind === "strike"
+              ? dict.airMissionNameStrike
+              : dict.airMissionNameRecon;
+      return interpolate(
+        p.is_floatplane ? dict.logEvents.floatplane_launched : dict.logEvents.flight_launched,
+        {
+          ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+          flight: p.flight_id,
+          mission: missionLabel,
+        },
+      );
+    }
+    case "flight_recovered":
+      return interpolate(
+        p.is_floatplane ? dict.logEvents.floatplane_recovered : dict.logEvents.flight_recovered,
+        {
+          ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+          flight: p.flight_id,
+        },
+      );
+    case "flight_lost": {
+      const tpl =
+        p.reason === "heavy_fire"
+          ? dict.logEvents.flight_lost_heavy_fire
+          : p.reason === "weather"
+            ? dict.logEvents.flight_lost_weather
+            : dict.logEvents.flight_lost_no_home;
+      return interpolate(tpl, {
+        flight: p.flight_id,
+        ship: p.ship_id != null ? resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies) : "",
+      });
+    }
     case "fighter_shot_down_flight":
       return interpolate(dict.logEvents.fighter_shot_down_flight, {
         fighter: p.fighter_id,

@@ -254,6 +254,8 @@ pub struct HullDef {
     pub torpedo_mounts: Vec<TorpedoMountSpec>,
     pub aa_rating: f64,
     pub floatplanes: u8,
+    #[serde(default)]
+    pub catapults: u8,
     pub carrier_recon_flights: u8,
     pub carrier_torpedo_flights: u8,
     pub carrier_fighter_flights: u8,
@@ -446,6 +448,7 @@ impl DataRegistry {
                 )?,
                 aa_rating: req_f64(t, "aa_rating")?,
                 floatplanes: req_u8(t, "floatplanes")?,
+                catapults: opt_u8(t, "catapults", u8::from(req_u8(t, "floatplanes")? > 0))?,
                 carrier_recon_flights: req_u8(t, "carrier_recon_flights")?,
                 carrier_torpedo_flights: req_u8(t, "carrier_torpedo_flights")?,
                 carrier_fighter_flights: req_u8(t, "carrier_fighter_flights")?,

@@ -171,22 +171,56 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             }
         }
 
-        if ship.recon_flights_left > 0 || ship.floatplanes_left > 0 {
-            if ship.design.hull.ship_class == ShipClass::CV {
-                let headwind = view.wind_dir.opposite();
-                if ship.facing.angle_diff_deg(headwind) <= 60 {
-                    ord.launch_air = Some(AirMission::SectorRecon { center: obj });
-                } else if ship.can_turn_now() {
-                    let wdiff = ship.facing.diff_to(headwind);
-                    ord.turn = if wdiff > 0 {
-                        TurnCmd::Right
+        if ship.design.hull.ship_class == ShipClass::CV {
+            let eff_tel = ord.telegraph.unwrap_or(ship.telegraph);
+            let can_cv_launch = ship.flight_deck_damaged_turns == 0
+                && ship.fire_stacks < 2
+                && !ship.smoke_active
+                && !ship.turned_sharply_this_turn
+                && ship.pending_turn.is_none()
+                && matches!(ord.turn, TurnCmd::None)
+                && matches!(eff_tel, Telegraph::Half | Telegraph::Full);
+            if can_cv_launch {
+                let flagship_id = view
+                    .friendly_ships
+                    .iter()
+                    .find(|s| s.is_flagship && s.alive && !s.disengaged && !s.is_merchant)
+                    .map(|s| s.id)
+                    .unwrap_or(ship.id);
+                let mission = if ship.torpedo_flights_left > 0 {
+                    nearest.map(|(eid, _)| AirMission::TorpedoHarassment { target_ship_id: eid })
+                } else if ship.recon_flights_left > 0 {
+                    if let Some((eid, _)) = nearest {
+                        Some(AirMission::ArtillerySpotting {
+                            target_ship_id: eid,
+                            spot_for_ship_id: Some(flagship_id),
+                        })
                     } else {
-                        TurnCmd::Left
-                    };
+                        Some(AirMission::SectorRecon { center: obj })
+                    }
+                } else if ship.fighter_flights_left > 0 {
+                    Some(AirMission::FighterIntercept { center: obj })
+                } else {
+                    None
+                };
+                if let Some(m) = mission {
+                    ord.launch_air_missions.push(m);
+                }
+            }
+        } else if ship.floatplanes_left > 0 {
+            let mission = if let Some((eid, _)) = nearest {
+                if ord.primary_target.is_some() {
+                    AirMission::ArtillerySpotting {
+                        target_ship_id: eid,
+                        spot_for_ship_id: Some(ship.id),
+                    }
+                } else {
+                    AirMission::SectorRecon { center: obj }
                 }
             } else {
-                ord.launch_air = Some(AirMission::SectorRecon { center: obj });
-            }
+                AirMission::SectorRecon { center: obj }
+            };
+            ord.launch_air_missions.push(mission);
         }
 
         ship_orders.push(ord);

@@ -164,6 +164,7 @@ export interface HullDef {
   torpedo_mounts?: TorpedoMountSpec[];
   aa_rating: number;
   floatplanes: number;
+  catapults?: number;
   carrier_recon_flights: number;
   carrier_torpedo_flights: number;
   carrier_fighter_flights: number;
@@ -228,6 +229,7 @@ export interface ValidatedShipDesign {
   has_anti_flash_upgrade: boolean;
   has_torpedo_bulge: boolean;
   floatplanes: number;
+  catapults?: number;
   smoke_charges: number;
   extra_smoke_duration: number;
   has_met_station: boolean;
@@ -276,7 +278,7 @@ export interface BallisticsResult {
 export type AirKind = "Recon" | "Fighter" | "Torpedo";
 export type AirMission =
   | { SectorRecon: { center: Hex } }
-  | { ArtillerySpotting: { target_ship_id: number } }
+  | { ArtillerySpotting: { target_ship_id: number; spot_for_ship_id?: number | null } }
   | { FighterIntercept: { center: Hex } }
   | { TorpedoHarassment: { target_ship_id: number } }
   | "ReturnToCarrier";
@@ -294,6 +296,8 @@ export interface AirFlight {
   endurance_turns: number;
   mission: AirMission;
   strength: number;
+  max_strength?: number;
+  waiting_heavy_fire_recovery?: boolean;
   torpedo_loaded: boolean;
   active: boolean;
 }
@@ -385,12 +389,14 @@ export interface ShipState {
   torpedo_flights_left: number;
   fighter_flights_left: number;
   rearming_flights: [AirKind, number][];
+  rearming_floatplanes?: number[];
   dc_priority: DcPriority;
   dc_boost_this_turn: boolean;
   concentrated_fire_this_turn: boolean;
   concentrated_fire_group_id?: number | null;
   emergency_used_pulse?: number | null;
   emergency_telegraph_used_turn?: boolean;
+  turned_sharply_this_turn?: boolean;
 }
 
 export interface SpottedEnemyView {
@@ -444,8 +450,12 @@ export type LogEventPayload =
     }
   | { type: "turret_damaged"; ship_id: number; turret_label: string; destroyed: boolean }
   | { type: "secondary_damaged"; ship_id: number; side: TorpedoSide; destroyed: boolean }
-  | { type: "air_shot_down_by_aa"; flight_id: number; target_ship_id: number }
-  | { type: "air_repelled_by_aa"; flight_id: number; target_ship_id: number }
+  | { type: "air_shot_down_by_aa"; flight_id: number; target_ship_id: number; is_floatplane?: boolean }
+  | { type: "air_damaged_by_aa"; flight_id: number; target_ship_id: number; is_floatplane?: boolean }
+  | { type: "air_repelled_by_aa"; flight_id: number; target_ship_id: number; is_floatplane?: boolean }
+  | { type: "flight_launched"; ship_id: number; flight_id: number; is_floatplane: boolean; mission_kind: string }
+  | { type: "flight_recovered"; ship_id: number; flight_id: number; is_floatplane: boolean }
+  | { type: "flight_lost"; ship_id?: number | null; flight_id: number; is_floatplane: boolean; reason: string }
   | { type: "fighter_shot_down_flight"; fighter_id: number; target_flight_id: number }
   | { type: "fighter_drove_off_flight"; fighter_id: number; target_flight_id: number }
   | {
@@ -550,6 +560,16 @@ export interface SpottedTorpedoView {
   trail?: Hex[];
 }
 
+export interface SpottedEnemyFlightView {
+  id: number;
+  pos: Hex;
+  is_floatplane: boolean;
+  kind: AirKind;
+  strength: number;
+  max_strength: number;
+  heading_to?: Hex | null;
+}
+
 export interface PlayerView {
   side: number;
   turn: number;
@@ -573,6 +593,7 @@ export interface PlayerView {
   friendly_flights: AirFlight[];
   friendly_torpedoes?: TorpedoSpread[];
   spotted_enemies: SpottedEnemyView[];
+  spotted_enemy_flights?: SpottedEnemyFlightView[];
   contact_cues: ContactCueView[];
   spotted_enemy_torpedoes: [number, Hex, number][];
   spotted_torpedo_details?: SpottedTorpedoView[];
@@ -624,6 +645,7 @@ export interface ShipOrder {
   follow_leader_id?: number | null | undefined;
   dc_priority?: DcPriority | null;
   launch_air?: AirMission | null;
+  launch_air_missions?: AirMission[];
   fire_star_shell?: Hex | null;
 }
 

@@ -17,10 +17,18 @@ pub enum AirKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AirMission {
     SectorRecon { center: Hex },
-    ArtillerySpotting { target_ship_id: u32 },
+    ArtillerySpotting {
+        target_ship_id: u32,
+        #[serde(default)]
+        spot_for_ship_id: Option<u32>,
+    },
     FighterIntercept { center: Hex },
     TorpedoHarassment { target_ship_id: u32 },
     ReturnToCarrier,
+}
+
+fn default_flight_max_strength() -> u8 {
+    3
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -36,7 +44,11 @@ pub struct AirFlight {
     pub recon_radius: u32,
     pub endurance_turns: u8,
     pub mission: AirMission,
-    pub strength: u8, // 1..=4 biplanes
+    pub strength: u8, // floatplanes: 1..=2 HP, carrier flights: 1..=3 biplanes
+    #[serde(default = "default_flight_max_strength")]
+    pub max_strength: u8,
+    #[serde(default)]
+    pub waiting_heavy_fire_recovery: bool,
     pub torpedo_loaded: bool,
     pub active: bool,
 }
@@ -56,6 +68,37 @@ impl AirFlight {
             return false;
         }
         true
+    }
+
+    /// Returns `(target_ship_id, beneficiary_ship_id)` when this flight is actively performing artillery spotting.
+    pub fn active_artillery_spot(&self) -> Option<(u32, u32)> {
+        if !self.active {
+            return None;
+        }
+        match self.mission {
+            AirMission::ArtillerySpotting {
+                target_ship_id,
+                spot_for_ship_id,
+            } => {
+                let beneficiary = if self.is_floatplane {
+                    self.home_ship_id
+                } else {
+                    spot_for_ship_id.unwrap_or(self.home_ship_id)
+                };
+                Some((target_ship_id, beneficiary))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn mission_tag(&self) -> &'static str {
+        match self.mission {
+            AirMission::SectorRecon { .. } => "recon",
+            AirMission::ArtillerySpotting { .. } => "spotting",
+            AirMission::FighterIntercept { .. } => "cap",
+            AirMission::TorpedoHarassment { .. } => "strike",
+            AirMission::ReturnToCarrier => "rtb",
+        }
     }
 
     /// Number of hexes this flight advances on sub-pulse `pulse` (`1..=6`), honoring `speed_hex_per_turn`.
