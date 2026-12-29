@@ -28,20 +28,25 @@ import type {
   TurnOrders,
   UserProfile,
 } from "@som/protocol";
-import { broadsideSideForDir12 } from "../canvas/hexMath";
+import { broadsideSideForDir12, hexDistance, hexToOffset } from "../canvas/hexMath";
 import {
   HexCanvas,
   type CanvasInteractionMode,
+  type CommittedCoordOverlay,
   type CommittedMovePath,
   type CommittedTorpedoPreview,
+  type CoordDraftOverlay,
   type CursorTooltipContext,
   type GunSalvoVfx,
   type HighlightedTarget,
   type TorpedoAimOrigin,
 } from "../canvas/HexCanvas";
 import {
+  COORD_CHAIN_MAX_DIST,
+  areShipsChainConnected,
   canMountFireDir12,
   collectVisibleTorpedoes,
+  computeCoordTorpedoWallPreview,
   computeEmergencyOptions,
   computeEmergencyPreview,
   computePredictedTracks,
@@ -50,6 +55,7 @@ import {
   emergencyActionCpCost,
   estimateGunneryHit,
   findShipTorpedoDef,
+  getChainReachableShipIds,
   getNextTelegraphDown,
   getNextTelegraphUp,
   getPredictedLaunchPose,
@@ -101,7 +107,7 @@ interface PhaseInfo {
 function coordActionCost(a: CoordinatedAction): number {
   if ("EmergencyDcPush" in a) return 1;
   if ("ConcentratedFire" in a) return 2;
-  return 3;
+  return 2;
 }
 const LOG_AUTO_HIDE_MS = 6000;
 
@@ -129,6 +135,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [selectedShipId, setSelectedShipId] = useState<number | null>(null);
   const [shipOrders, setShipOrders] = useState<Record<number, ShipOrder>>({});
   const [coordActions, setCoordActions] = useState<CoordinatedAction[]>([]);
+  const [coordDraft, setCoordDraft] = useState<{
+    kind: "conc_fire" | "torp_wall";
+    shipIds: number[];
+    targetEnemyId: number | null;
+    targetHex: Hex | null;
+    pulse: number;
+    speedSetting: TorpedoSpeedSetting;
+  } | null>(null);
   const [emergencyOrders, setEmergencyOrders] = useState<Record<number, EmergencyAction>>({});
   const [cpPopoverOpen, setCpPopoverOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -210,6 +224,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   });
   const torpBarDrag = useDraggable<HTMLDivElement>({
     boundsRef: canvasFrameRef,
+    margin: 6,
+  });
+  const coordBarDrag = useDraggable<HTMLDivElement>({
+    boundsRef: canvasFrameRef,
+    resetKey: coordDraft?.kind ?? null,
     margin: 6,
   });
 
@@ -429,6 +448,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         setSubmittedWait(false);
         setShipOrders({});
         setCoordActions([]);
+        setCoordDraft(null);
         setSelectedTorpMountId(null);
         setEmergencyOrders({});
         setInterruptMenuShipId(null);
@@ -493,6 +513,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       setRoomTitle(isTutorial ? dict.tutorialBannerTitle : dict.localPveBadge);
       setShipOrders({});
       setCoordActions([]);
+      setCoordDraft(null);
       setSelectedTorpMountId(null);
       setEmergencyOrders({});
       setPhaseKind("planning");
@@ -604,6 +625,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           setSubmittedWait(false);
           setShipOrders({});
           setCoordActions([]);
+          setCoordDraft(null);
           setSelectedTorpMountId(null);
           setEmergencyOrders({});
           setInterruptMenuShipId(null);
@@ -731,6 +753,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const handleSubmitOrders = () => {
     setError(null);
     setPlanningAimMode("move");
+    setCoordDraft(null);
     if (isTutorial) {
       setTutorialFlags((prev) => (prev.submittedTurn ? prev : { ...prev, submittedTurn: true }));
     }
@@ -1112,7 +1135,158 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return list;
   }, [view, phaseKind, emergencyOrders, hoveredEmergencyAction, pulseNum, catalog]);
 
+  const { lockedDcShips, lockedConcShips, lockedWallShips } = useMemo(() => {
+    const dc = new Set<number>();
+    const conc = new Set<number>();
+    const wall = new Set<number>();
+    for (const a of coordActions) {
+      if ("EmergencyDcPush" in a) {
+        dc.add(a.EmergencyDcPush.ship_id);
+      } else if ("ConcentratedFire" in a) {
+        for (const id of a.ConcentratedFire.ship_ids) conc.add(id);
+      } else if ("TorpedoWall" in a) {
+        for (const id of a.TorpedoWall.ship_ids) wall.add(id);
+      }
+    }
+    return { lockedDcShips: dc, lockedConcShips: conc, lockedWallShips: wall };
+  }, [coordActions]);
+
+  const shipLockBadges = useMemo(() => {
+    const map: Record<number, string[]> = {};
+    const push = (id: number, label: string) => {
+      if (!map[id]) map[id] = [];
+      if (!map[id].includes(label)) map[id].push(label);
+    };
+    if (phaseKind === "planning") {
+      lockedDcShips.forEach((id) => push(id, dict.coordBadgeDc));
+      lockedConcShips.forEach((id) => push(id, dict.coordBadgeConc));
+      lockedWallShips.forEach((id) => push(id, dict.coordBadgeWall));
+    }
+    for (const s of view?.friendly_ships ?? []) {
+      if (!s.alive || s.disengaged) continue;
+      if (s.dc_boost_this_turn) push(s.id, dict.coordBadgeDc);
+      if (s.concentrated_fire_this_turn) push(s.id, dict.coordBadgeConc);
+    }
+    return map;
+  }, [phaseKind, lockedDcShips, lockedConcShips, lockedWallShips, view, dict.coordBadgeDc, dict.coordBadgeConc, dict.coordBadgeWall]);
+
+  const coordDraftCandidates = useMemo(() => {
+    if (!view || !coordDraft) return [];
+    const alive = view.friendly_ships.filter((s) => s.alive && !s.disengaged && s.fire_stacks < 4);
+    if (coordDraft.kind === "conc_fire") {
+      return alive.filter((s) => {
+        if (s.is_merchant || lockedDcShips.has(s.id) || lockedConcShips.has(s.id)) return false;
+        const turrets = getShipMainTurrets(s);
+        return turrets.length === 0 || turrets.some((t) => (t.status ?? "Operational") === "Operational");
+      });
+    }
+    return alive.filter((s) => {
+      if (lockedWallShips.has(s.id)) return false;
+      if (s.torpedo_salvos_left <= 0 || !s.design.hull.torpedo_id) return false;
+      const mounts = getShipTorpedoMounts(s);
+      return mounts.length === 0 || mounts.some((m) => m.loaded);
+    });
+  }, [view, coordDraft, lockedDcShips, lockedConcShips, lockedWallShips]);
+
+  const coordDraftWallPreviews = useMemo(() => {
+    if (!view || !coordDraft || coordDraft.kind !== "torp_wall") return [];
+    const ships = coordDraft.shipIds
+      .map((id) => view.friendly_ships.find((s) => s.id === id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && s.alive && !s.disengaged));
+    if (ships.length === 0) return [];
+    const targetShip = coordDraft.targetEnemyId
+      ? view.spotted_enemies.find((e) => e.id === coordDraft.targetEnemyId) ?? null
+      : null;
+    if (!targetShip && !coordDraft.targetHex) return [];
+    return computeCoordTorpedoWallPreview({
+      ships,
+      shipOrders,
+      catalog,
+      launchPulse: coordDraft.pulse,
+      speedSetting: coordDraft.speedSetting,
+      targetShip,
+      targetHex: targetShip ? null : coordDraft.targetHex,
+      mapWidth: view.map_width,
+      mapHeight: view.map_height,
+    });
+  }, [view, coordDraft, shipOrders, catalog]);
+
+  const coordDraftOverlay = useMemo((): CoordDraftOverlay | null => {
+    if (!view || phaseKind !== "planning" || !coordDraft) return null;
+    const selectedShips = coordDraft.shipIds
+      .map((id) => view.friendly_ships.find((s) => s.id === id))
+      .filter((s): s is NonNullable<typeof s> => Boolean(s && s.alive && !s.disengaged));
+    const reachableSet = getChainReachableShipIds(
+      selectedShips,
+      coordDraftCandidates,
+      COORD_CHAIN_MAX_DIST,
+    );
+    return {
+      kind: coordDraft.kind,
+      selectedShipIds: coordDraft.shipIds,
+      reachableShipIds: Array.from(reachableSet),
+      targetEnemyId: coordDraft.targetEnemyId,
+      targetHex: coordDraft.targetHex,
+      wallPreviews: coordDraftWallPreviews,
+    };
+  }, [view, phaseKind, coordDraft, coordDraftCandidates, coordDraftWallPreviews]);
+
+  const committedCoordOverlays = useMemo((): CommittedCoordOverlay[] => {
+    if (!view || phaseKind !== "planning" || coordActions.length === 0) return [];
+    const list: CommittedCoordOverlay[] = [];
+    for (const a of coordActions) {
+      if ("EmergencyDcPush" in a) {
+        list.push({
+          kind: "dc_push",
+          shipIds: [a.EmergencyDcPush.ship_id],
+          targetEnemyId: null,
+          targetHex: null,
+        });
+      } else if ("ConcentratedFire" in a) {
+        list.push({
+          kind: "conc_fire",
+          shipIds: a.ConcentratedFire.ship_ids,
+          targetEnemyId: a.ConcentratedFire.target_ship_id,
+          targetHex: null,
+        });
+      } else if ("TorpedoWall" in a) {
+        const ships = a.TorpedoWall.ship_ids
+          .map((id) => view.friendly_ships.find((s) => s.id === id))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s && s.alive && !s.disengaged));
+        const targetShip = a.TorpedoWall.target_ship_id != null
+          ? view.spotted_enemies.find((e) => e.id === a.TorpedoWall.target_ship_id) ?? null
+          : null;
+        const targetHex = targetShip ? null : (a.TorpedoWall.target_hex ?? null);
+        const wallPreviews =
+          ships.length > 0 && (targetShip || targetHex)
+            ? computeCoordTorpedoWallPreview({
+                ships,
+                shipOrders,
+                catalog,
+                launchPulse: a.TorpedoWall.pulse,
+                speedSetting: a.TorpedoWall.speed_setting ?? "Standard",
+                targetShip,
+                targetHex,
+                mapWidth: view.map_width,
+                mapHeight: view.map_height,
+              })
+            : [];
+        list.push({
+          kind: "torp_wall",
+          shipIds: a.TorpedoWall.ship_ids,
+          targetEnemyId: a.TorpedoWall.target_ship_id ?? null,
+          targetHex: a.TorpedoWall.target_hex ?? null,
+          wallPreviews,
+        });
+      }
+    }
+    return list;
+  }, [view, phaseKind, coordActions, shipOrders, catalog]);
+
   const canvasInteractionMode: CanvasInteractionMode = (() => {
+    if (phaseKind === "planning" && !submittedWait && coordDraft) {
+      return coordDraft.kind === "conc_fire" ? "coord_conc_fire" : "coord_torp_wall";
+    }
     if (phaseKind === "planning" && !submittedWait && selectedShip) {
       if (planningAimMode === "torpedo") return "torpedo";
       if (planningAimMode === "secondary_target") return "secondary_target";
@@ -1189,6 +1363,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const existingCost = existingAction ? emergencyActionCpCost(existingAction) : 0;
     const plannedOtherCp = Math.max(0, emergencyCpSpend - existingCost);
     const opts = computeEmergencyOptions(ship, view.cp, plannedOtherCp, catalog);
+    const dcBlocked = Boolean(ship.dc_boost_this_turn);
+    const concBlocked = Boolean(ship.concentrated_fire_this_turn);
+    const canPort = !dcBlocked && !concBlocked && opts.canPort.enabled;
+    const canStarboard = !dcBlocked && !concBlocked && opts.canStarboard.enabled;
+    const canAccel = !dcBlocked && !concBlocked && opts.canAccel.enabled;
+    const canDecel = !dcBlocked && !concBlocked && opts.canDecel.enabled;
+    const canSmoke = !dcBlocked && opts.canSmoke.enabled;
+    const canShiftFire = !dcBlocked && !concBlocked && opts.canShiftFire.enabled;
+    const canTorpedo = !dcBlocked && opts.canTorpedo.enabled;
     const upTele = getNextTelegraphUp(ship.telegraph);
     const downTele = getNextTelegraphDown(ship.telegraph);
 
@@ -1228,31 +1411,60 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             </button>
           </div>
 
+          {dcBlocked && (
+            <div
+              style={{
+                fontSize: 10.5,
+                color: "#8E2A2A",
+                background: "#FEE2E2",
+                borderLeft: "3px solid #DC2626",
+                padding: "4px 6px",
+                margin: "4px 0",
+              }}
+            >
+              {dict.coordEmergBlockedDc}
+            </div>
+          )}
+          {!dcBlocked && concBlocked && (
+            <div
+              style={{
+                fontSize: 10.5,
+                color: "#92400E",
+                background: "#FEF3C7",
+                borderLeft: "3px solid #D97706",
+                padding: "4px 6px",
+                margin: "4px 0",
+              }}
+            >
+              {dict.coordEmergBlockedConc}
+            </div>
+          )}
+
           {interruptSubMode === "menu" && (
             <div className="ship-popover-list">
               <button
                 className="popover-action-btn"
-                disabled={!opts.canPort.enabled}
+                disabled={!canPort}
                 onClick={() => applyAction({ Turn: "Left" })}
-                {...hoverProps({ Turn: "Left" }, opts.canPort.enabled)}
+                {...hoverProps({ Turn: "Left" }, canPort)}
               >
                 <span>{dict.emergencyPort}</span>
                 <span className="badge badge-brass">1 {dict.cpShort}</span>
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canStarboard.enabled}
+                disabled={!canStarboard}
                 onClick={() => applyAction({ Turn: "Right" })}
-                {...hoverProps({ Turn: "Right" }, opts.canStarboard.enabled)}
+                {...hoverProps({ Turn: "Right" }, canStarboard)}
               >
                 <span>{dict.emergencyStarboard}</span>
                 <span className="badge badge-brass">1 {dict.cpShort}</span>
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canAccel.enabled}
+                disabled={!canAccel}
                 onClick={() => upTele && applyAction({ ChangeTelegraph: upTele })}
-                {...hoverProps(upTele ? { ChangeTelegraph: upTele } : null, opts.canAccel.enabled)}
+                {...hoverProps(upTele ? { ChangeTelegraph: upTele } : null, canAccel)}
               >
                 <span>
                   {dict.emergencyAccel}
@@ -1262,9 +1474,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canDecel.enabled}
+                disabled={!canDecel}
                 onClick={() => downTele && applyAction({ ChangeTelegraph: downTele })}
-                {...hoverProps(downTele ? { ChangeTelegraph: downTele } : null, opts.canDecel.enabled)}
+                {...hoverProps(downTele ? { ChangeTelegraph: downTele } : null, canDecel)}
               >
                 <span>
                   {dict.emergencyDecel}
@@ -1274,9 +1486,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canSmoke.enabled}
+                disabled={!canSmoke}
                 onClick={() => applyAction("PopSmoke")}
-                {...hoverProps("PopSmoke", opts.canSmoke.enabled)}
+                {...hoverProps("PopSmoke", canSmoke)}
               >
                 <span>
                   {dict.emergencyPopSmoke} ({ship.smoke_charges_left})
@@ -1285,7 +1497,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canShiftFire.enabled}
+                disabled={!canShiftFire}
                 onClick={() => setInterruptSubMode("shift_fire")}
               >
                 <span>{dict.emergencyShiftFire}</span>
@@ -1293,7 +1505,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!opts.canTorpedo.enabled}
+                disabled={!canTorpedo}
                 onClick={() => setInterruptSubMode("torpedo")}
               >
                 <span>
@@ -2070,6 +2282,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               committedTorpedoPreviews={committedTorpedoPreviews}
               torpedoAimOrigin={torpedoAimOrigin}
               emergencyPreviews={emergencyPreviews}
+              coordDraftOverlay={coordDraftOverlay}
+              committedCoordOverlays={committedCoordOverlays}
+              shipLockBadges={shipLockBadges}
               highlightedTarget={highlightedTarget}
               focusHex={focusHex}
               torpedoPrediction={torpedoPrediction}
@@ -2080,6 +2295,29 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               anchoredShipPopover={anchoredShipPopover}
               zoomResetLabel={dict.zoomResetBtn}
               renderCursorTooltip={renderCursorTooltip}
+              onToggleCoordShip={(shipId) => {
+                setCoordDraft((prev) => {
+                  if (!prev) return prev;
+                  if (prev.shipIds.includes(shipId)) {
+                    return { ...prev, shipIds: prev.shipIds.filter((id) => id !== shipId) };
+                  }
+                  if (prev.shipIds.length >= 4) return prev;
+                  if (!coordDraftCandidates.some((c) => c.id === shipId)) return prev;
+                  return { ...prev, shipIds: [...prev.shipIds, shipId] };
+                });
+              }}
+              onSelectCoordEnemy={(enemyId) => {
+                setCoordDraft((prev) =>
+                  prev ? { ...prev, targetEnemyId: enemyId, targetHex: null } : prev,
+                );
+              }}
+              onSelectCoordHex={(hex) => {
+                setCoordDraft((prev) =>
+                  prev && prev.kind === "torp_wall"
+                    ? { ...prev, targetEnemyId: null, targetHex: hex }
+                    : prev,
+                );
+              }}
               onSelectTorpedo={(torpId) => {
                 setSelectedTorpedoId((prev) => (prev === torpId ? null : torpId));
                 if (isTutorial) {
@@ -2242,6 +2480,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               }}
               onCancelAimMode={() => {
                 setPlanningAimMode("move");
+                setCoordDraft(null);
                 setInterruptSubMode("menu");
                 setHoveredEmergencyAction(null);
               }}
@@ -2490,8 +2729,225 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             />
           )}
 
+          {/* Floating Coordinated Action Planner Bar */}
+          {phaseKind === "planning" && !submittedWait && coordDraft && view && (() => {
+            const availCp = Math.max(
+              0,
+              (view.cp ?? 0) - coordActions.reduce((acc, a) => acc + coordActionCost(a), 0),
+            );
+            const selectedShips = coordDraft.shipIds
+              .map((id) => view.friendly_ships.find((s) => s.id === id))
+              .filter((s): s is NonNullable<typeof s> => Boolean(s && s.alive && !s.disengaged));
+            const targetEnemy = coordDraft.targetEnemyId != null
+              ? view.spotted_enemies.find((e) => e.id === coordDraft.targetEnemyId) ?? null
+              : null;
+            const chainOk =
+              selectedShips.length < 2 ||
+              areShipsChainConnected(selectedShips, COORD_CHAIN_MAX_DIST);
+            const outOfRangeNames =
+              coordDraft.kind === "conc_fire" && targetEnemy
+                ? selectedShips
+                    .filter((s) => {
+                      const maxRange =
+                        catalog.guns.find((g) => g.id === s.design.main_gun_id)?.max_range_hex ?? 0;
+                      return hexDistance(s.pos, targetEnemy.pos) > maxRange;
+                    })
+                    .map((s) => s.design.name)
+                : [];
+            const hasTarget =
+              coordDraft.kind === "conc_fire"
+                ? Boolean(targetEnemy)
+                : Boolean(targetEnemy || coordDraft.targetHex);
+            const hasOutOfArc =
+              coordDraft.kind === "torp_wall" && coordDraftWallPreviews.some((p) => !p.inArc);
+            const canConfirm =
+              availCp >= 2 &&
+              selectedShips.length >= 2 &&
+              selectedShips.length <= 4 &&
+              chainOk &&
+              hasTarget &&
+              outOfRangeNames.length === 0;
+            const targetLabel = targetEnemy
+              ? `${dict.shipClasses[targetEnemy.ship_class] ?? targetEnemy.ship_class} #${targetEnemy.id}`
+              : coordDraft.targetHex
+                ? (() => {
+                    const off = hexToOffset(coordDraft.targetHex);
+                    return `(${off.col},${off.row})`;
+                  })()
+                : null;
+            const accent = coordDraft.kind === "conc_fire" ? "#FFD166" : "#5CE8CE";
+            return (
+              <div
+                ref={coordBarDrag.elementRef}
+                className={`torp-tactical-bar${coordBarDrag.isDragging ? " dragging" : ""}`}
+                style={{
+                  ...coordBarDrag.style,
+                  borderColor: accent,
+                  maxWidth: "min(680px, calc(100% - 20px))",
+                }}
+                {...coordBarDrag.handleProps}
+                onMouseDown={(e) => e.stopPropagation()}
+                onMouseUp={(e) => e.stopPropagation()}
+              >
+                <span className="drag-grip draggable-handle" aria-hidden="true">⋮⋮</span>
+                <div className="torp-tactical-group" style={{ gap: 6 }}>
+                  <strong style={{ color: accent, fontSize: 11.5, whiteSpace: "nowrap" }}>
+                    {coordDraft.kind === "conc_fire" ? dict.coordConcFire : dict.coordTorpWall} (2 CP)
+                  </strong>
+                  <span style={{ fontSize: 10.5, color: "#CBD7DF" }}>
+                    {selectedShips.length}/4
+                  </span>
+                </div>
+                <div className="torp-tactical-group" style={{ flexWrap: "wrap", gap: 3 }}>
+                  {selectedShips.length === 0 && (
+                    <span style={{ fontSize: 10.5, color: "#9FB3C2" }}>
+                      {dict.coordPlannerSelectShips}
+                    </span>
+                  )}
+                  {selectedShips.map((s) => (
+                    <span
+                      key={s.id}
+                      className="torp-slot-badge"
+                      style={{
+                        background: coordDraft.kind === "conc_fire" ? "rgba(255,209,102,0.18)" : "rgba(92,232,206,0.18)",
+                        color: accent,
+                      }}
+                    >
+                      {s.design.name}
+                      <button
+                        type="button"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          color: accent,
+                          cursor: "pointer",
+                          padding: 0,
+                          fontSize: 11,
+                        }}
+                        onClick={() =>
+                          setCoordDraft((prev) =>
+                            prev ? { ...prev, shipIds: prev.shipIds.filter((id) => id !== s.id) } : prev,
+                          )
+                        }
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                {coordDraft.kind === "torp_wall" && (
+                  <>
+                    <div className="torp-tactical-group">
+                      {[1, 2, 3, 4, 5, 6].map((p) => (
+                        <button
+                          key={p}
+                          type="button"
+                          className={`btn btn-sm ${coordDraft.pulse === p ? "btn-primary" : ""}`}
+                          style={{ padding: "2px 5px", fontSize: 10.5 }}
+                          onClick={() =>
+                            setCoordDraft((prev) => (prev ? { ...prev, pulse: p } : prev))
+                          }
+                        >
+                          P{p}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="torp-tactical-group">
+                      {(["Standard", "HighSpeed"] as const).map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          className={`btn btn-sm ${coordDraft.speedSetting === sp ? "btn-navy" : ""}`}
+                          style={{ padding: "2px 6px", fontSize: 10.5 }}
+                          onClick={() =>
+                            setCoordDraft((prev) => (prev ? { ...prev, speedSetting: sp } : prev))
+                          }
+                        >
+                          {dict.torpSpeed[sp]}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+                <div className="torp-tactical-group" style={{ fontSize: 10.5, gap: 4 }}>
+                  {targetLabel ? (
+                    <span style={{ color: "#E2E8F0", fontWeight: 700 }}>
+                      ◎ {targetLabel}
+                    </span>
+                  ) : (
+                    <span style={{ color: "#9FB3C2" }}>
+                      {dict.coordPlannerSelectTarget}
+                      {coordDraft.kind === "torp_wall" ? ` · ${dict.coordPlannerAreaHint}` : ""}
+                    </span>
+                  )}
+                </div>
+                {!chainOk && (
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
+                    ⚠ {dict.coordPlannerChainWarn}
+                  </span>
+                )}
+                {outOfRangeNames.length > 0 && (
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
+                    ⚠ {outOfRangeNames.join(", ")}
+                  </span>
+                )}
+                {hasOutOfArc && (
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
+                    ⚠ {dict.coordPlannerOutOfArc}
+                  </span>
+                )}
+                <div className="torp-tactical-group" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={!canConfirm}
+                    onClick={() => {
+                      const action: CoordinatedAction =
+                        coordDraft.kind === "conc_fire"
+                          ? {
+                              ConcentratedFire: {
+                                ship_ids: selectedShips.map((s) => s.id),
+                                target_ship_id: targetEnemy!.id,
+                              },
+                            }
+                          : {
+                              TorpedoWall: {
+                                ship_ids: selectedShips.map((s) => s.id),
+                                target_ship_id: targetEnemy ? targetEnemy.id : null,
+                                target_hex: targetEnemy ? null : coordDraft.targetHex,
+                                pulse: coordDraft.pulse,
+                                speed_setting: coordDraft.speedSetting,
+                              },
+                            };
+                      setCoordActions((prev) => [...prev, action]);
+                      if (isTutorial) {
+                        setTutorialFlags((prev) =>
+                          prev.touchedCoord ? prev : { ...prev, touchedCoord: true },
+                        );
+                      }
+                      setCoordDraft(null);
+                    }}
+                  >
+                    {dict.coordPlannerConfirmBtn}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setCoordDraft(null)}
+                  >
+                    {dict.coordPlannerCancelBtn}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Compact Bottom Tactical Torpedo Control Bar anchored inside canvas-frame */}
-          {phaseKind === "planning" && selectedShip && findShipTorpedoDef(selectedShip, catalog) && (() => {
+          {phaseKind === "planning" &&
+            !coordDraft &&
+            selectedShip &&
+            !lockedWallShips.has(selectedShip.id) &&
+            findShipTorpedoDef(selectedShip, catalog) && (() => {
             const mounts = getShipTorpedoMounts(selectedShip);
             const queued = currentOrder.launch_torpedoes ?? [];
             const readyCount = mounts.filter((m) => m.loaded).length;
@@ -2751,16 +3207,71 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </div>
                 )}
 
+                {lockedDcShips.has(selectedShip.id) && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: "#8E2A2A",
+                      background: "#FEE2E2",
+                      borderLeft: "3px solid #DC2626",
+                      padding: "3px 6px",
+                      marginBottom: 6,
+                    }}
+                  >
+                    {dict.coordLockDc}
+                  </div>
+                )}
+                {lockedConcShips.has(selectedShip.id) && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: "#92400E",
+                      background: "#FEF3C7",
+                      borderLeft: "3px solid #D97706",
+                      padding: "3px 6px",
+                      marginBottom: 6,
+                    }}
+                  >
+                    {dict.coordLockConc}
+                  </div>
+                )}
+                {lockedWallShips.has(selectedShip.id) && (
+                  <div
+                    style={{
+                      fontSize: 10.5,
+                      color: "#115E59",
+                      background: "#CCFBF1",
+                      borderLeft: "3px solid #0D9488",
+                      padding: "3px 6px",
+                      marginBottom: 6,
+                    }}
+                  >
+                    {dict.coordLockWall}
+                  </div>
+                )}
+
                 <div className="grid-2">
                   <div className="field">
                     <label className="label">{dict.telegraphLabel}</label>
                     <select
                       className="select"
-                      value={currentOrder.telegraph ?? selectedShip.telegraph}
+                      value={
+                        lockedDcShips.has(selectedShip.id) &&
+                        ((currentOrder.telegraph ?? selectedShip.telegraph) === "Full" ||
+                          (currentOrder.telegraph ?? selectedShip.telegraph) === "Flank")
+                          ? "Half"
+                          : (currentOrder.telegraph ?? selectedShip.telegraph)
+                      }
                       onChange={(e) => patchOrder(selectedShip.id, { telegraph: e.target.value as Telegraph })}
                     >
                       {(["Stop", "Slow", "Half", "Full", "Flank"] as const).map((t) => (
-                        <option key={t} value={t}>{dict.telegraph[t]}</option>
+                        <option
+                          key={t}
+                          value={t}
+                          disabled={lockedDcShips.has(selectedShip.id) && (t === "Full" || t === "Flank")}
+                        >
+                          {dict.telegraph[t]}
+                        </option>
                       ))}
                     </select>
                   </div>
@@ -2782,6 +3293,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <label className="label">{dict.primaryTargetLabel}</label>
                   <select
                     className="select"
+                    disabled={lockedDcShips.has(selectedShip.id) || lockedConcShips.has(selectedShip.id)}
                     value={
                       currentOrder.primary_target !== undefined && currentOrder.primary_target !== null
                         ? currentOrder.primary_target
@@ -2843,10 +3355,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <label className="row" style={{ cursor: "pointer" }}>
                     <input
                       type="checkbox"
+                      disabled={lockedDcShips.has(selectedShip.id) || lockedConcShips.has(selectedShip.id)}
                       checked={
-                        currentOrder.cease_fire !== undefined
-                          ? Boolean(currentOrder.cease_fire)
-                          : Boolean(selectedShip.cease_fire_active)
+                        lockedDcShips.has(selectedShip.id)
+                          ? true
+                          : lockedConcShips.has(selectedShip.id)
+                            ? false
+                            : currentOrder.cease_fire !== undefined
+                              ? Boolean(currentOrder.cease_fire)
+                              : Boolean(selectedShip.cease_fire_active)
                       }
                       onChange={(e) => patchOrder(selectedShip.id, { cease_fire: e.target.checked })}
                     />
@@ -2984,7 +3501,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 type="button"
                                 className={`btn btn-sm ${activeSecStance === stance ? "btn-primary" : "btn-navy"}`}
                                 style={{ padding: "1px 6px", fontSize: 10 }}
-                                disabled={!canEdit}
+                                disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                                 onClick={() =>
                                   patchOrder(selectedShip.id, { secondary_stance: stance })
                                 }
@@ -2998,7 +3515,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             <select
                               className="select"
                               style={{ flex: 1, fontSize: 11, padding: "2px 4px" }}
-                              disabled={!canEdit}
+                              disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                               value={activeSecTarget ?? ""}
                               onChange={(e) => {
                                 const val = e.target.value ? Number(e.target.value) : null;
@@ -3031,7 +3548,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               type="button"
                               className={`btn btn-sm ${planningAimMode === "secondary_target" ? "btn-primary" : "btn-navy"}`}
                               style={{ fontSize: 10.5, padding: "2px 6px", whiteSpace: "nowrap" }}
-                              disabled={!canEdit}
+                              disabled={!canEdit || lockedDcShips.has(selectedShip.id)}
                               onClick={() =>
                                 setPlanningAimMode((m) =>
                                   m === "secondary_target" ? "move" : "secondary_target",
@@ -3069,7 +3586,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         </span>
                         <button
                           className={`btn btn-sm ${planningAimMode === "torpedo" ? "btn-primary" : "btn-navy"}`}
-                          disabled={phaseKind !== "planning" || submittedWait || readyCount === 0}
+                          disabled={
+                            phaseKind !== "planning" ||
+                            submittedWait ||
+                            readyCount === 0 ||
+                            lockedWallShips.has(selectedShip.id)
+                          }
                           onClick={() =>
                             setPlanningAimMode((m) => (m === "torpedo" ? "move" : "torpedo"))
                           }
@@ -3191,30 +3713,28 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
             {/* Coordinated Fleet Actions (CP) */}
             {view && phaseKind === "planning" && (() => {
-              const aliveFriendly = view.friendly_ships.filter((s) => s.alive && !s.disengaged);
-              const firstEnemy = view.spotted_enemies[0] ?? null;
+              const aliveFriendly = view.friendly_ships.filter((s) => s.alive && !s.disengaged && s.fire_stacks < 4);
               const coordUsedCp = coordActions.reduce((acc, a) => acc + coordActionCost(a), 0);
               const availCp = Math.max(0, (view.cp ?? 0) - coordUsedCp);
               const canEdit = !submittedWait;
-              const usedDcShips = new Set(
-                coordActions.flatMap((a) => ("EmergencyDcPush" in a ? [a.EmergencyDcPush.ship_id] : [])),
-              );
-              const usedConcShips = new Set(
-                coordActions.flatMap((a) => ("ConcentratedFire" in a ? a.ConcentratedFire.ship_ids : [])),
-              );
-              const usedWallShips = new Set(
-                coordActions.flatMap((a) => ("TorpedoWall" in a ? a.TorpedoWall.ship_ids : [])),
-              );
               const pushCoord = (action: CoordinatedAction) => {
                 setCoordActions((prev) => [...prev, action]);
                 if (isTutorial) {
                   setTutorialFlags((prev) => (prev.touchedCoord ? prev : { ...prev, touchedCoord: true }));
                 }
               };
-              const concCandidates = aliveFriendly.filter((s) => !s.is_merchant && !usedConcShips.has(s.id));
-              const torpCapable = aliveFriendly.filter(
-                (s) => !usedWallShips.has(s.id) && getShipTorpedoMounts(s).some((m) => m.loaded),
-              );
+              const concCandidates = aliveFriendly.filter((s) => {
+                if (s.is_merchant || lockedDcShips.has(s.id) || lockedConcShips.has(s.id)) return false;
+                const turrets = getShipMainTurrets(s);
+                return turrets.length === 0 || turrets.some((t) => (t.status ?? "Operational") === "Operational");
+              });
+              const torpCapable = aliveFriendly.filter((s) => {
+                if (lockedWallShips.has(s.id) || s.torpedo_salvos_left <= 0 || !s.design.hull.torpedo_id) return false;
+                const mounts = getShipTorpedoMounts(s);
+                return mounts.length === 0 || mounts.some((m) => m.loaded);
+              });
+              const concOpen = coordDraft?.kind === "conc_fire";
+              const wallOpen = coordDraft?.kind === "torp_wall";
               return (
                 <div
                   style={{
@@ -3233,8 +3753,16 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </div>
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                     <button
+                      type="button"
                       className="btn btn-sm"
-                      disabled={!canEdit || availCp < 1 || !selectedShip || usedDcShips.has(selectedShip.id)}
+                      title={dict.coordDcHint}
+                      disabled={
+                        !canEdit ||
+                        availCp < 1 ||
+                        !selectedShip ||
+                        lockedDcShips.has(selectedShip.id) ||
+                        lockedConcShips.has(selectedShip.id)
+                      }
                       onClick={() =>
                         selectedShip &&
                         pushCoord({
@@ -3245,35 +3773,56 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       {dict.coordDcPush} (1 CP)
                     </button>
                     <button
-                      className="btn btn-sm"
-                      disabled={!canEdit || availCp < 2 || !firstEnemy || concCandidates.length < 2}
-                      onClick={() =>
-                        firstEnemy &&
-                        pushCoord({
-                          ConcentratedFire: {
-                            ship_ids: concCandidates.slice(0, 2).map((s) => s.id),
-                            target_ship_id: firstEnemy.id,
-                          },
-                        })
-                      }
+                      type="button"
+                      className={`btn btn-sm ${concOpen ? "btn-primary" : ""}`}
+                      disabled={!concOpen && (!canEdit || availCp < 2 || concCandidates.length < 2)}
+                      onClick={() => {
+                        if (concOpen) {
+                          setCoordDraft(null);
+                          return;
+                        }
+                        setPlanningAimMode("move");
+                        const seed =
+                          selectedShip && concCandidates.some((c) => c.id === selectedShip.id)
+                            ? [selectedShip.id]
+                            : [];
+                        setCoordDraft({
+                          kind: "conc_fire",
+                          shipIds: seed,
+                          targetEnemyId: null,
+                          targetHex: null,
+                          pulse: 2,
+                          speedSetting: "Standard",
+                        });
+                      }}
                     >
                       {dict.coordConcFire} (2 CP)
                     </button>
                     <button
-                      className="btn btn-sm"
-                      disabled={!canEdit || availCp < 3 || !firstEnemy || torpCapable.length < 2}
-                      onClick={() =>
-                        firstEnemy &&
-                        pushCoord({
-                          TorpedoWall: {
-                            ship_ids: torpCapable.slice(0, 2).map((s) => s.id),
-                            target_ship_id: firstEnemy.id,
-                            pulse: 2,
-                          },
-                        })
-                      }
+                      type="button"
+                      className={`btn btn-sm ${wallOpen ? "btn-primary" : ""}`}
+                      disabled={!wallOpen && (!canEdit || availCp < 2 || torpCapable.length < 2)}
+                      onClick={() => {
+                        if (wallOpen) {
+                          setCoordDraft(null);
+                          return;
+                        }
+                        setPlanningAimMode("move");
+                        const seed =
+                          selectedShip && torpCapable.some((c) => c.id === selectedShip.id)
+                            ? [selectedShip.id]
+                            : [];
+                        setCoordDraft({
+                          kind: "torp_wall",
+                          shipIds: seed,
+                          targetEnemyId: null,
+                          targetHex: null,
+                          pulse: 2,
+                          speedSetting: "Standard",
+                        });
+                      }}
                     >
-                      {dict.coordTorpWall} (3 CP)
+                      {dict.coordTorpWall} (2 CP)
                     </button>
                   </div>
                   {coordActions.length > 0 && (

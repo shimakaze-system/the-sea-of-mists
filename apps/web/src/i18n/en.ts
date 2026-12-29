@@ -444,6 +444,8 @@ export const en: TranslationDict = {
     ship_sunk_fire: "{ship} was lost to uncontrollable fire!",
     ship_sunk_shockwave: "{ship} was sunk by a detonation shockwave!",
     cp_changed: "CP {delta} ({reason}, now {cp}/{cap})",
+    coordinated_action_executed: "Coordinated order issued: {kind} ({ships})",
+    torpedo_wall_ship_canceled: "{ship} canceled Torpedo Wall launch (out of arc / no mounts; torpedoes kept)",
     unknown_ship: "Ship #{id}",
   },
   hulls: {
@@ -598,7 +600,7 @@ export const en: TranslationDict = {
     },
     cp_coord: {
       title: "Command Points (CP) & Coordinated Actions",
-      body: "CP regenerates from your flagship (+1/turn while healthy, +1 extra and +2 cap with Fleet Flagship Radio; 0 if sunk or bridge-hit, unless a non-flagship carries a backup radio for +1/turn). Queue DC Push (1), Conc. Fire (2), or Torp Wall (3) in the right dock.",
+      body: "CP regenerates from your flagship (+1/turn while healthy, +1 extra and +2 cap with Fleet Flagship Radio; 0 if sunk or bridge-hit, unless a non-flagship carries a backup radio for +1/turn). Plan on the map: DC Push (1), Conc. Fire (2, chain ≤4), or Torp Wall (2, chain ≤4, ship intercept or blind-fire hex).",
       task: "Queue any Coordinated Action.",
     },
     interrupt_resolve: {
@@ -651,4 +653,20 @@ export const en: TranslationDict = {
     coordinated_action: "Coordinated action",
     emergency_order: "Emergency order",
   },
+  coordPlannerSelectShips: "Click friendly ships on map to toggle (2–4, chain ≤4 hex)",
+  coordPlannerSelectTarget: "Click target enemy ship",
+  coordPlannerAreaHint: "or click an open sea hex for blind-fire wall",
+  coordPlannerChainWarn: "Selected ships must form a ≤4-hex chain",
+  coordPlannerOutOfArc: "Red-X ships are out of arc at launch pulse (auto-canceled, torpedoes kept)",
+  coordPlannerConfirmBtn: "Confirm",
+  coordPlannerCancelBtn: "Cancel",
+  coordLockDc: "DC Push locked (max Half / cease-fire / no emergency)",
+  coordLockConc: "Conc. Fire locked (no emergency maneuver / shift)",
+  coordLockWall: "Torp Wall locked (torpedo mounts reserved)",
+  coordBadgeDc: "DC",
+  coordBadgeConc: "CF",
+  coordBadgeWall: "TW",
+  coordDcHint: "Extinguishes 1 fire (or -1 flood) + extra EoT DC pass; max Half speed, full cease-fire, no emergency orders",
+  coordEmergBlockedDc: "Locked by Emergency DC Push — no emergency orders this turn",
+  coordEmergBlockedConc: "Locked by Concentrated Fire — only Smoke or Emergency Torpedo allowed",
 };

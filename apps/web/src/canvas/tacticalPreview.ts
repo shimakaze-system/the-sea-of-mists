@@ -29,6 +29,7 @@ import {
   applyTorpedoSpeedSetting,
   broadsideSideForDir12,
   hexBearingTo,
+  hexBearingToDir12,
   hexDistance,
   hexLineTo,
   hexToWorld,
@@ -37,6 +38,7 @@ import {
   normalizeDir12,
   normalizeFacing,
   relativeArc,
+  rotateDir12,
   spreadDir12Plan,
   stepHex,
   stepHexDir12,
@@ -1725,4 +1727,161 @@ export function simulateTorpedoInterceptAnimation(
     frames,
     impact,
   };
+}
+
+export const COORD_CHAIN_MAX_DIST = 4;
+
+export function areShipsChainConnected(
+  ships: ReadonlyArray<{ pos: Hex }>,
+  maxLinkDist = COORD_CHAIN_MAX_DIST,
+): boolean {
+  if (ships.length < 2) return false;
+  const visited = new Array<boolean>(ships.length).fill(false);
+  const stack: number[] = [0];
+  visited[0] = true;
+  let count = 1;
+  while (stack.length > 0) {
+    const u = stack.pop()!;
+    for (let v = 0; v < ships.length; v++) {
+      if (!visited[v] && hexDistance(ships[u].pos, ships[v].pos) <= maxLinkDist) {
+        visited[v] = true;
+        count++;
+        stack.push(v);
+      }
+    }
+  }
+  return count === ships.length;
+}
+
+export function getChainReachableShipIds(
+  selectedShips: ReadonlyArray<ShipState>,
+  candidates: ReadonlyArray<ShipState>,
+  maxLinkDist = COORD_CHAIN_MAX_DIST,
+): Set<number> {
+  if (selectedShips.length === 0) {
+    return new Set(candidates.map((s) => s.id));
+  }
+  const out = new Set<number>();
+  for (const c of candidates) {
+    if (selectedShips.some((s) => s.id === c.id)) continue;
+    if (selectedShips.some((s) => hexDistance(s.pos, c.pos) <= maxLinkDist)) {
+      out.add(c.id);
+    }
+  }
+  return out;
+}
+
+export interface CoordTorpedoWallShipPreview {
+  shipId: number;
+  originPos: Hex;
+  facing: number;
+  dir12: number;
+  aimHex: Hex;
+  inArc: boolean;
+  preview: TorpedoPreview | null;
+}
+
+export function computeCoordTorpedoWallPreview(opts: {
+  ships: ReadonlyArray<ShipState>;
+  shipOrders: Record<number, ShipOrder | undefined>;
+  catalog: CatalogData;
+  launchPulse: number;
+  speedSetting: TorpedoSpeedSetting;
+  targetShip?: SpottedEnemyView | null;
+  targetHex?: Hex | null;
+  mapWidth: number;
+  mapHeight: number;
+}): CoordTorpedoWallShipPreview[] {
+  const {
+    ships,
+    shipOrders,
+    catalog,
+    launchPulse,
+    speedSetting,
+    targetShip,
+    targetHex,
+    mapWidth,
+    mapHeight,
+  } = opts;
+  const out: CoordTorpedoWallShipPreview[] = [];
+  ships.forEach((ship, slot) => {
+    const pose = getPredictedLaunchPose(
+      ship,
+      shipOrders[ship.id],
+      launchPulse,
+      mapWidth,
+      mapHeight,
+    );
+    let aimHex: Hex | null = null;
+    if (targetShip) {
+      const dist = hexDistance(pose.pos, targetShip.pos);
+      const travelTurns = Math.min(2.0, Math.max(0.5, dist / 4.5));
+      const leadSteps = Math.round(targetShip.approx_speed_hex * travelTurns);
+      const stagger =
+        slot === 0
+          ? leadSteps
+          : slot === 1
+            ? Math.max(0, leadSteps - 1)
+            : slot === 2
+              ? leadSteps + 1
+              : Math.max(0, leadSteps - 2);
+      let h = { q: targetShip.pos.q, r: targetShip.pos.r };
+      for (let i = 0; i < stagger; i++) {
+        const next = stepHex(h, targetShip.facing);
+        if (inMapBounds(next, mapWidth, mapHeight)) h = next;
+      }
+      aimHex = h;
+    } else if (targetHex) {
+      const axis = hexBearingToDir12(pose.pos, targetHex);
+      const latDir =
+        slot === 1
+          ? rotateDir12(axis, 9)
+          : slot === 2
+            ? rotateDir12(axis, 3)
+            : slot === 3
+              ? rotateDir12(axis, 9)
+              : axis;
+      const steps = slot === 0 ? 0 : slot <= 2 ? 1 : 2;
+      let h = { q: targetHex.q, r: targetHex.r };
+      for (let i = 0; i < steps; i++) {
+        const next = stepHex(h, Math.floor(latDir / 2));
+        if (inMapBounds(next, mapWidth, mapHeight)) h = next;
+      }
+      aimHex = h;
+    }
+    if (!aimHex) return;
+    const dir12 = hexBearingToDir12(pose.pos, aimHex);
+    const mounts = getShipTorpedoMounts(ship);
+    const loadedMounts = mounts.filter((m) => m.loaded);
+    const inArc =
+      loadedMounts.length > 0 &&
+      loadedMounts.some((m) => canMountFireDir12(m.kind, pose.facing, dir12));
+    const torpDef = findShipTorpedoDef(ship, catalog);
+    const tubes = loadedMounts.reduce((sum, m) => sum + m.tubes, 0) || ship.design.hull.torpedo_tubes;
+    const preview =
+      inArc && torpDef
+        ? computeTorpedoPreview(
+            pose.pos,
+            pose.facing,
+            dir12,
+            "Wide",
+            torpDef,
+            tubes,
+            mapWidth,
+            mapHeight,
+            launchPulse,
+            { speedSetting, salvoMode: "FullBroadside", mounts },
+          )
+        : null;
+    out.push({
+      shipId: ship.id,
+      originPos: pose.pos,
+      facing: pose.facing,
+      dir12,
+      aimHex,
+      inArc,
+      preview,
+    });
+  });
+  return out;
 }

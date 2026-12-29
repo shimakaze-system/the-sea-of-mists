@@ -382,4 +382,20 @@ export interface TranslationDict {
     | "emergency_order",
     string
   >;
+  coordPlannerSelectShips: string;
+  coordPlannerSelectTarget: string;
+  coordPlannerAreaHint: string;
+  coordPlannerChainWarn: string;
+  coordPlannerOutOfArc: string;
+  coordPlannerConfirmBtn: string;
+  coordPlannerCancelBtn: string;
+  coordLockDc: string;
+  coordLockConc: string;
+  coordLockWall: string;
+  coordBadgeDc: string;
+  coordBadgeConc: string;
+  coordBadgeWall: string;
+  coordDcHint: string;
+  coordEmergBlockedDc: string;
+  coordEmergBlockedConc: string;
 }

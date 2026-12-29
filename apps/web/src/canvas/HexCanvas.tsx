@@ -37,6 +37,7 @@ import {
   type CanvasTorpedo,
   type EmergencyMapPreview,
   type GunneryHitEstimate,
+  type CoordTorpedoWallShipPreview,
   type PredictedTrack,
   type ReachableMoveOption,
   type TorpedoPredictionAnim,
@@ -47,10 +48,29 @@ export type CanvasInteractionMode =
   | "move"
   | "torpedo"
   | "secondary_target"
+  | "coord_conc_fire"
+  | "coord_torp_wall"
   | "interrupt"
   | "interrupt_torpedo"
   | "interrupt_shift_fire"
   | "view";
+
+export interface CoordDraftOverlay {
+  kind: "conc_fire" | "torp_wall";
+  selectedShipIds: number[];
+  reachableShipIds: number[];
+  targetEnemyId: number | null;
+  targetHex: Hex | null;
+  wallPreviews: CoordTorpedoWallShipPreview[];
+}
+
+export interface CommittedCoordOverlay {
+  kind: "dc_push" | "conc_fire" | "torp_wall";
+  shipIds: number[];
+  targetEnemyId: number | null;
+  targetHex: Hex | null;
+  wallPreviews?: CoordTorpedoWallShipPreview[];
+}
 
 export type CursorTooltipContext =
   | { kind: "move"; option: ReachableMoveOption }
@@ -137,6 +157,9 @@ export interface HexCanvasProps {
   committedTorpedoPreviews?: CommittedTorpedoPreview[];
   torpedoAimOrigin?: TorpedoAimOrigin | null;
   emergencyPreviews?: EmergencyMapPreview[];
+  coordDraftOverlay?: CoordDraftOverlay | null;
+  committedCoordOverlays?: CommittedCoordOverlay[];
+  shipLockBadges?: Record<number, string[]>;
   highlightedTarget?: HighlightedTarget | null;
   focusHex?: { hex: Hex; nonce: number } | null;
   torpedoPrediction?: TorpedoPredictionAnim | null;
@@ -150,6 +173,9 @@ export interface HexCanvasProps {
   onSelectShip?: (shipId: number) => void;
   onSelectEnemy?: (enemyId: number) => void;
   onSelectSecondaryEnemy?: (enemyId: number) => void;
+  onToggleCoordShip?: (shipId: number) => void;
+  onSelectCoordEnemy?: (enemyId: number) => void;
+  onSelectCoordHex?: (hex: Hex) => void;
   onSelectTorpedo?: (torpedoId: number) => void;
   onSelectMoveOption?: (opt: ReachableMoveOption) => void;
   onConfirmTorpedoDir?: (dir12: number) => void;
@@ -304,6 +330,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   committedTorpedoPreviews = [],
   torpedoAimOrigin = null,
   emergencyPreviews = [],
+  coordDraftOverlay = null,
+  committedCoordOverlays = [],
+  shipLockBadges,
   highlightedTarget = null,
   focusHex = null,
   torpedoPrediction = null,
@@ -317,6 +346,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   onSelectShip,
   onSelectEnemy,
   onSelectSecondaryEnemy,
+  onToggleCoordShip,
+  onSelectCoordEnemy,
+  onSelectCoordHex,
   onSelectTorpedo,
   onSelectMoveOption,
   onConfirmTorpedoDir,
@@ -1053,6 +1085,188 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ep.torpedo.valid ? (ep.isHovered ? "#FFBE55" : "#4AD4BA") : "#E05555",
           ep.isHovered,
         );
+      }
+    }
+
+    // Helper: draw chain-connectivity links (<= 4 hexes) between participating friendly ships
+    const drawChainLinks = (shipIds: number[], stroke: string, dashed: boolean) => {
+      const ships = shipIds
+        .map((id) => friendlyShips.find((s) => s.id === id && s.alive && !s.disengaged))
+        .filter((s): s is ShipState => Boolean(s));
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2;
+      if (dashed) ctx.setLineDash([5, 4]);
+      for (let i = 0; i < ships.length; i++) {
+        for (let j = i + 1; j < ships.length; j++) {
+          if (hexDistance(ships[i].pos, ships[j].pos) <= 4) {
+            const p1 = hexToWorld(ships[i].pos, HEX_RADIUS);
+            const p2 = hexToWorld(ships[j].pos, HEX_RADIUS);
+            const [x1, y1] = toScreen(p1.x, p1.y);
+            const [x2, y2] = toScreen(p2.x, p2.y);
+            ctx.beginPath();
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+          }
+        }
+      }
+      ctx.restore();
+    };
+
+    const drawConvergingLines = (shipIds: number[], targetHex: Hex, stroke: string, dashed: boolean) => {
+      const tw = hexToWorld(targetHex, HEX_RADIUS);
+      const [tx, ty] = toScreen(tw.x, tw.y);
+      ctx.save();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = dashed ? 2.2 : 2.6;
+      if (dashed) ctx.setLineDash([6, 4]);
+      for (const id of shipIds) {
+        const s = friendlyShips.find((f) => f.id === id && f.alive && !f.disengaged);
+        if (!s) continue;
+        const sw = hexToWorld(s.pos, HEX_RADIUS);
+        const [sx, sy] = toScreen(sw.x, sw.y);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(tx, ty, effR * 0.85, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawWallOverlay = (
+      wallPreviews: CoordTorpedoWallShipPreview[] | undefined,
+      targetHex: Hex | null,
+      isDraft: boolean,
+    ) => {
+      if (targetHex) {
+        const tw = hexToWorld(targetHex, HEX_RADIUS);
+        const [tx, ty] = toScreen(tw.x, tw.y);
+        ctx.save();
+        ctx.strokeStyle = isDraft ? "#5CE8CE" : "rgba(92, 232, 206, 0.72)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(tx, ty, effR * 0.9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      for (const wp of wallPreviews ?? []) {
+        const ow = hexToWorld(wp.originPos, HEX_RADIUS);
+        const [ox, oy] = toScreen(ow.x, ow.y);
+        if (wp.inArc && wp.preview) {
+          drawTorpedoPreview(wp.preview, isDraft ? "#5CE8CE" : "rgba(74, 212, 186, 0.85)", isDraft);
+        } else {
+          // Out-of-arc warning marker (crimson X ring)
+          ctx.save();
+          ctx.strokeStyle = "#FF5A52";
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.arc(ox, oy, effR * 0.78, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(ox - 6, oy - 6);
+          ctx.lineTo(ox + 6, oy + 6);
+          ctx.moveTo(ox + 6, oy - 6);
+          ctx.lineTo(ox - 6, oy + 6);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    };
+
+    // Committed coordinated overlays
+    for (const co of committedCoordOverlays) {
+      if (co.kind === "conc_fire") {
+        drawChainLinks(co.shipIds, "rgba(255, 198, 92, 0.65)", true);
+        const tgt = co.targetEnemyId
+          ? enemyShips.find((e) => e.id === co.targetEnemyId)?.pos ?? co.targetHex
+          : co.targetHex;
+        if (tgt) drawConvergingLines(co.shipIds, tgt, "rgba(255, 190, 85, 0.85)", false);
+      } else if (co.kind === "torp_wall") {
+        drawChainLinks(co.shipIds, "rgba(92, 232, 206, 0.55)", true);
+        const tgt = co.targetEnemyId
+          ? enemyShips.find((e) => e.id === co.targetEnemyId)?.pos ?? co.targetHex
+          : co.targetHex;
+        drawWallOverlay(co.wallPreviews, tgt, false);
+      }
+    }
+
+    // Active coordinated draft overlay
+    if (coordDraftOverlay) {
+      const accent = coordDraftOverlay.kind === "conc_fire" ? "#FFD166" : "#5CE8CE";
+      drawChainLinks(coordDraftOverlay.selectedShipIds, accent, false);
+
+      // Highlight selected participants & reachable chain candidates
+      for (const sid of coordDraftOverlay.selectedShipIds) {
+        const s = friendlyShips.find((f) => f.id === sid && f.alive && !f.disengaged);
+        if (!s) continue;
+        const sw = hexToWorld(s.pos, HEX_RADIUS);
+        const [sx, sy] = toScreen(sw.x, sw.y);
+        ctx.save();
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(sx, sy, effR * 0.92, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+      for (const rid of coordDraftOverlay.reachableShipIds) {
+        const s = friendlyShips.find((f) => f.id === rid && f.alive && !f.disengaged);
+        if (!s) continue;
+        const sw = hexToWorld(s.pos, HEX_RADIUS);
+        const [sx, sy] = toScreen(sw.x, sw.y);
+        ctx.save();
+        ctx.strokeStyle = coordDraftOverlay.kind === "conc_fire" ? "rgba(255, 209, 102, 0.72)" : "rgba(92, 232, 206, 0.72)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.arc(sx, sy, effR * 0.88, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      if (coordDraftOverlay.kind === "conc_fire") {
+        const tgt = coordDraftOverlay.targetEnemyId
+          ? enemyShips.find((e) => e.id === coordDraftOverlay.targetEnemyId)?.pos ?? coordDraftOverlay.targetHex
+          : coordDraftOverlay.targetHex;
+        if (tgt) drawConvergingLines(coordDraftOverlay.selectedShipIds, tgt, "#FFD166", true);
+      } else {
+        const tgt = coordDraftOverlay.targetEnemyId
+          ? enemyShips.find((e) => e.id === coordDraftOverlay.targetEnemyId)?.pos ?? coordDraftOverlay.targetHex
+          : coordDraftOverlay.targetHex;
+        drawWallOverlay(coordDraftOverlay.wallPreviews, tgt, true);
+      }
+    }
+
+    // Compact ship lock badges (DC / 集 / 雷) next to locked friendly ships
+    if (shipLockBadges) {
+      for (const [sidStr, badges] of Object.entries(shipLockBadges)) {
+        if (!badges || badges.length === 0) continue;
+        const s = friendlyShips.find((f) => f.id === Number(sidStr) && f.alive && !f.disengaged);
+        if (!s) continue;
+        const sw = hexToWorld(s.pos, HEX_RADIUS);
+        const [sx, sy] = toScreen(sw.x, sw.y);
+        const text = badges.join("·");
+        ctx.save();
+        ctx.font = "bold 9px sans-serif";
+        const tw = ctx.measureText(text).width + 6;
+        const bx = sx + effR * 0.45;
+        const by = sy - effR * 0.85;
+        ctx.fillStyle = "rgba(16, 35, 52, 0.9)";
+        ctx.strokeStyle = "#E9D295";
+        ctx.lineWidth = 1;
+        ctx.fillRect(bx, by, tw, 13);
+        ctx.strokeRect(bx, by, tw, 13);
+        ctx.fillStyle = "#FFE28A";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(text, bx + 3, by + 6.5);
+        ctx.restore();
       }
     }
 
@@ -2026,6 +2240,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     hoveredTorpedo,
     hoveredEnemy,
     emergencyPreviews,
+    coordDraftOverlay,
+    committedCoordOverlays,
+    shipLockBadges,
     highlightedTarget,
     torpedoPrediction,
     salvoVfx,
@@ -2105,6 +2322,21 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       if (isFullShip(en) && (!en.alive || en.disengaged)) return false;
       return en.pos.q === hex.q && en.pos.r === hex.r;
     });
+
+    if (interactionMode === "coord_conc_fire" || interactionMode === "coord_torp_wall") {
+      if (hitFriendly) {
+        onToggleCoordShip?.(hitFriendly.id);
+        return;
+      }
+      if (hitEnemy) {
+        onSelectCoordEnemy?.(hitEnemy.id);
+        return;
+      }
+      if (interactionMode === "coord_torp_wall" && inMapBounds(hex, mapWidth, mapHeight)) {
+        onSelectCoordHex?.(hex);
+      }
+      return;
+    }
 
     // Hit-test clickable torpedoes (exact screen proximity or matching hex when not on a ship)
     if (onSelectTorpedo && renderTorpedoes.length > 0 && !hitFriendly && !hitEnemy) {

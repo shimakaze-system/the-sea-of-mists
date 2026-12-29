@@ -388,6 +388,7 @@ export interface ShipState {
   dc_priority: DcPriority;
   dc_boost_this_turn: boolean;
   concentrated_fire_this_turn: boolean;
+  concentrated_fire_group_id?: number | null;
   emergency_used_pulse?: number | null;
   emergency_telegraph_used_turn?: boolean;
 }
@@ -467,6 +468,18 @@ export type LogEventPayload =
       cp_after: number;
       cp_cap: number;
       reason: CpChangeReason;
+    }
+  | {
+      type: "coordinated_action_executed";
+      side: number;
+      action_kind: string;
+      ship_ids: number[];
+      target_ship_id?: number | null;
+      target_hex?: Hex | null;
+    }
+  | {
+      type: "torpedo_wall_ship_canceled";
+      ship_id: number;
     };
 
 export type CpChangeReason =
@@ -615,7 +628,15 @@ export interface ShipOrder {
 }
 
 export type CoordinatedAction =
-  | { TorpedoWall: { ship_ids: number[]; target_ship_id: number; pulse: number } }
+  | {
+      TorpedoWall: {
+        ship_ids: number[];
+        target_ship_id?: number | null;
+        target_hex?: Hex | null;
+        pulse: number;
+        speed_setting?: TorpedoSpeedSetting;
+      };
+    }
   | { ConcentratedFire: { ship_ids: number[]; target_ship_id: number } }
   | { EmergencyDcPush: { ship_id: number } };
 

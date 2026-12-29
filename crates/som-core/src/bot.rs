@@ -24,14 +24,14 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
     let obj = view.objective_hex;
     let mut wall_ship_ids: BTreeSet<u32> = BTreeSet::new();
 
-    if view.cp >= 3 {
+    if view.cp >= 2 {
         if let Some((eid, epos)) = view
             .spotted_enemies
             .iter()
             .min_by_key(|e| e.pos.distance(obj))
             .map(|e| (e.id, e.pos))
         {
-            let torp_ships: Vec<u32> = view
+            let candidates: Vec<(u32, Hex)> = view
                 .friendly_ships
                 .iter()
                 .filter(|s| {
@@ -46,17 +46,26 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                         )
                         && s.pos.distance(epos) <= 9
                 })
-                .map(|s| s.id)
+                .map(|s| (s.id, s.pos))
                 .take(3)
                 .collect();
-            if torp_ships.len() >= 2 {
+            let positions: Vec<Hex> = candidates.iter().map(|(_, p)| *p).collect();
+            if candidates.len() >= 2
+                && crate::engine::are_ships_chain_connected(
+                    &positions,
+                    crate::engine::COORD_CHAIN_MAX_DIST,
+                )
+            {
+                let torp_ships: Vec<u32> = candidates.iter().map(|(id, _)| *id).collect();
                 for &id in &torp_ships {
                     wall_ship_ids.insert(id);
                 }
                 coordinated_actions.push(CoordinatedAction::TorpedoWall {
                     ship_ids: torp_ships,
-                    target_ship_id: eid,
+                    target_ship_id: Some(eid),
+                    target_hex: Some(epos),
                     pulse: 2,
+                    speed_setting: TorpedoSpeedSetting::Standard,
                 });
             }
         }
