@@ -1,25 +1,88 @@
-//! Treaty Points (TP) fleet builder and strict historical class redline validator.
-//! Guarantees ahistorical builds (e.g., 420mm gun on a DD) are rejected at compile/load time.
+//! Treaty Points (TP) & Displacement dual-budget fleet builder (Blueprint Schema v2).
+//! Enforces historical class redlines, nation-lineage weapons, mutual-exclusion equipment
+//! groups, weight-shedding TP refunds, and overweight draft penalties.
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::data::{DataRegistry, EquipmentEffect, HullDef, ShipClass};
 
+pub const BLUEPRINT_SCHEMA_VERSION: u8 = 2;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArmorScheme {
+    #[default]
+    AllOrNothing,
+    Distributed,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecondaryPackage {
+    #[default]
+    Stock,
+    HeavyAntiSurface,
+    DualPurposeAa,
+    CloseInAaBoost,
+    Removed,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TorpedoPackage {
+    #[default]
+    Stock,
+    HeavyOrOxygen,
+    Removed,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropulsionPackage {
+    #[default]
+    Stock,
+    HighPressureBoost,
+    CompartmentalizedRedundancy,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CvAirWingConfig {
+    pub recon: u8,
+    pub fighter: u8,
+    pub torpedo: u8,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShipBlueprintConfig {
+    /// Breaking Schema v2 version tag. Raw JSON missing `schema_version` defaults to `0`
+    /// and is cleanly rejected with `RefitError::UnsupportedSchemaVersion`.
+    #[serde(default)]
+    pub schema_version: u8,
     pub name: String,
     pub hull_id: String,
-    /// Optional main gun override (still strictly bounded by class caliber redlines).
+    /// Optional main gun override (must match hull nation & class caliber redlines).
     #[serde(default)]
     pub main_gun_override: Option<String>,
+    #[serde(default)]
+    pub secondary_package: SecondaryPackage,
+    #[serde(default)]
+    pub torpedo_package: TorpedoPackage,
+    #[serde(default)]
+    pub propulsion_package: PropulsionPackage,
+    #[serde(default)]
+    pub cv_air_wing: Option<CvAirWingConfig>,
     /// Belt armor delta in mm (bounded by class redlines).
     #[serde(default)]
     pub belt_delta_mm: f64,
     /// Deck armor delta in mm (bounded by class redlines).
     #[serde(default)]
     pub deck_delta_mm: f64,
-    /// Installed special equipment IDs (duplicates forbidden).
+    /// Turret & barbette armor delta in mm (bounded by class redlines).
+    #[serde(default)]
+    pub turret_delta_mm: f64,
+    /// Underwater torpedo defense level (0..=redline.max_tds_level; `None` = stock).
+    #[serde(default)]
+    pub tds_level: Option<u8>,
+    #[serde(default)]
+    pub armor_scheme: ArmorScheme,
+    /// Installed general equipment IDs (duplicates and mutex conflicts forbidden).
     #[serde(default)]
     pub equipment_ids: Vec<String>,
     /// Optional flagship designation (+10% VP if sunk).
@@ -30,11 +93,19 @@ pub struct ShipBlueprintConfig {
 impl ShipBlueprintConfig {
     pub fn stock(name: impl Into<String>, hull_id: impl Into<String>) -> Self {
         Self {
+            schema_version: BLUEPRINT_SCHEMA_VERSION,
             name: name.into(),
             hull_id: hull_id.into(),
             main_gun_override: None,
+            secondary_package: SecondaryPackage::Stock,
+            torpedo_package: TorpedoPackage::Stock,
+            propulsion_package: PropulsionPackage::Stock,
+            cv_air_wing: None,
             belt_delta_mm: 0.0,
             deck_delta_mm: 0.0,
+            turret_delta_mm: 0.0,
+            tds_level: None,
+            armor_scheme: ArmorScheme::AllOrNothing,
             equipment_ids: Vec::new(),
             flagship: false,
         }
@@ -50,6 +121,45 @@ impl ShipBlueprintConfig {
         self
     }
 
+    pub fn with_tds(mut self, level: u8) -> Self {
+        self.tds_level = Some(level);
+        self
+    }
+
+    pub fn with_turret_delta(mut self, delta_mm: f64) -> Self {
+        self.turret_delta_mm = delta_mm;
+        self
+    }
+
+    pub fn with_armor_scheme(mut self, scheme: ArmorScheme) -> Self {
+        self.armor_scheme = scheme;
+        self
+    }
+
+    pub fn with_secondary_package(mut self, pkg: SecondaryPackage) -> Self {
+        self.secondary_package = pkg;
+        self
+    }
+
+    pub fn with_torpedo_package(mut self, pkg: TorpedoPackage) -> Self {
+        self.torpedo_package = pkg;
+        self
+    }
+
+    pub fn with_propulsion_package(mut self, pkg: PropulsionPackage) -> Self {
+        self.propulsion_package = pkg;
+        self
+    }
+
+    pub fn with_cv_air_wing(mut self, recon: u8, fighter: u8, torpedo: u8) -> Self {
+        self.cv_air_wing = Some(CvAirWingConfig {
+            recon,
+            fighter,
+            torpedo,
+        });
+        self
+    }
+
     pub fn as_flagship(mut self) -> Self {
         self.flagship = true;
         self
@@ -58,18 +168,43 @@ impl ShipBlueprintConfig {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ValidatedShipDesign {
+    #[serde(default)]
+    pub schema_version: u8,
     pub name: String,
     pub hull: HullDef,
     pub main_gun_id: String,
     pub belt_armor_mm: f64,
     pub deck_armor_mm: f64,
+    #[serde(default)]
+    pub turret_armor_mm: f64,
+    #[serde(default)]
+    pub tds_level: u8,
+    #[serde(default)]
+    pub armor_scheme: ArmorScheme,
+    #[serde(default)]
+    pub secondary_package: SecondaryPackage,
+    #[serde(default)]
+    pub torpedo_package: TorpedoPackage,
+    #[serde(default)]
+    pub propulsion_package: PropulsionPackage,
+    #[serde(default)]
+    pub displacement_tons: u32,
+    #[serde(default)]
+    pub is_overweight: bool,
+    #[serde(default)]
+    pub boiler_redundancy: u8,
+    #[serde(default)]
+    pub has_high_pressure_machinery: bool,
+    #[serde(default)]
+    pub has_oxygen_torpedoes: bool,
+    #[serde(default)]
+    pub has_heavy_torpedo_upgrade: bool,
     pub max_speed_hex: u8,
     pub cruise_knots: f64,
     pub severe_turn_penalty_pulses: u8,
     pub torpedo_defense: f64,
     pub flash_protection: bool,
     pub has_anti_flash_upgrade: bool,
-    pub has_torpedo_bulge: bool,
     pub floatplanes: u8,
     #[serde(default)]
     pub catapults: u8,
@@ -77,6 +212,14 @@ pub struct ValidatedShipDesign {
     pub extra_smoke_duration: u8,
     pub has_met_station: bool,
     pub has_enhanced_fc: bool,
+    #[serde(default)]
+    pub has_radar_fc: bool,
+    #[serde(default)]
+    pub has_aa_director: bool,
+    #[serde(default)]
+    pub has_elite_dc: bool,
+    #[serde(default)]
+    pub has_aux_steering: bool,
     pub has_deck_reload: bool,
     pub has_enhanced_illum: bool,
     #[serde(default)]
@@ -87,6 +230,11 @@ pub struct ValidatedShipDesign {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RefitError {
+    UnsupportedSchemaVersion {
+        ship: String,
+        found: u8,
+        expected: u8,
+    },
     UnknownHull(String),
     UnknownGun(String),
     UnknownEquipment(String),
@@ -94,6 +242,12 @@ pub enum RefitError {
     InvalidArmorDelta {
         ship: String,
         part: &'static str,
+    },
+    IncompatibleWeaponNation {
+        ship: String,
+        hull_nation: String,
+        weapon_id: String,
+        weapon_nation: String,
     },
     CaliberOutOfRange {
         ship: String,
@@ -109,6 +263,21 @@ pub enum RefitError {
         min_mm: u32,
         max_mm: u32,
     },
+    TdsOutOfRange {
+        ship: String,
+        class: ShipClass,
+        level: u8,
+        max_level: u8,
+    },
+    InvalidSubsystemForHull {
+        ship: String,
+        subsystem: &'static str,
+    },
+    InvalidCarrierAirWing {
+        ship: String,
+        requested: u8,
+        capacity: u8,
+    },
     TooManyEquipmentSlots {
         ship: String,
         count: usize,
@@ -118,15 +287,21 @@ pub enum RefitError {
         ship: String,
         equipment_id: String,
     },
+    ConflictingEquipmentGroup {
+        ship: String,
+        group: String,
+        first: String,
+        second: String,
+    },
     EquipmentDisallowedForClass {
         ship: String,
         equipment_id: String,
         class: ShipClass,
     },
-    RefitPointsExceeded {
+    DisplacementExceeded {
         ship: String,
-        spent: u32,
-        max: u32,
+        displacement_tons: u32,
+        max_tonnage: u32,
     },
     FleetBudgetExceeded {
         spent: u32,
@@ -150,15 +325,45 @@ impl std::fmt::Display for RefitError {
     }
 }
 
+fn nation_heavy_secondary(nation: &str) -> &'static str {
+    match nation {
+        "RN" => "gun_152_rn",
+        "IJN" => "gun_140_ijn",
+        "USN" => "gun_152_usn",
+        "KM" => "gun_150_km",
+        "MN" => "gun_155_mn",
+        _ => "gun_152_rn",
+    }
+}
+
+fn nation_dp_secondary(nation: &str) -> &'static str {
+    match nation {
+        "RN" => "gun_114_rn_dp",
+        "IJN" => "gun_127_ijn",
+        "USN" => "gun_127_usn_dp",
+        "KM" => "gun_105_km",
+        "MN" => "gun_100_mn",
+        _ => "gun_102_rn",
+    }
+}
+
 pub fn validate_ship_design(
     reg: &DataRegistry,
     cfg: &ShipBlueprintConfig,
 ) -> Result<ValidatedShipDesign, RefitError> {
-    let hull = reg
+    if cfg.schema_version != BLUEPRINT_SCHEMA_VERSION {
+        return Err(RefitError::UnsupportedSchemaVersion {
+            ship: cfg.name.clone(),
+            found: cfg.schema_version,
+            expected: BLUEPRINT_SCHEMA_VERSION,
+        });
+    }
+
+    let stock_hull = reg
         .hulls
         .get(&cfg.hull_id)
-        .ok_or_else(|| RefitError::UnknownHull(cfg.hull_id.clone()))?
-        .clone();
+        .ok_or_else(|| RefitError::UnknownHull(cfg.hull_id.clone()))?;
+    let mut hull = stock_hull.clone();
     let redline = reg
         .redlines
         .get(&hull.ship_class)
@@ -176,21 +381,165 @@ pub fn validate_ship_design(
             part: "deck",
         });
     }
+    if !cfg.turret_delta_mm.is_finite() {
+        return Err(RefitError::InvalidArmorDelta {
+            ship: cfg.name.clone(),
+            part: "turret",
+        });
+    }
 
+    // --- 4D Armor & TDS Validation ---
+    let belt_armor_mm = stock_hull.belt_armor_mm + cfg.belt_delta_mm;
+    if belt_armor_mm < redline.belt_min_mm || belt_armor_mm > redline.belt_max_mm {
+        return Err(RefitError::ArmorOutOfRange {
+            ship: cfg.name.clone(),
+            part: "belt",
+            value_mm: belt_armor_mm.round() as i32,
+            min_mm: redline.belt_min_mm.round() as u32,
+            max_mm: redline.belt_max_mm.round() as u32,
+        });
+    }
+    let deck_armor_mm = stock_hull.deck_armor_mm + cfg.deck_delta_mm;
+    if deck_armor_mm < redline.deck_min_mm || deck_armor_mm > redline.deck_max_mm {
+        return Err(RefitError::ArmorOutOfRange {
+            ship: cfg.name.clone(),
+            part: "deck",
+            value_mm: deck_armor_mm.round() as i32,
+            min_mm: redline.deck_min_mm.round() as u32,
+            max_mm: redline.deck_max_mm.round() as u32,
+        });
+    }
+    let turret_armor_mm = stock_hull.turret_armor_mm + cfg.turret_delta_mm;
+    if turret_armor_mm < redline.turret_min_mm || turret_armor_mm > redline.turret_max_mm {
+        return Err(RefitError::ArmorOutOfRange {
+            ship: cfg.name.clone(),
+            part: "turret",
+            value_mm: turret_armor_mm.round() as i32,
+            min_mm: redline.turret_min_mm.round() as u32,
+            max_mm: redline.turret_max_mm.round() as u32,
+        });
+    }
+
+    let tds_level = cfg.tds_level.unwrap_or(stock_hull.stock_tds_level);
+    if tds_level > redline.max_tds_level {
+        return Err(RefitError::TdsOutOfRange {
+            ship: cfg.name.clone(),
+            class: hull.ship_class,
+            level: tds_level,
+            max_level: redline.max_tds_level,
+        });
+    }
+
+    // Track signed tonnage and split TP into positive additions vs raw negative savings
+    // (negative savings refund at 60%, floored at 85% of hull.base_tp).
+    let mut tonnage_delta: i64 = 0;
+    let mut added_tp: i32 = 0;
+    let mut saved_tp: i32 = 0;
+    let mut record_tp = |delta: i32| {
+        if delta >= 0 {
+            added_tp += delta;
+        } else {
+            saved_tp += -delta;
+        }
+    };
+
+    let size_scale = (stock_hull.tonnage as f64 / 10_000.0).max(0.25);
+
+    // Armor deltas + Protection Scheme
+    let raw_armor_tons =
+        (cfg.belt_delta_mm * 16.0 + cfg.deck_delta_mm * 24.0 + cfg.turret_delta_mm * 11.0)
+            * size_scale;
+    let armor_tons_adj = match cfg.armor_scheme {
+        ArmorScheme::AllOrNothing => {
+            if raw_armor_tons > 0.0 {
+                raw_armor_tons * 0.90
+            } else {
+                raw_armor_tons
+            }
+        }
+        ArmorScheme::Distributed => {
+            raw_armor_tons + (stock_hull.tonnage as f64 * 0.022).max(35.0)
+        }
+    };
+    tonnage_delta += armor_tons_adj.round() as i64;
+    if cfg.armor_scheme == ArmorScheme::Distributed {
+        record_tp(((stock_hull.base_tp as f64) * 0.03).round().max(5.0) as i32);
+    }
+
+    for (delta, weight) in [
+        (cfg.belt_delta_mm, 0.45),
+        (cfg.deck_delta_mm, 0.70),
+        (cfg.turret_delta_mm, 0.35),
+    ] {
+        if delta > 0.0 {
+            record_tp((delta * weight).ceil() as i32);
+        } else if delta < 0.0 {
+            record_tp(-((-delta * weight).floor() as i32));
+        }
+    }
+
+    // TDS level adjustments relative to hull stock level
+    let mut torpedo_defense = stock_hull.torpedo_defense;
+    let mut cruise_knots = stock_hull.cruise_knots;
+    let tds_diff = tds_level as i32 - stock_hull.stock_tds_level as i32;
+    let tds_tons_step = if hull.ship_class.is_capital_or_cv() {
+        620
+    } else {
+        310
+    };
+    if tds_diff > 0 {
+        for _ in 0..tds_diff {
+            torpedo_defense = (1.0 - (1.0 - torpedo_defense) * 0.75).min(0.68);
+            cruise_knots = (cruise_knots - 0.4).max(10.0);
+            tonnage_delta += tds_tons_step;
+            record_tp(20);
+        }
+    } else if tds_diff < 0 {
+        for _ in 0..(-tds_diff) {
+            torpedo_defense = (torpedo_defense - 0.14).max(0.0);
+            cruise_knots += 0.3;
+            tonnage_delta -= tds_tons_step;
+            record_tp(-20);
+        }
+    }
+
+    // --- Main Gun Override (nation-lineage + class redline) ---
     let main_gun_id = cfg
         .main_gun_override
         .clone()
-        .unwrap_or_else(|| hull.main_gun_id.clone());
+        .unwrap_or_else(|| stock_hull.main_gun_id.clone());
     let gun = reg
         .guns
         .get(&main_gun_id)
         .ok_or_else(|| RefitError::UnknownGun(main_gun_id.clone()))?;
     let stock_gun = reg
         .guns
-        .get(&hull.main_gun_id)
-        .ok_or_else(|| RefitError::UnknownGun(hull.main_gun_id.clone()))?;
+        .get(&stock_hull.main_gun_id)
+        .ok_or_else(|| RefitError::UnknownGun(stock_hull.main_gun_id.clone()))?;
 
-    if hull.fore_turrets + hull.aft_turrets > 0
+    let has_main_turrets = stock_hull.fore_turrets + stock_hull.aft_turrets > 0;
+    if cfg.main_gun_override.is_some() && main_gun_id != stock_hull.main_gun_id {
+        if !has_main_turrets || hull.ship_class == ShipClass::Merchant {
+            return Err(RefitError::InvalidSubsystemForHull {
+                ship: cfg.name.clone(),
+                subsystem: "main_gun",
+            });
+        }
+        if !stock_hull.nation.is_empty()
+            && !gun.nation.is_empty()
+            && gun.nation != "INTL"
+            && gun.nation != stock_hull.nation
+        {
+            return Err(RefitError::IncompatibleWeaponNation {
+                ship: cfg.name.clone(),
+                hull_nation: stock_hull.nation.clone(),
+                weapon_id: gun.id.clone(),
+                weapon_nation: gun.nation.clone(),
+            });
+        }
+    }
+
+    if has_main_turrets
         && (gun.caliber_mm < redline.caliber_min_mm || gun.caliber_mm > redline.caliber_max_mm)
     {
         return Err(RefitError::CaliberOutOfRange {
@@ -202,27 +551,199 @@ pub fn validate_ship_design(
         });
     }
 
-    let belt_armor_mm = hull.belt_armor_mm + cfg.belt_delta_mm;
-    if belt_armor_mm < redline.belt_min_mm || belt_armor_mm > redline.belt_max_mm {
-        return Err(RefitError::ArmorOutOfRange {
-            ship: cfg.name.clone(),
-            part: "belt",
-            value_mm: belt_armor_mm.round() as i32,
-            min_mm: redline.belt_min_mm.round() as u32,
-            max_mm: redline.belt_max_mm.round() as u32,
-        });
-    }
-    let deck_armor_mm = hull.deck_armor_mm + cfg.deck_delta_mm;
-    if deck_armor_mm < redline.deck_min_mm || deck_armor_mm > redline.deck_max_mm {
-        return Err(RefitError::ArmorOutOfRange {
-            ship: cfg.name.clone(),
-            part: "deck",
-            value_mm: deck_armor_mm.round() as i32,
-            min_mm: redline.deck_min_mm.round() as u32,
-            max_mm: redline.deck_max_mm.round() as u32,
-        });
+    if main_gun_id != stock_hull.main_gun_id {
+        let cal_diff = gun.caliber_mm - stock_gun.caliber_mm;
+        let gun_tons = (cal_diff * 8.5 * size_scale.max(0.45)).round() as i64;
+        tonnage_delta += gun_tons;
+        if cal_diff > 0.0 {
+            record_tp((cal_diff * 0.70).ceil() as i32);
+        } else if cal_diff < 0.0 {
+            record_tp(-((-cal_diff * 0.65).floor() as i32));
+        }
     }
 
+    // --- Secondary & AA Package ---
+    match cfg.secondary_package {
+        SecondaryPackage::Stock => {}
+        SecondaryPackage::HeavyAntiSurface => {
+            if !matches!(hull.ship_class, ShipClass::BB | ShipClass::BC | ShipClass::CA) {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "secondary_heavy",
+                });
+            }
+            let gid = nation_heavy_secondary(&stock_hull.nation);
+            hull.secondary_gun_id = gid.to_string();
+            hull.secondary_barrels = stock_hull.secondary_barrels.max(8);
+            let added_barrels = hull.secondary_barrels.saturating_sub(stock_hull.secondary_barrels);
+            tonnage_delta += (280 + added_barrels as i64 * 42).min(900);
+            record_tp(18);
+        }
+        SecondaryPackage::DualPurposeAa => {
+            if matches!(hull.ship_class, ShipClass::Merchant | ShipClass::DD) {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "secondary_dp",
+                });
+            }
+            let gid = nation_dp_secondary(&stock_hull.nation);
+            hull.secondary_gun_id = gid.to_string();
+            hull.secondary_barrels = stock_hull.secondary_barrels.max(6);
+            hull.aa_rating += 2.5;
+            tonnage_delta += 210;
+            record_tp(18);
+        }
+        SecondaryPackage::CloseInAaBoost => {
+            if hull.ship_class == ShipClass::Merchant {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "secondary_aa_boost",
+                });
+            }
+            hull.aa_rating += 3.5;
+            tonnage_delta += if hull.ship_class.is_capital_or_cv() {
+                130
+            } else {
+                55
+            };
+            record_tp(12);
+        }
+        SecondaryPackage::Removed => {
+            if stock_hull.secondary_barrels == 0 {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "secondary_removed",
+                });
+            }
+            tonnage_delta -= (stock_hull.secondary_barrels as i64) * 30;
+            hull.secondary_barrels = 0;
+            hull.secondary_gun_id = String::new();
+            record_tp(if hull.ship_class.is_capital_or_cv() {
+                -28
+            } else {
+                -18
+            });
+        }
+    }
+
+    // --- Torpedo Package ---
+    let mut has_oxygen_torpedoes = false;
+    let mut has_heavy_torpedo_upgrade = false;
+    match cfg.torpedo_package {
+        TorpedoPackage::Stock => {
+            if !hull.torpedo_id.is_empty() {
+                if let Some(td) = reg.torpedoes.get(&hull.torpedo_id) {
+                    has_oxygen_torpedoes = td.is_oxygen;
+                }
+            }
+        }
+        TorpedoPackage::HeavyOrOxygen => {
+            if stock_hull.torpedo_tubes == 0 {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "torpedo_heavy",
+                });
+            }
+            if stock_hull.nation == "IJN" && reg.torpedoes.contains_key("torp_610_type93_ijn") {
+                hull.torpedo_id = "torp_610_type93_ijn".to_string();
+                has_oxygen_torpedoes = true;
+                tonnage_delta += 55 + (stock_hull.torpedo_tubes as i64) * 8;
+                record_tp(22);
+            } else {
+                has_heavy_torpedo_upgrade = true;
+                tonnage_delta += 40 + (stock_hull.torpedo_tubes as i64) * 6;
+                record_tp(15);
+            }
+        }
+        TorpedoPackage::Removed => {
+            if stock_hull.torpedo_tubes == 0 {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "torpedo_removed",
+                });
+            }
+            tonnage_delta -= (stock_hull.torpedo_tubes as i64) * 22;
+            let refund_raw = ((stock_hull.torpedo_tubes * 3).clamp(10, 32)) as i32;
+            hull.torpedo_tubes = 0;
+            hull.torpedo_salvos = 0;
+            hull.torpedo_mounts.clear();
+            hull.torpedo_id = String::new();
+            record_tp(-refund_raw);
+        }
+    }
+
+    // --- Propulsion Package ---
+    let mut max_speed_hex = stock_hull.max_speed_hex.min(redline.max_speed_hex);
+    let mut boiler_redundancy = 0u8;
+    let mut has_high_pressure_machinery = false;
+    match cfg.propulsion_package {
+        PropulsionPackage::Stock => {}
+        PropulsionPackage::HighPressureBoost => {
+            if hull.ship_class == ShipClass::Merchant {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "propulsion_boost",
+                });
+            }
+            has_high_pressure_machinery = true;
+            let boost_cap = match hull.ship_class {
+                ShipClass::DD => 6,
+                ShipClass::CL | ShipClass::CA | ShipClass::BC => 5,
+                ShipClass::BB | ShipClass::CV => 4,
+                ShipClass::Merchant => 2,
+            };
+            max_speed_hex = (max_speed_hex + 1).min(redline.max_speed_hex + 1).min(boost_cap);
+            cruise_knots += 2.5;
+            tonnage_delta += ((stock_hull.tonnage as f64) * 0.025).round().max(55.0) as i64;
+            record_tp(if hull.ship_class.is_capital_or_cv() {
+                25
+            } else {
+                15
+            });
+        }
+        PropulsionPackage::CompartmentalizedRedundancy => {
+            if matches!(hull.ship_class, ShipClass::Merchant | ShipClass::DD) {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "propulsion_redundancy",
+                });
+            }
+            boiler_redundancy = 1;
+            tonnage_delta += ((stock_hull.tonnage as f64) * 0.028).round().max(120.0) as i64;
+            record_tp(18);
+        }
+    }
+
+    // --- CV Air Wing Allocation ---
+    if let Some(wing) = cfg.cv_air_wing {
+        if hull.ship_class != ShipClass::CV {
+            return Err(RefitError::InvalidSubsystemForHull {
+                ship: cfg.name.clone(),
+                subsystem: "cv_air_wing",
+            });
+        }
+        let capacity = stock_hull.carrier_recon_flights
+            + stock_hull.carrier_fighter_flights
+            + stock_hull.carrier_torpedo_flights;
+        let requested = wing
+            .recon
+            .saturating_add(wing.fighter)
+            .saturating_add(wing.torpedo);
+        if requested != capacity {
+            return Err(RefitError::InvalidCarrierAirWing {
+                ship: cfg.name.clone(),
+                requested,
+                capacity,
+            });
+        }
+        let torp_diff = wing.torpedo as i32 - stock_hull.carrier_torpedo_flights as i32;
+        record_tp(torp_diff * 5);
+        hull.carrier_recon_flights = wing.recon;
+        hull.carrier_fighter_flights = wing.fighter;
+        hull.carrier_torpedo_flights = wing.torpedo;
+    }
+
+    // --- Unified General Equipment Pool (2..=4 slots + mutex groups) ---
     let slot_cap = hull.equipment_slots.min(redline.equipment_slots);
     if cfg.equipment_ids.len() > slot_cap as usize {
         return Err(RefitError::TooManyEquipmentSlots {
@@ -232,33 +753,24 @@ pub fn validate_ship_design(
         });
     }
 
-    let mut refit_tp = 0u32;
-    let armor_added = cfg.belt_delta_mm.max(0.0) + cfg.deck_delta_mm.max(0.0) * 1.5;
-    refit_tp = refit_tp.saturating_add((armor_added * 0.5).ceil() as u32);
-
-    // Charge TP for upgrading main gun caliber beyond stock (Ch. 07 Iron Rule #1)
-    let caliber_delta_mm = (gun.caliber_mm - stock_gun.caliber_mm).max(0.0);
-    if caliber_delta_mm > 0.0 {
-        refit_tp = refit_tp.saturating_add((caliber_delta_mm * 0.75).ceil() as u32);
-    }
-
-    let flash_protection = hull.default_flash_protection;
+    let flash_protection = stock_hull.default_flash_protection;
     let mut has_anti_flash_upgrade = false;
-    let mut has_torpedo_bulge = false;
-    let mut floatplanes = hull.floatplanes;
-    let mut catapults = hull.catapults;
-    let mut smoke_charges = hull.smoke_charges;
+    let mut floatplanes = stock_hull.floatplanes;
+    let mut catapults = stock_hull.catapults;
+    let mut smoke_charges = stock_hull.smoke_charges;
     let mut extra_smoke_duration = 0u8;
-    let mut torpedo_defense = hull.torpedo_defense;
-    let mut cruise_knots = hull.cruise_knots;
-    let mut max_speed_hex = hull.max_speed_hex.min(redline.max_speed_hex);
     let mut has_met_station = false;
     let mut has_enhanced_fc = false;
+    let mut has_radar_fc = false;
+    let mut has_aa_director = false;
+    let mut has_elite_dc = false;
+    let mut has_aux_steering = false;
     let mut has_deck_reload = false;
     let mut has_enhanced_illum = false;
     let mut has_fleet_radio = false;
 
     let mut seen_eq: BTreeSet<&str> = BTreeSet::new();
+    let mut seen_mutex: BTreeMap<String, String> = BTreeMap::new();
     for eq_id in &cfg.equipment_ids {
         if !seen_eq.insert(eq_id.as_str()) {
             return Err(RefitError::DuplicateEquipment {
@@ -277,11 +789,26 @@ pub fn validate_ship_design(
                 class: hull.ship_class,
             });
         }
-        refit_tp = refit_tp.saturating_add(eq.tp_cost);
+        if let Some(group) = &eq.mutex_group {
+            if let Some(existing) = seen_mutex.insert(group.clone(), eq_id.clone()) {
+                return Err(RefitError::ConflictingEquipmentGroup {
+                    ship: cfg.name.clone(),
+                    group: group.clone(),
+                    first: existing,
+                    second: eq_id.clone(),
+                });
+            }
+        }
+        record_tp(eq.tp_cost as i32);
+        tonnage_delta += eq.tonnage_cost as i64;
         match eq.effect {
             EquipmentEffect::MeteorologicalStation => has_met_station = true,
             EquipmentEffect::AntiFlashDoors => has_anti_flash_upgrade = true,
             EquipmentEffect::EnhancedFireControl => has_enhanced_fc = true,
+            EquipmentEffect::RadarFireControl => has_radar_fc = true,
+            EquipmentEffect::AaDirector => has_aa_director = true,
+            EquipmentEffect::EliteDamageControl => has_elite_dc = true,
+            EquipmentEffect::AuxiliarySteering => has_aux_steering = true,
             EquipmentEffect::CatapultFloatplane => {
                 floatplanes = floatplanes.saturating_add(1);
                 catapults = catapults.saturating_add(1).min(2);
@@ -292,51 +819,68 @@ pub fn validate_ship_design(
             }
             EquipmentEffect::DeckTorpedoReload => has_deck_reload = true,
             EquipmentEffect::EnhancedIllumination => has_enhanced_illum = true,
-            EquipmentEffect::TorpedoBulge => {
-                has_torpedo_bulge = true;
-                // Multiplicative 30% torpedo damage reduction, -0.5 kt cruise speed (Ch. 07 L53)
-                torpedo_defense = (1.0 - (1.0 - torpedo_defense) * 0.70).min(0.65);
-                cruise_knots = (cruise_knots - 0.5).max(10.0);
-            }
             EquipmentEffect::FleetFlagshipRadio => has_fleet_radio = true,
         }
     }
 
-    // Weight conservation (Ch. 07 Iron Rule #1): heavy net armor + gun up-gunning trades 1 hex speed
-    // when freeboard margin is exceeded without shedding weight elsewhere.
-    let net_weight_score = cfg.belt_delta_mm + cfg.deck_delta_mm * 1.5 + caliber_delta_mm * 1.2;
-    if net_weight_score > 45.0 && max_speed_hex > redline.min_speed_hex {
-        max_speed_hex -= 1;
-        cruise_knots = (cruise_knots - 1.5).max(10.0);
-    }
-
-    if refit_tp > hull.max_refit_points {
-        return Err(RefitError::RefitPointsExceeded {
+    // --- Displacement Bands & Overweight Draft Penalty ---
+    let min_possible_tons = ((stock_hull.tonnage as f64) * 0.72).round() as i64;
+    let displacement_tons = (stock_hull.tonnage as i64 + tonnage_delta).max(min_possible_tons) as u32;
+    if displacement_tons > stock_hull.max_tonnage {
+        return Err(RefitError::DisplacementExceeded {
             ship: cfg.name.clone(),
-            spent: refit_tp,
-            max: hull.max_refit_points,
+            displacement_tons,
+            max_tonnage: stock_hull.max_tonnage,
         });
     }
+    let is_overweight = displacement_tons > stock_hull.overweight_tonnage;
+    if is_overweight {
+        max_speed_hex = max_speed_hex.saturating_sub(1).max(redline.min_speed_hex);
+        cruise_knots = (cruise_knots - 1.5).max(10.0);
+        hull.buoyancy = (hull.buoyancy * 0.92).round();
+    }
 
-    let total_tp = hull.base_tp.saturating_add(refit_tp);
+    // --- TP Refund (60%) & 85% Base TP Floor ---
+    let refund_tp = ((saved_tp as f64) * 0.60).floor() as i32;
+    let min_tp = ((stock_hull.base_tp as f64) * 0.85).ceil() as i32;
+    let total_tp = (stock_hull.base_tp as i32 + added_tp - refund_tp)
+        .max(min_tp)
+        .max(1) as u32;
+
     Ok(ValidatedShipDesign {
+        schema_version: BLUEPRINT_SCHEMA_VERSION,
         name: cfg.name.clone(),
         main_gun_id,
         belt_armor_mm,
         deck_armor_mm,
+        turret_armor_mm,
+        tds_level,
+        armor_scheme: cfg.armor_scheme,
+        secondary_package: cfg.secondary_package,
+        torpedo_package: cfg.torpedo_package,
+        propulsion_package: cfg.propulsion_package,
+        displacement_tons,
+        is_overweight,
+        boiler_redundancy,
+        has_high_pressure_machinery,
+        has_oxygen_torpedoes,
+        has_heavy_torpedo_upgrade,
         max_speed_hex,
         cruise_knots,
         severe_turn_penalty_pulses: redline.severe_turn_penalty_pulses,
         torpedo_defense,
         flash_protection,
         has_anti_flash_upgrade,
-        has_torpedo_bulge,
         floatplanes,
         catapults,
         smoke_charges,
         extra_smoke_duration,
         has_met_station,
         has_enhanced_fc,
+        has_radar_fc,
+        has_aa_director,
+        has_elite_dc,
+        has_aux_steering,
         has_deck_reload,
         has_enhanced_illum,
         has_fleet_radio,

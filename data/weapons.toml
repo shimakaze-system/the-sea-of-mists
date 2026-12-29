@@ -5,6 +5,7 @@
 [[gun]]
 id = "gun_410_ijn"
 name = "IJN 41cm/45 Type 3"
+nation = "IJN"
 caliber_mm = 410.0
 shell_mass_kg = 1000.0
 muzzle_vel_mps = 790.0
@@ -20,10 +21,12 @@ he_fire_chance = 0.28
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_406_usn"
 name = "USN 16\"/45 Mark 1"
+nation = "USN"
 caliber_mm = 406.4
 shell_mass_kg = 957.0
 muzzle_vel_mps = 792.0
@@ -39,10 +42,12 @@ he_fire_chance = 0.27
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_381_rn"
 name = "RN BL 15-inch Mk I"
+nation = "RN"
 caliber_mm = 381.0
 shell_mass_kg = 871.0
 muzzle_vel_mps = 749.0
@@ -58,10 +63,12 @@ he_fire_chance = 0.26
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_356_ijn"
 name = "IJN 35.6cm/45 Type 41"
+nation = "IJN"
 caliber_mm = 356.0
 shell_mass_kg = 635.0
 muzzle_vel_mps = 775.0
@@ -77,10 +84,12 @@ he_fire_chance = 0.24
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_283_km"
 name = "KM 28cm/52 SK C/28"
+nation = "KM"
 caliber_mm = 283.0
 shell_mass_kg = 300.0
 muzzle_vel_mps = 910.0
@@ -96,10 +105,12 @@ he_fire_chance = 0.22
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_203_rn"
 name = "RN BL 8-inch Mk VIII"
+nation = "RN"
 caliber_mm = 203.2
 shell_mass_kg = 116.1
 muzzle_vel_mps = 855.0
@@ -115,10 +126,12 @@ he_fire_chance = 0.14
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_203_ijn"
 name = "IJN 20cm/50 Type 3"
+nation = "IJN"
 caliber_mm = 203.0
 shell_mass_kg = 110.0
 muzzle_vel_mps = 870.0
@@ -134,10 +147,12 @@ he_fire_chance = 0.14
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_203_usn"
 name = "USN 8\"/55 Mark 9"
+nation = "USN"
 caliber_mm = 203.2
 shell_mass_kg = 118.0
 muzzle_vel_mps = 853.0
@@ -153,10 +168,12 @@ he_fire_chance = 0.14
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_152_rn"
 name = "RN BL 6-inch Mk XII/XXIII"
+nation = "RN"
 caliber_mm = 152.4
 shell_mass_kg = 45.4
 muzzle_vel_mps = 841.0
@@ -172,10 +189,12 @@ he_fire_chance = 0.10
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_152_usn"
 name = "USN 6\"/53 Mark 12"
+nation = "USN"
 caliber_mm = 152.4
 shell_mass_kg = 47.6
 muzzle_vel_mps = 914.0
@@ -191,10 +210,12 @@ he_fire_chance = 0.10
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_140_ijn"
 name = "IJN 14cm/50 Type 3"
+nation = "IJN"
 caliber_mm = 140.0
 shell_mass_kg = 38.0
 muzzle_vel_mps = 850.0
@@ -210,10 +231,12 @@ he_fire_chance = 0.09
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_127_ijn"
 name = "IJN 12.7cm/50 Type 3"
+nation = "IJN"
 caliber_mm = 127.0
 shell_mass_kg = 23.0
 muzzle_vel_mps = 910.0
@@ -229,10 +252,12 @@ he_fire_chance = 0.08
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = true
 
 [[gun]]
 id = "gun_127_usn"
 name = "USN 5\"/51 Mark 7"
+nation = "USN"
 caliber_mm = 127.0
 shell_mass_kg = 22.7
 muzzle_vel_mps = 960.0
@@ -248,10 +273,12 @@ he_fire_chance = 0.07
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_120_rn"
 name = "RN QF 4.7-inch Mk I/IX"
+nation = "RN"
 caliber_mm = 120.0
 shell_mass_kg = 22.7
 muzzle_vel_mps = 808.0
@@ -267,10 +294,12 @@ he_fire_chance = 0.07
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_102_usn"
 name = "USN 4\"/50 Mark 9"
+nation = "USN"
 caliber_mm = 101.6
 shell_mass_kg = 15.0
 muzzle_vel_mps = 884.0
@@ -286,10 +315,12 @@ he_fire_chance = 0.06
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_102_rn"
 name = "RN QF 4-inch Mk V"
+nation = "RN"
 caliber_mm = 101.6
 shell_mass_kg = 14.1
 muzzle_vel_mps = 728.0
@@ -305,6 +336,7 @@ he_fire_chance = 0.06
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = true
 
 # ---------------------------------------------------------------------------
 # Historical Interwar Torpedoes
@@ -313,47 +345,57 @@ is_heavy = false
 [[torpedo]]
 id = "torp_533_rn"
 name = "RN 21-inch Mk V/VII"
+nation = "RN"
 speed_hex_per_turn = 4
 range_hex = 9
 damage_structure = 215.0
 damage_buoyancy = 350.0
 crit_chance = 0.14
+is_oxygen = false
 
 [[torpedo]]
 id = "torp_533_usn"
 name = "USN 21-inch Mk VIII"
+nation = "USN"
 speed_hex_per_turn = 4
 range_hex = 8
 damage_structure = 200.0
 damage_buoyancy = 330.0
 crit_chance = 0.13
+is_oxygen = false
 
 [[torpedo]]
 id = "torp_610_ijn"
 name = "IJN 61cm Type 8/90"
+nation = "IJN"
 speed_hex_per_turn = 5
 range_hex = 11
 damage_structure = 265.0
 damage_buoyancy = 430.0
 crit_chance = 0.16
+is_oxygen = false
 
 [[torpedo]]
 id = "torp_533_sub"
 name = "21-inch Submerged Capital Torpedo"
+nation = "INTL"
 speed_hex_per_turn = 4
 range_hex = 7
 damage_structure = 185.0
 damage_buoyancy = 290.0
 crit_chance = 0.12
+is_oxygen = false
 
 [[torpedo]]
 id = "torp_450_air"
 name = "18-inch Mk VIII / Type 91 Aerial Torpedo"
+nation = "INTL"
 speed_hex_per_turn = 3
 range_hex = 5
 damage_structure = 120.0
 damage_buoyancy = 195.0
 crit_chance = 0.10
+is_oxygen = false
 
 # ---------------------------------------------------------------------------
 # Historical Interwar KM & MN Guns
@@ -362,6 +404,7 @@ crit_chance = 0.10
 [[gun]]
 id = "gun_330_mn"
 name = "MN 330mm/50 Mle 1931"
+nation = "MN"
 caliber_mm = 330.0
 shell_mass_kg = 560.0
 muzzle_vel_mps = 870.0
@@ -377,10 +420,12 @@ he_fire_chance = 0.23
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = true
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_203_km"
 name = "KM 20.3cm/60 SK C/34"
+nation = "KM"
 caliber_mm = 203.0
 shell_mass_kg = 122.0
 muzzle_vel_mps = 925.0
@@ -396,10 +441,12 @@ he_fire_chance = 0.14
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_203_mn"
 name = "MN 203mm/50 Mle 1924"
+nation = "MN"
 caliber_mm = 203.0
 shell_mass_kg = 123.1
 muzzle_vel_mps = 850.0
@@ -415,10 +462,12 @@ he_fire_chance = 0.14
 reload_turns = 1
 shots_per_barrel = 1
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_155_mn"
 name = "MN 155mm/50 Mle 1920"
+nation = "MN"
 caliber_mm = 155.0
 shell_mass_kg = 56.5
 muzzle_vel_mps = 850.0
@@ -434,10 +483,12 @@ he_fire_chance = 0.10
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_150_km"
 name = "KM 15cm/60 SK C/25"
+nation = "KM"
 caliber_mm = 149.1
 shell_mass_kg = 45.5
 muzzle_vel_mps = 960.0
@@ -453,10 +504,12 @@ he_fire_chance = 0.10
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_130_mn"
 name = "MN 130mm/40 Mle 1924"
+nation = "MN"
 caliber_mm = 130.0
 shell_mass_kg = 32.0
 muzzle_vel_mps = 735.0
@@ -472,10 +525,12 @@ he_fire_chance = 0.08
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = false
 
 [[gun]]
 id = "gun_105_km"
 name = "KM 10.5cm/45 SK C/32"
+nation = "KM"
 caliber_mm = 105.0
 shell_mass_kg = 15.1
 muzzle_vel_mps = 785.0
@@ -491,10 +546,12 @@ he_fire_chance = 0.06
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = true
 
 [[gun]]
 id = "gun_100_mn"
 name = "MN 100mm/45 Mle 1930"
+nation = "MN"
 caliber_mm = 100.0
 shell_mass_kg = 13.5
 muzzle_vel_mps = 780.0
@@ -510,6 +567,7 @@ he_fire_chance = 0.06
 reload_turns = 1
 shots_per_barrel = 2
 is_heavy = false
+is_dual_purpose = true
 
 # ---------------------------------------------------------------------------
 # Historical Interwar KM & MN Torpedoes
@@ -518,17 +576,141 @@ is_heavy = false
 [[torpedo]]
 id = "torp_533_km"
 name = "KM 53.3cm G7a"
+nation = "KM"
 speed_hex_per_turn = 4
 range_hex = 9
 damage_structure = 210.0
 damage_buoyancy = 345.0
 crit_chance = 0.14
+is_oxygen = false
 
 [[torpedo]]
 id = "torp_550_mn"
 name = "MN 550mm Mle 1923DT"
+nation = "MN"
 speed_hex_per_turn = 4
 range_hex = 10
 damage_structure = 230.0
 damage_buoyancy = 370.0
 crit_chance = 0.15
+is_oxygen = false
+
+# ---------------------------------------------------------------------------
+# Schema v2 Nation-Lineage Guns & Oxygen Torpedo
+# ---------------------------------------------------------------------------
+
+[[gun]]
+id = "gun_155_ijn"
+name = "IJN 15.5cm/60 3rd Year Type"
+nation = "IJN"
+caliber_mm = 155.0
+shell_mass_kg = 55.87
+muzzle_vel_mps = 920.0
+drag_coeff = 0.044
+krupp_factor = 2160.0
+max_range_hex = 14
+base_acc_near = 0.31
+base_acc_mid = 0.21
+base_acc_far = 0.105
+ap_damage = 34.0
+he_damage = 23.5
+he_fire_chance = 0.11
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = false
+
+[[gun]]
+id = "gun_114_rn_dp"
+name = "RN QF 4.5-inch Mk I DP"
+nation = "RN"
+caliber_mm = 114.0
+shell_mass_kg = 25.0
+muzzle_vel_mps = 746.0
+drag_coeff = 0.056
+krupp_factor = 2040.0
+max_range_hex = 9
+base_acc_near = 0.32
+base_acc_mid = 0.21
+base_acc_far = 0.105
+ap_damage = 14.2
+he_damage = 12.8
+he_fire_chance = 0.07
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = true
+
+[[gun]]
+id = "gun_127_usn_dp"
+name = "USN 5\"/38 Mark 12 DP"
+nation = "USN"
+caliber_mm = 127.0
+shell_mass_kg = 25.0
+muzzle_vel_mps = 792.0
+drag_coeff = 0.054
+krupp_factor = 2060.0
+max_range_hex = 10
+base_acc_near = 0.325
+base_acc_mid = 0.215
+base_acc_far = 0.11
+ap_damage = 16.5
+he_damage = 14.6
+he_fire_chance = 0.08
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = true
+
+[[gun]]
+id = "gun_127_km"
+name = "KM 12.7cm/45 SK C/34"
+nation = "KM"
+caliber_mm = 127.0
+shell_mass_kg = 28.0
+muzzle_vel_mps = 830.0
+drag_coeff = 0.053
+krupp_factor = 2070.0
+max_range_hex = 10
+base_acc_near = 0.315
+base_acc_mid = 0.205
+base_acc_far = 0.105
+ap_damage = 17.8
+he_damage = 14.9
+he_fire_chance = 0.08
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = false
+
+[[gun]]
+id = "gun_138_mn"
+name = "MN 138.6mm/40 Mle 1927"
+nation = "MN"
+caliber_mm = 138.6
+shell_mass_kg = 40.0
+muzzle_vel_mps = 700.0
+drag_coeff = 0.052
+krupp_factor = 2060.0
+max_range_hex = 11
+base_acc_near = 0.305
+base_acc_mid = 0.195
+base_acc_far = 0.095
+ap_damage = 22.8
+he_damage = 18.0
+he_fire_chance = 0.09
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = false
+
+[[torpedo]]
+id = "torp_610_type93_ijn"
+name = "IJN 61cm Type 93 Oxygen Torpedo"
+nation = "IJN"
+speed_hex_per_turn = 5
+range_hex = 14
+damage_structure = 310.0
+damage_buoyancy = 495.0
+crit_chance = 0.20
+is_oxygen = true

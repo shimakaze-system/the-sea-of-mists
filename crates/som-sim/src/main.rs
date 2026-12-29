@@ -189,12 +189,20 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
                 target_class: def.ship_class,
                 target_belt_mm: def.belt_armor_mm,
                 target_deck_mm: def.deck_armor_mm,
+                target_turret_mm: def.turret_armor_mm,
+                target_armor_scheme: som_core::refit::ArmorScheme::AllOrNothing,
+                target_has_fore_turrets: def.fore_turrets > 0,
+                target_has_aft_turrets: def.aft_turrets > 0,
+                target_has_loaded_deck_torps: false,
+                target_has_oxygen_torps: false,
                 target_flash_protection: flash_prot,
                 target_anti_flash_upgrade: anti_flash_upgrade,
                 aspect_obliquity_cos: 0.94,
+                incoming_aspect_end: 0,
                 straddle_bonus: straddle,
                 air_spot_bonus: 0.0,
                 enhanced_fc: false,
+                attacker_radar_fc: false,
                 weather: WeatherKind::Clear,
                 smoke_acc_penalty: 0.0,
                 attacker_turning: false,
@@ -221,7 +229,7 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
                             total_cits += 1;
                         }
                         if crit == CritKind::WaterlineBreach {
-                            flooding = (flooding + 1).min(3);
+                            flooding = (flooding + 1).min(4);
                         }
                         if crit == CritKind::MagazineDetonation {
                             det_now = true;

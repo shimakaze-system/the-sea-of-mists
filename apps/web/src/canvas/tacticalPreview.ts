@@ -76,13 +76,25 @@ export function planningMaxDelta(ship: ShipState): number {
 
 // Exact match to ShipState::effective_max_speed in crates/som-core/src/model.rs.
 export function effectiveMaxSpeed(ship: ShipState): number {
-  if (ship.fire_stacks >= 4) return 0;
+  const activeFires = ship.fire_zones
+    ? ship.fire_zones.filter(Boolean).length
+    : ship.fire_stacks;
+  if (ship.fire_stacks >= 4 || activeFires >= 4) return 0;
   const buoyRatio = ship.buoyancy / Math.max(1, ship.max_buoyancy);
   if (buoyRatio < 0.15) return 0;
   let maxS = ship.design.max_speed_hex;
-  if (buoyRatio < 0.6) maxS = Math.max(0, maxS - 1);
-  if (buoyRatio < 0.3) maxS = Math.max(0, maxS - 1);
+  if (buoyRatio < 0.65) maxS = Math.max(0, maxS - 1);
+  if (buoyRatio < 0.35) maxS = Math.max(0, maxS - 1);
   if (ship.boiler_damage_turns > 0) maxS = Math.max(0, maxS - 1);
+  const permBoilerPen = Math.max(
+    0,
+    (ship.boiler_rooms_destroyed ?? 0) - (ship.design.boiler_redundancy ?? 0),
+  );
+  if (permBoilerPen > 0) maxS = Math.max(0, maxS - permBoilerPen);
+  if ((ship.shafts_damaged ?? 0) > 0) maxS = Math.max(0, maxS - 1);
+  if (ship.rudder_jam_turns > 0 && ship.design.has_aux_steering) {
+    maxS = Math.min(maxS, 1);
+  }
   return Math.max(1, maxS);
 }
 
@@ -126,11 +138,14 @@ export function effectiveTurnInterval(ship: ShipState, telegraph: Telegraph = sh
   const sevPen = ship.design.severe_turn_penalty_pulses;
   const buoyRatio = ship.buoyancy / Math.max(1, ship.max_buoyancy);
   const flankPen = telegraph === "Flank" && ship.design.hull.ship_class !== "DD";
-  if (buoyRatio < 0.3 || flankPen) {
+  if (buoyRatio < 0.35 || flankPen) {
     interval += sevPen;
   }
   if (ship.rudder_damaged_turns > 0) {
     interval += sevPen;
+  }
+  if (ship.bow_trim_penalty) {
+    interval += 1;
   }
   return interval;
 }
@@ -240,8 +255,14 @@ export function simulateShipPath(ship: ShipState, opts: SimulatePathOptions): Si
       }
     }
 
-    // Jammed rudder forces a turn on pulse 3 while underway.
-    if (ship.rudder_jam_turns > 0 && pulse === 3 && effectiveSpeed > 0 && ship.fire_stacks < 4) {
+    // Jammed rudder forces a turn on pulse 3 while underway unless aux steering holds straight course.
+    if (
+      ship.rudder_jam_turns > 0 &&
+      !ship.design.has_aux_steering &&
+      pulse === 3 &&
+      effectiveSpeed > 0 &&
+      ship.fire_stacks < 4
+    ) {
       const jamDir: TurnCmd = ship.rudder_jam_dir === "None" ? "Right" : ship.rudder_jam_dir;
       facing = turnFacing(facing, jamDir);
     }
@@ -1309,11 +1330,21 @@ export function estimateGunneryHit(
   }
 
   const base = baseRangeAccuracy(gun, rangeHex);
-  const weatherMod = weatherGunMod(weather, attacker.design.hull.ship_class);
+  let weatherMod = weatherGunMod(weather, attacker.design.hull.ship_class);
+  const radarActive = Boolean(attacker.design.has_radar_fc) && attacker.fc_damage_turns === 0;
+  if (
+    radarActive &&
+    weatherMod < 0 &&
+    (weather === "LightMist" || weather === "DenseFog" || weather === "Rain" || weather === "Night")
+  ) {
+    weatherMod *= 0.4;
+  }
   const turnMod = attacker.turning_cooldown_pulses > 0 ? -0.1 : 0;
   const flankMod = attacker.telegraph === "Flank" ? -0.05 : 0;
-  const fcDmgMod = attacker.fc_damage_turns > 0 ? -0.15 : 0;
-  const fcEqMod = attacker.design.has_enhanced_fc ? 0.03 : 0;
+  const fcDmgMod =
+    (attacker.fc_damage_turns > 0 ? -0.15 : 0) +
+    (attacker.fire_zones?.[1] ? -0.05 : 0);
+  const fcEqMod = attacker.design.has_enhanced_fc ? 0.03 : radarActive ? 0.02 : 0;
   const crossTMod = crossingT ? 0.15 : 0;
   const airSpotBonus = airSpotted ? 0.08 : 0;
   const targetSpeed = isFullShipState(target) ? target.speed_hex : target.approx_speed_hex;

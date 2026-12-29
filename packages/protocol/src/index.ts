@@ -75,11 +75,45 @@ export interface SecondaryBatteryState {
   port: SecondaryBatterySideState;
   starboard: SecondaryBatterySideState;
 }
+export const BLUEPRINT_SCHEMA_VERSION = 2 as const;
+
+export type ArmorScheme = "AllOrNothing" | "Distributed";
+export type SecondaryPackage =
+  | "Stock"
+  | "HeavyAntiSurface"
+  | "DualPurposeAa"
+  | "CloseInAaBoost"
+  | "Removed";
+export type TorpedoPackage = "Stock" | "HeavyOrOxygen" | "Removed";
+export type PropulsionPackage =
+  | "Stock"
+  | "HighPressureBoost"
+  | "CompartmentalizedRedundancy";
+
+export interface CvAirWingConfig {
+  recon: number;
+  fighter: number;
+  torpedo: number;
+}
+
+export type HullZone =
+  | "Bow"
+  | "ForeTurrets"
+  | "Superstructure"
+  | "MidshipsCitadel"
+  | "AftTurrets"
+  | "Stern";
+export type FireZone = "Fore" | "Superstructure" | "Midships" | "Aft";
+export type ZoneAppearance = "Intact" | "Damaged" | "Charred";
+
 export type CritKind =
   | "MagazineDetonation"
   | "TurretBurnout"
+  | "TorpedoMountDetonation"
   | "RudderJam"
+  | "PropellerShaftHit"
   | "BoilerRupture"
+  | "BoilerRoomDestroyed"
   | "BridgeFcHit"
   | "WaterlineBreach"
   | "StandardCitadel";
@@ -92,6 +126,7 @@ export interface Hex {
 export interface GunDef {
   id: string;
   name: string;
+  nation?: string;
   caliber_mm: number;
   shell_mass_kg: number;
   muzzle_vel_mps: number;
@@ -107,16 +142,19 @@ export interface GunDef {
   reload_turns: number;
   shots_per_barrel: number;
   is_heavy: boolean;
+  is_dual_purpose?: boolean;
 }
 
 export interface TorpedoDef {
   id: string;
   name: string;
+  nation?: string;
   speed_hex_per_turn: number;
   range_hex: number;
   damage_structure: number;
   damage_buoyancy: number;
   crit_chance: number;
+  is_oxygen?: boolean;
 }
 
 export interface ClassRedline {
@@ -127,6 +165,9 @@ export interface ClassRedline {
   belt_max_mm: number;
   deck_min_mm: number;
   deck_max_mm: number;
+  turret_min_mm: number;
+  turret_max_mm: number;
+  max_tds_level: number;
   min_speed_hex: number;
   max_speed_hex: number;
   equipment_slots: number;
@@ -142,6 +183,8 @@ export interface HullDef {
   ship_class: ShipClass;
   base_tp: number;
   tonnage: number;
+  overweight_tonnage?: number;
+  max_tonnage?: number;
   max_speed_hex: number;
   cruise_knots: number;
   turn_interval_pulses: number;
@@ -150,7 +193,9 @@ export interface HullDef {
   buoyancy: number;
   belt_armor_mm: number;
   deck_armor_mm: number;
+  turret_armor_mm?: number;
   torpedo_defense: number;
+  stock_tds_level?: number;
   main_gun_id: string;
   fore_turrets: number;
   aft_turrets: number;
@@ -172,13 +217,14 @@ export interface HullDef {
   default_flash_protection: boolean;
   size_spot_mod: number;
   equipment_slots: number;
-  max_refit_points: number;
 }
 
 export interface EquipmentDef {
   id: string;
   name: string;
   tp_cost: number;
+  tonnage_cost?: number;
+  mutex_group?: string | null;
   allowed_classes: ShipClass[];
   effect: string;
 }
@@ -206,34 +252,58 @@ export interface ScenarioDef {
 }
 
 export interface ShipBlueprintConfig {
+  schema_version: number;
   name: string;
   hull_id: string;
   main_gun_override: string | null;
+  secondary_package?: SecondaryPackage;
+  torpedo_package?: TorpedoPackage;
+  propulsion_package?: PropulsionPackage;
+  cv_air_wing?: CvAirWingConfig | null;
   belt_delta_mm: number;
   deck_delta_mm: number;
+  turret_delta_mm?: number;
+  tds_level?: number | null;
+  armor_scheme?: ArmorScheme;
   equipment_ids: string[];
   flagship: boolean;
 }
 
 export interface ValidatedShipDesign {
+  schema_version?: number;
   name: string;
   hull: HullDef;
   main_gun_id: string;
   belt_armor_mm: number;
   deck_armor_mm: number;
+  turret_armor_mm?: number;
+  tds_level?: number;
+  armor_scheme?: ArmorScheme;
+  secondary_package?: SecondaryPackage;
+  torpedo_package?: TorpedoPackage;
+  propulsion_package?: PropulsionPackage;
+  displacement_tons?: number;
+  is_overweight?: boolean;
+  boiler_redundancy?: number;
+  has_high_pressure_machinery?: boolean;
+  has_oxygen_torpedoes?: boolean;
+  has_heavy_torpedo_upgrade?: boolean;
   max_speed_hex: number;
   cruise_knots: number;
   severe_turn_penalty_pulses: number;
   torpedo_defense: number;
   flash_protection: boolean;
   has_anti_flash_upgrade: boolean;
-  has_torpedo_bulge: boolean;
   floatplanes: number;
   catapults?: number;
   smoke_charges: number;
   extra_smoke_duration: number;
   has_met_station: boolean;
   has_enhanced_fc: boolean;
+  has_radar_fc?: boolean;
+  has_aa_director?: boolean;
+  has_elite_dc?: boolean;
+  has_aux_steering?: boolean;
   has_deck_reload: boolean;
   has_enhanced_illum: boolean;
   has_fleet_radio?: boolean;
@@ -263,15 +333,19 @@ export interface BallisticRow {
   angle_of_fall_deg: number;
   belt_pen_mm: number;
   deck_pen_mm: number;
+  turret_pen_mm?: number;
   base_acc: number;
   zone: "belt_pen" | "deck_pen" | "immune";
+  turret_pen?: boolean;
 }
 
 export interface BallisticsResult {
   gun_id: string;
   belt_mm: number;
   deck_mm: number;
+  turret_mm?: number;
   immunity_zone: [number, number] | null;
+  turret_immunity_zone?: [number, number] | null;
   rows: BallisticRow[];
 }
 
@@ -344,8 +418,11 @@ export interface ShipState {
   max_structure: number;
   buoyancy: number;
   max_buoyancy: number;
+  sealed_buoyancy_loss?: number;
+  zone_hp?: [number, number, number, number, number, number];
   flooding_severity: number;
   fire_stacks: number;
+  fire_zones?: [boolean, boolean, boolean, boolean];
   alive: boolean;
   disengaged: boolean;
   magazine_detonated: boolean;
@@ -355,6 +432,10 @@ export interface ShipState {
   rudder_jam_dir: TurnCmd;
   rudder_damaged_turns: number;
   boiler_damage_turns: number;
+  boiler_rooms_destroyed?: number;
+  shafts_damaged?: number;
+  bow_trim_penalty?: boolean;
+  aa_damage_stacks?: number;
   fc_damage_turns: number;
   flight_deck_damaged_turns: number;
   pulses_since_turn: number;
@@ -402,10 +483,22 @@ export interface ShipState {
 export interface SpottedEnemyView {
   id: number;
   ship_class: ShipClass;
+  hull_id?: string;
   pos: Hex;
   facing: number;
   approx_speed_hex: number;
   visible_fire: boolean;
+  fire_zones?: [boolean, boolean, boolean, boolean];
+  zone_appearances?: [
+    ZoneAppearance,
+    ZoneAppearance,
+    ZoneAppearance,
+    ZoneAppearance,
+    ZoneAppearance,
+    ZoneAppearance,
+  ];
+  heavy_draft?: boolean;
+  destroyed_turret_labels?: string[];
   visible_attack_target?: number | null;
 }
 

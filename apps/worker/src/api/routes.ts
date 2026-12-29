@@ -40,6 +40,19 @@ export const apiRoutes = new Hono<{ Bindings: Env }>();
 
 // --- Blueprints ---
 
+function isSchemaV2Ships(ships: unknown): boolean {
+  return (
+    Array.isArray(ships) &&
+    ships.length > 0 &&
+    ships.every(
+      (s) =>
+        typeof s === "object" &&
+        s !== null &&
+        (s as { schema_version?: unknown }).schema_version === 2,
+    )
+  );
+}
+
 apiRoutes.get("/blueprints", async (c) => {
   const scope = c.req.query("scope") ?? "public";
   if (scope === "mine") {
@@ -55,7 +68,9 @@ apiRoutes.get("/blueprints", async (c) => {
     )
       .bind(user.id)
       .all<BlueprintRow>();
-    return c.json({ blueprints: (results ?? []).map(rowToBlueprint) });
+    return c.json({
+      blueprints: (results ?? []).map(rowToBlueprint).filter((b) => isSchemaV2Ships(b.config_json)),
+    });
   }
 
   const { results } = await c.env.DB.prepare(
@@ -66,7 +81,9 @@ apiRoutes.get("/blueprints", async (c) => {
      ORDER BY b.updated_at DESC
      LIMIT 50`,
   ).all<BlueprintRow>();
-  return c.json({ blueprints: (results ?? []).map(rowToBlueprint) });
+  return c.json({
+    blueprints: (results ?? []).map(rowToBlueprint).filter((b) => isSchemaV2Ships(b.config_json)),
+  });
 });
 
 apiRoutes.get("/blueprints/share/:code", async (c) => {
@@ -82,7 +99,11 @@ apiRoutes.get("/blueprints/share/:code", async (c) => {
   if (!row) {
     return c.json({ error: "blueprint_not_found" }, 404);
   }
-  return c.json({ blueprint: rowToBlueprint(row) });
+  const bp = rowToBlueprint(row);
+  if (!isSchemaV2Ships(bp.config_json)) {
+    return c.json({ error: "legacy_blueprint_v1" }, 400);
+  }
+  return c.json({ blueprint: bp });
 });
 
 apiRoutes.post("/blueprints", async (c) => {

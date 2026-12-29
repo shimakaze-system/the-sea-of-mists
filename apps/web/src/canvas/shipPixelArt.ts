@@ -1460,6 +1460,9 @@ export function drawShipSidePortrait(
     hasFloatplane?: boolean;
     hasBulge?: boolean;
     fireStacks?: number;
+    fireZones?: readonly boolean[];
+    zoneAppearances?: readonly ("Intact" | "Damaged" | "Charred")[];
+    heavyDraft?: boolean;
     floodingSeverity?: number;
     destroyedTurretIndices?: ReadonlySet<number>;
     compact?: boolean;
@@ -1783,14 +1786,53 @@ export function drawShipSidePortrait(
     });
   }
 
-  // Live fire overlay in side profile
-  if ((opts.fireStacks ?? 0) > 0) {
+  // Optional 6-zone scorch/char tint on side profile (stern=left t=0, bow=right t=1)
+  const zoneBands: ReadonlyArray<[number, number, number]> = [
+    [0.0, 0.16, 5],   // Stern
+    [0.16, 0.33, 4],  // AftTurrets
+    [0.33, 0.52, 3],  // MidshipsCitadel
+    [0.52, 0.70, 2],  // Superstructure
+    [0.70, 0.86, 1],  // ForeTurrets
+    [0.86, 1.0, 0],   // Bow
+  ];
+  if (opts.zoneAppearances) {
+    for (const [t0, t1, zIdx] of zoneBands) {
+      const app = opts.zoneAppearances[zIdx];
+      if (!app || app === "Intact") continue;
+      const zx0 = Math.round(x0 + hullLen * t0);
+      const zx1 = Math.round(x0 + hullLen * t1);
+      const tintCol = app === "Charred" ? "rgba(18, 16, 18, 0.68)" : "rgba(214, 114, 34, 0.42)";
+      const zy = deckYAt((spec.sternX + (spec.bowX - spec.sternX) * (t0 + t1) * 0.5));
+      surface.px(zx0, zy, Math.max(1, zx1 - zx0), Math.max(1, waterlineY - zy), tintCol);
+    }
+  }
+
+  // Live fire overlay in side profile (4-zone positioned if fireZones given)
+  if (opts.fireZones && opts.fireZones.some(Boolean)) {
+    const fireTs = [0.80, 0.60, 0.42, 0.22]; // [Fore, Superstructure, Midships, Aft]
+    opts.fireZones.forEach((burning, i) => {
+      if (!burning) return;
+      const x96 = spec.sternX + (spec.bowX - spec.sternX) * fireTs[i];
+      const fx = sx(x96);
+      const fy = deckYAt(x96) - sy(3) - (i % 2);
+      surface.px(fx, fy, compact ? 2 : 3, compact ? 2 : 3, "#FF6B2B");
+      surface.px(fx, fy, 1, compact ? 1 : 2, "#FFE66D");
+    });
+  } else if ((opts.fireStacks ?? 0) > 0) {
     const flames = Math.min(4, opts.fireStacks ?? 0);
     for (let i = 0; i < flames; i++) {
       const fx = sx(spec.superX0 + 4 + i * 7);
       const fy = deckYAt(spec.superX0 + 4) - sy(3) - (i % 2);
       surface.px(fx, fy, compact ? 2 : 3, compact ? 2 : 3, "#FF6B2B");
       surface.px(fx, fy, 1, compact ? 1 : 2, "#FFE66D");
+    }
+  }
+
+  // Heavy draft visible deep waterline (buoyancy < 65%)
+  if (opts.heavyDraft) {
+    surface.px(x0 - 1, waterlineY - 1, hullLen + 3, 1, "#2A5678");
+    for (let x = x0; x <= x1; x += compact ? 4 : 5) {
+      surface.px(x, waterlineY - 1, compact ? 2 : 3, 1, "#5FA0C9");
     }
   }
 
@@ -1821,6 +1863,8 @@ export function drawShipTopDownPlan(
     hasFloatplane?: boolean;
     hasBulge?: boolean;
     fireStacks?: number;
+    fireZones?: readonly boolean[];
+    zoneAppearances?: readonly ("Intact" | "Damaged" | "Charred")[];
     floodingSeverity?: number;
     faults?: Array<{ tag: string; color: string; label: string }>;
     dict?: TranslationDict;
@@ -1874,6 +1918,18 @@ export function drawShipTopDownPlan(
         }
       } else if (spec.deckStyle === "ijn_linoleum" && x % 4 === 0 && u >= 0.12 && u <= 0.76) {
         surface.px(x, y0 + 1, 1, h - 2, dpal.seam);
+      }
+    }
+
+    // 6-zone plan damage tint (skip completely when omitted or Intact)
+    if (opts.zoneAppearances) {
+      const zIdx =
+        u < 0.16 ? 5 : u < 0.33 ? 4 : u < 0.52 ? 3 : u < 0.70 ? 2 : u < 0.86 ? 1 : 0;
+      const app = opts.zoneAppearances[zIdx];
+      if (app === "Damaged") {
+        surface.px(x, y0, 1, h, "rgba(220, 120, 32, 0.42)");
+      } else if (app === "Charred") {
+        surface.px(x, y0, 1, h, "rgba(18, 16, 18, 0.72)");
       }
     }
   }
@@ -2116,8 +2172,17 @@ export function drawShipTopDownPlan(
     }
   });
 
-  // Fire clusters on plan view
-  if ((opts.fireStacks ?? 0) > 0) {
+  // Fire clusters on plan view (4-zone positioned if fireZones provided)
+  if (opts.fireZones && opts.fireZones.some(Boolean)) {
+    const fireTs = [0.80, 0.60, 0.42, 0.22];
+    opts.fireZones.forEach((burning, i) => {
+      if (!burning) return;
+      const fx = Math.round(spec.sternX + len * fireTs[i]);
+      const fy = cy - 2 + (i % 2) * 3;
+      surface.px(fx, fy, 3, 2, "#FF6B2B");
+      surface.px(fx, fy, 1, 1, "#FFE66D");
+    });
+  } else if ((opts.fireStacks ?? 0) > 0) {
     const flames = Math.min(4, opts.fireStacks ?? 0);
     for (let i = 0; i < flames; i++) {
       const fx = spec.superX0 + 3 + i * 5;

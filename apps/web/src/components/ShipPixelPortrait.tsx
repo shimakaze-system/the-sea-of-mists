@@ -93,7 +93,7 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
   const isFlagship = flagship || Boolean(blueprint?.flagship);
   const eq = blueprint?.equipment_ids ?? [];
   const hasFloatplane = hull.floatplanes > 0 || eq.includes("floatplane_rig");
-  const hasBulge = eq.includes("torp_bulge") || hull.torpedo_defense >= 0.25;
+  const hasBulge = (blueprint?.tds_level ?? hull.stock_tds_level ?? 0) >= 2 || hull.torpedo_defense >= 0.25;
 
   useEffect(() => {
     const canvas = canvasRef.current;

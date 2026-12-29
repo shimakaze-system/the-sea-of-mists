@@ -1,15 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type {
-  BlueprintRecord,
-  CatalogData,
-  ShipBlueprintConfig,
-  UserProfile,
+import {
+  BLUEPRINT_SCHEMA_VERSION,
+  type ArmorScheme,
+  type BlueprintRecord,
+  type CatalogData,
+  type CvAirWingConfig,
+  type HullDef,
+  type PropulsionPackage,
+  type SecondaryPackage,
+  type ShipBlueprintConfig,
+  type TorpedoPackage,
+  type UserProfile,
 } from "@som/protocol";
 import { translateError, type TranslationDict } from "../i18n";
 import { api } from "../lib/api";
 import {
   deleteLocalBlueprint,
   downloadJsonFile,
+  isSchemaV2Ships,
   loadLocalBlueprints,
   upsertLocalBlueprint,
   type LocalBlueprint,
@@ -22,6 +30,33 @@ interface DockyardPageProps {
   catalog: CatalogData;
   user: UserProfile | null;
   initialShareCode?: string;
+}
+
+function makeStockShip(hull: HullDef, name: string, flagship: boolean): ShipBlueprintConfig {
+  return {
+    schema_version: BLUEPRINT_SCHEMA_VERSION,
+    name,
+    hull_id: hull.id,
+    main_gun_override: null,
+    secondary_package: "Stock",
+    torpedo_package: "Stock",
+    propulsion_package: "Stock",
+    cv_air_wing:
+      hull.ship_class === "CV"
+        ? {
+            recon: hull.carrier_recon_flights,
+            fighter: hull.carrier_fighter_flights,
+            torpedo: hull.carrier_torpedo_flights,
+          }
+        : null,
+    belt_delta_mm: 0,
+    deck_delta_mm: 0,
+    turret_delta_mm: 0,
+    tds_level: hull.stock_tds_level ?? 0,
+    armor_scheme: "AllOrNothing",
+    equipment_ids: [],
+    flagship,
+  };
 }
 
 export const DockyardPage: React.FC<DockyardPageProps> = ({
@@ -89,13 +124,19 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     api
       .getBlueprintByShareCode(initialShareCode)
       .then(({ blueprint }) => {
+        if (!isSchemaV2Ships(blueprint.config_json)) {
+          setError(dict.errors.legacy_blueprint_v1);
+          return;
+        }
         setBpName(blueprint.name);
         setTpBudget(blueprint.tp_budget);
         setShips(blueprint.config_json);
         setSelectedIdx(0);
         setNotice(`${dict.shareCodeLabel}: ${blueprint.share_code}`);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+      .catch((err) =>
+        setError(translateError(dict, err instanceof Error ? err.message : String(err))),
+      );
   }, [initialShareCode]);
 
   const fleetValidation = useMemo(() => validateFleet(ships, tpBudget), [ships, tpBudget]);
@@ -115,8 +156,43 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     if (!selectedHull || !selectedShip) return null;
     const belt = Math.max(0, selectedHull.belt_armor_mm + selectedShip.belt_delta_mm);
     const deck = Math.max(0, selectedHull.deck_armor_mm + selectedShip.deck_delta_mm);
-    return computeBallistics(refGunId, belt, deck);
+    const turret = Math.max(
+      0,
+      (selectedHull.turret_armor_mm ?? 0) + (selectedShip.turret_delta_mm ?? 0),
+    );
+    return computeBallistics(refGunId, belt, deck, turret);
   }, [refGunId, selectedHull, selectedShip]);
+
+  const compatibleMainGuns = useMemo(() => {
+    if (!selectedHull || !selectedRedline) return [];
+    const hasTurrets = selectedHull.fore_turrets + selectedHull.aft_turrets > 0;
+    if (!hasTurrets || selectedHull.ship_class === "Merchant") {
+      return sortedGuns.filter((g) => g.id === selectedHull.main_gun_id);
+    }
+    return sortedGuns.filter((g) => {
+      if (g.id === selectedHull.main_gun_id) return true;
+      const nationOk =
+        !selectedHull.nation ||
+        !g.nation ||
+        g.nation === "INTL" ||
+        g.nation === selectedHull.nation;
+      return (
+        nationOk &&
+        g.caliber_mm >= selectedRedline.caliber_min_mm &&
+        g.caliber_mm <= selectedRedline.caliber_max_mm
+      );
+    });
+  }, [selectedHull, selectedRedline, sortedGuns]);
+
+  const installedMutexGroups = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!selectedShip) return map;
+    for (const eqId of selectedShip.equipment_ids) {
+      const def = catalog.equipment.find((e) => e.id === eqId);
+      if (def?.mutex_group) map.set(def.mutex_group, eqId);
+    }
+    return map;
+  }, [selectedShip, catalog.equipment]);
 
   const updateShip = (idx: number, patch: Partial<ShipBlueprintConfig>) => {
     setShips((prev) =>
@@ -131,18 +207,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
 
   const addShip = () => {
     const hull = catalog.hulls.find((h) => h.id === "dd_v_and_w") ?? catalog.hulls[0];
-    setShips((prev) => [
-      ...prev,
-      {
-        name: `${hull.ship_class}-${prev.length + 1}`,
-        hull_id: hull.id,
-        main_gun_override: null,
-        belt_delta_mm: 0,
-        deck_delta_mm: 0,
-        equipment_ids: [],
-        flagship: prev.length === 0,
-      },
-    ]);
+    setShips((prev) => [...prev, makeStockShip(hull, `${hull.ship_class}-${prev.length + 1}`, prev.length === 0)]);
     setSelectedIdx(ships.length);
   };
 
@@ -191,6 +256,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     setNotice(null);
     try {
       const { blueprint } = await api.getBlueprintByShareCode(shareCodeInput.trim());
+      if (!isSchemaV2Ships(blueprint.config_json)) {
+        setError(dict.errors.legacy_blueprint_v1);
+        return;
+      }
       setBpName(blueprint.name);
       setTpBudget(blueprint.tp_budget);
       setShips(blueprint.config_json);
@@ -204,8 +273,15 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const handleImportJson = async (file: File) => {
     try {
       const text = await file.text();
-      const data = JSON.parse(text) as { name?: string; tp_budget?: number; ships?: ShipBlueprintConfig[] };
+      const data = JSON.parse(text) as {
+        name?: string;
+        tp_budget?: number;
+        ships?: unknown;
+      };
       if (!Array.isArray(data.ships)) throw new Error(dict.invalidBlueprintJson);
+      if (!isSchemaV2Ships(data.ships)) {
+        throw new Error(dict.errors.legacy_blueprint_v1);
+      }
       setBpName(data.name ?? dict.importedFleetName);
       setTpBudget(data.tp_budget ?? 1000);
       setShips(data.ships);
@@ -217,6 +293,50 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     }
   };
 
+  const adjustAirWing = (field: keyof CvAirWingConfig, delta: number) => {
+    if (!selectedShip || !selectedHull || selectedHull.ship_class !== "CV") return;
+    const cap =
+      selectedHull.carrier_recon_flights +
+      selectedHull.carrier_fighter_flights +
+      selectedHull.carrier_torpedo_flights;
+    const cur: CvAirWingConfig = selectedShip.cv_air_wing ?? {
+      recon: selectedHull.carrier_recon_flights,
+      fighter: selectedHull.carrier_fighter_flights,
+      torpedo: selectedHull.carrier_torpedo_flights,
+    };
+    const nextVal = cur[field] + delta;
+    if (nextVal < 0 || nextVal > cap) return;
+    // Borrow from another slot when increasing, return to recon/fighter when decreasing
+    const next: CvAirWingConfig = { ...cur, [field]: nextVal };
+    if (delta > 0) {
+      const donors: Array<keyof CvAirWingConfig> = (["recon", "fighter", "torpedo"] as const).filter(
+        (k) => k !== field,
+      );
+      const donor = donors.find((k) => next[k] > 0);
+      if (!donor) return;
+      next[donor] -= delta;
+    } else {
+      const receiver: keyof CvAirWingConfig = field === "recon" ? "fighter" : "recon";
+      next[receiver] -= delta;
+    }
+    if (next.recon + next.fighter + next.torpedo !== cap) return;
+    updateShip(selectedIdx, { cv_air_wing: next });
+  };
+
+  // Displacement bar computation for selected ship
+  const dispTons = selectedValidation?.design?.displacement_tons ?? selectedHull?.tonnage ?? 0;
+  const stdTons = selectedHull?.tonnage ?? 1;
+  const owTons = selectedHull?.overweight_tonnage ?? Math.round(stdTons * 1.09);
+  const maxTons = selectedHull?.max_tonnage ?? Math.round(stdTons * 1.18);
+  const dispRatio = Math.min(100, Math.max(0, (dispTons / Math.max(1, maxTons)) * 100));
+  const owMarkerPct = Math.min(98, Math.max(5, (owTons / Math.max(1, maxTons)) * 100));
+  const dispBand = dispTons > maxTons ? "exceeded" : dispTons > owTons ? "overweight" : "standard";
+
+  const slotCap =
+    selectedHull && selectedRedline
+      ? Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
+      : 0;
+
   return (
     <div className="page-container">
       {error && <div className="alert alert-error">{error}</div>}
@@ -226,6 +346,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
         <div className="between">
           <div className="row">
             <h2 className="card-title">{dict.dockyardTitle}</h2>
+            <span className="badge badge-navy mono">v{BLUEPRINT_SCHEMA_VERSION}</span>
             <span className={`badge ${fleetValidation.ok ? "badge-green" : "badge-crimson"}`}>
               {fleetValidation.ok ? dict.fleetValidBadge : dict.fleetInvalidBadge}
             </span>
@@ -263,7 +384,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
         </div>
         {!fleetValidation.ok && fleetValidation.message && (
           <div style={{ color: "#8E2A2A", fontSize: 12, marginTop: 8 }}>
-            {fleetValidation.message}
+            {translateError(dict, fleetValidation.message)}
           </div>
         )}
       </div>
@@ -282,6 +403,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             {ships.map((s, idx) => {
               const v = validateShip(s);
               const hullMeta = catalog.hulls.find((h) => h.id === s.hull_id);
+              const isOw = Boolean(v.ok && v.design?.is_overweight);
               return (
                 <div
                   key={idx}
@@ -307,9 +429,13 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     <strong>{s.name}</strong>
                     {hullMeta?.nation && <span className="badge badge-navy">{hullMeta.nation}</span>}
                     <span className="badge badge-fog">{hullMeta?.ship_class ?? s.hull_id}</span>
+                    {isOw && <span className="badge badge-brass">{dict.overweightBadge}</span>}
                   </div>
                   <div className="row">
-                    <span className={`mono ${v.ok ? "" : "badge badge-crimson"}`} style={{ fontSize: 12 }}>
+                    <span
+                      className={`mono ${v.ok ? "" : "badge badge-crimson"}`}
+                      style={{ fontSize: 12 }}
+                    >
                       {v.ok && v.design ? `${v.design.total_tp} TP` : "!"}
                     </span>
                     <button
@@ -335,6 +461,96 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 blueprint={selectedShip}
                 dict={dict}
               />
+
+              {/* Dual Budget Bars: Displacement + Ship TP */}
+              <div
+                style={{
+                  background: "#F4F7FA",
+                  border: "1px solid #CBD7DF",
+                  padding: "8px 10px",
+                  marginTop: 8,
+                  marginBottom: 10,
+                }}
+              >
+                <div className="between" style={{ fontSize: 12, marginBottom: 4 }}>
+                  <strong
+                    data-hint-title={dict.displacementLabel}
+                    data-hint={dict.actionHints.displacement}
+                    data-hint-pos="top"
+                  >
+                    {dict.displacementLabel}:{" "}
+                    <span className="mono">
+                      {dispTons.toLocaleString()} / {maxTons.toLocaleString()} t
+                    </span>
+                  </strong>
+                  <span
+                    className={`badge ${
+                      dispBand === "exceeded"
+                        ? "badge-crimson"
+                        : dispBand === "overweight"
+                          ? "badge-brass"
+                          : "badge-green"
+                    }`}
+                  >
+                    {dispBand === "exceeded"
+                      ? dict.dispExceededBadge
+                      : dispBand === "overweight"
+                        ? dict.overweightPenaltyBadge
+                        : dict.dispSafeBadge}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    position: "relative",
+                    height: 10,
+                    background: "#DCE5EC",
+                    overflow: "hidden",
+                    marginBottom: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${dispRatio}%`,
+                      height: "100%",
+                      background:
+                        dispBand === "exceeded"
+                          ? "#9E2A2B"
+                          : dispBand === "overweight"
+                            ? "#D48C28"
+                            : "#2B6247",
+                      transition: "width 120ms ease",
+                    }}
+                  />
+                  <div
+                    style={{
+                      position: "absolute",
+                      top: 0,
+                      bottom: 0,
+                      left: `${owMarkerPct}%`,
+                      width: 2,
+                      background: "#1B2E3E",
+                    }}
+                  />
+                </div>
+                <div className="between" style={{ fontSize: 11, color: "#4A6572" }}>
+                  <span>
+                    {dict.stdTonnageLabel}: {stdTons.toLocaleString()}t · {dict.owThresholdLabel}:{" "}
+                    {owTons.toLocaleString()}t
+                  </span>
+                  {selectedValidation?.ok && selectedValidation.design && (
+                    <span className="mono">
+                      {selectedValidation.design.total_tp} TP
+                      {selectedValidation.design.total_tp < selectedHull.base_tp
+                        ? ` (${dict.tpRefundNote})`
+                        : ` (${dict.baseTpLabel} ${selectedHull.base_tp})`}
+                      {" · "}
+                      {selectedValidation.design.max_speed_hex} {dict.hexUnit} /{" "}
+                      {selectedValidation.design.cruise_knots.toFixed(1)} kt
+                    </span>
+                  )}
+                </div>
+              </div>
+
               <div className="grid-2">
                 <div className="field">
                   <label className="label">{dict.shipNameLabel}</label>
@@ -350,15 +566,14 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <select
                     className="select"
                     value={selectedShip.hull_id}
-                    onChange={(e) =>
-                      updateShip(selectedIdx, {
-                        hull_id: e.target.value,
-                        main_gun_override: null,
-                        belt_delta_mm: 0,
-                        deck_delta_mm: 0,
-                        equipment_ids: [],
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextHull = catalog.hulls.find((h) => h.id === e.target.value);
+                      if (!nextHull) return;
+                      updateShip(
+                        selectedIdx,
+                        makeStockShip(nextHull, selectedShip.name, selectedShip.flagship),
+                      );
+                    }}
                   >
                     {sortedHulls.map((h) => (
                       <option key={h.id} value={h.id}>
@@ -369,12 +584,22 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 </div>
               </div>
 
+              {/* Nation-Lineage Core Subsystems */}
               <div className="grid-2">
-                <div className="field">
+                <div
+                  className="field"
+                  data-hint-title={dict.mainGunLabel}
+                  data-hint={dict.actionHints.mainGunSwap}
+                  data-hint-pos="top"
+                >
                   <label className="label">{dict.mainGunLabel}</label>
                   <select
                     className="select"
                     value={selectedShip.main_gun_override ?? selectedHull.main_gun_id}
+                    disabled={
+                      selectedHull.ship_class === "Merchant" ||
+                      selectedHull.fore_turrets + selectedHull.aft_turrets === 0
+                    }
                     onChange={(e) =>
                       updateShip(selectedIdx, {
                         main_gun_override:
@@ -382,17 +607,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       })
                     }
                   >
-                    {sortedGuns
-                      .filter(
-                        (g) =>
-                          g.caliber_mm >= selectedRedline.caliber_min_mm &&
-                          g.caliber_mm <= selectedRedline.caliber_max_mm,
-                      )
-                      .map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm)
-                        </option>
-                      ))}
+                    {compatibleMainGuns.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm)
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div className="field" style={{ display: "flex", alignItems: "flex-end" }}>
@@ -413,6 +632,192 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 </div>
               </div>
 
+              {selectedHull.ship_class !== "Merchant" && (
+                <div className="grid-2">
+                  <div
+                    className="field"
+                    data-hint-title={dict.secondaryPackageLabel}
+                    data-hint={dict.actionHints.secondaryPackage}
+                    data-hint-pos="top"
+                  >
+                    <label className="label">{dict.secondaryPackageLabel}</label>
+                    <select
+                      className="select"
+                      value={selectedShip.secondary_package ?? "Stock"}
+                      onChange={(e) =>
+                        updateShip(selectedIdx, {
+                          secondary_package: e.target.value as SecondaryPackage,
+                        })
+                      }
+                    >
+                      <option value="Stock">{dict.secondaryPackages.Stock}</option>
+                      {["BB", "BC", "CA"].includes(selectedHull.ship_class) && (
+                        <option value="HeavyAntiSurface">
+                          {dict.secondaryPackages.HeavyAntiSurface}
+                        </option>
+                      )}
+                      {selectedHull.ship_class !== "DD" && (
+                        <option value="DualPurposeAa">
+                          {dict.secondaryPackages.DualPurposeAa}
+                        </option>
+                      )}
+                      <option value="CloseInAaBoost">{dict.secondaryPackages.CloseInAaBoost}</option>
+                      {selectedHull.secondary_barrels > 0 && (
+                        <option value="Removed">{dict.secondaryPackages.Removed}</option>
+                      )}
+                    </select>
+                  </div>
+
+                  <div
+                    className="field"
+                    data-hint-title={dict.propulsionPackageLabel}
+                    data-hint={dict.actionHints.propulsionPackage}
+                    data-hint-pos="top"
+                  >
+                    <label className="label">{dict.propulsionPackageLabel}</label>
+                    <select
+                      className="select"
+                      value={selectedShip.propulsion_package ?? "Stock"}
+                      onChange={(e) =>
+                        updateShip(selectedIdx, {
+                          propulsion_package: e.target.value as PropulsionPackage,
+                        })
+                      }
+                    >
+                      <option value="Stock">{dict.propulsionPackages.Stock}</option>
+                      <option value="HighPressureBoost">
+                        {dict.propulsionPackages.HighPressureBoost}
+                      </option>
+                      {selectedHull.ship_class !== "DD" && (
+                        <option value="CompartmentalizedRedundancy">
+                          {dict.propulsionPackages.CompartmentalizedRedundancy}
+                        </option>
+                      )}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {selectedHull.torpedo_tubes > 0 && (
+                <div
+                  className="field"
+                  data-hint-title={dict.torpedoPackageLabel}
+                  data-hint={dict.actionHints.torpedoPackage}
+                  data-hint-pos="top"
+                >
+                  <label className="label">{dict.torpedoPackageLabel}</label>
+                  <select
+                    className="select"
+                    value={selectedShip.torpedo_package ?? "Stock"}
+                    onChange={(e) =>
+                      updateShip(selectedIdx, {
+                        torpedo_package: e.target.value as TorpedoPackage,
+                      })
+                    }
+                  >
+                    <option value="Stock">{dict.torpedoPackages.Stock}</option>
+                    <option value="HeavyOrOxygen">
+                      {selectedHull.nation === "IJN"
+                        ? dict.torpedoPackages.HeavyOxygenIjn
+                        : dict.torpedoPackages.HeavyOrOxygen}
+                    </option>
+                    <option value="Removed">{dict.torpedoPackages.Removed}</option>
+                  </select>
+                </div>
+              )}
+
+              {/* CV Air Wing Squadron Allocator */}
+              {selectedHull.ship_class === "CV" && (() => {
+                const cap =
+                  selectedHull.carrier_recon_flights +
+                  selectedHull.carrier_fighter_flights +
+                  selectedHull.carrier_torpedo_flights;
+                const wing: CvAirWingConfig = selectedShip.cv_air_wing ?? {
+                  recon: selectedHull.carrier_recon_flights,
+                  fighter: selectedHull.carrier_fighter_flights,
+                  torpedo: selectedHull.carrier_torpedo_flights,
+                };
+                return (
+                  <div
+                    style={{
+                      border: "1px solid #CBD7DF",
+                      background: "#F4F7FA",
+                      padding: "8px 10px",
+                      marginBottom: 10,
+                    }}
+                    data-hint-title={dict.cvAirWingLabel}
+                    data-hint={dict.actionHints.cvAirWing}
+                    data-hint-pos="top"
+                  >
+                    <div className="between" style={{ fontSize: 12, marginBottom: 6 }}>
+                      <strong>{dict.cvAirWingLabel}</strong>
+                      <span className="mono badge badge-navy">
+                        {wing.recon + wing.fighter + wing.torpedo} / {cap}
+                      </span>
+                    </div>
+                    <div className="grid-3" style={{ gap: 8 }}>
+                      {(
+                        [
+                          ["recon", dict.airKinds.Recon],
+                          ["fighter", dict.airKinds.Fighter],
+                          ["torpedo", dict.airKinds.Torpedo],
+                        ] as Array<[keyof CvAirWingConfig, string]>
+                      ).map(([k, label]) => (
+                        <div key={k} className="between" style={{ fontSize: 12 }}>
+                          <span>{label}</span>
+                          <div className="row" style={{ gap: 4 }}>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={wing[k] <= 0}
+                              onClick={() => adjustAirWing(k, -1)}
+                            >
+                              -
+                            </button>
+                            <span className="mono" style={{ minWidth: 14, textAlign: "center" }}>
+                              {wing[k]}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              disabled={wing[k] >= cap}
+                              onClick={() => adjustAirWing(k, 1)}
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* 4D Protection Scheme + Sliders */}
+              <div
+                className="field"
+                data-hint-title={dict.armorSchemeLabel}
+                data-hint={dict.actionHints.armorScheme}
+                data-hint-pos="top"
+              >
+                <label className="label">{dict.armorSchemeLabel}</label>
+                <div className="row" style={{ gap: 6 }}>
+                  {(["AllOrNothing", "Distributed"] as ArmorScheme[]).map((scheme) => {
+                    const active = (selectedShip.armor_scheme ?? "AllOrNothing") === scheme;
+                    return (
+                      <button
+                        key={scheme}
+                        type="button"
+                        className={`btn btn-sm ${active ? "btn-navy" : ""}`}
+                        onClick={() => updateShip(selectedIdx, { armor_scheme: scheme })}
+                      >
+                        {dict.armorSchemes[scheme]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid-2">
                 <div
                   className="field"
@@ -421,7 +826,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   data-hint-pos="top"
                 >
                   <label className="label">
-                    {dict.beltArmorLabel}: {selectedHull.belt_armor_mm + selectedShip.belt_delta_mm} mm
+                    {dict.beltArmorLabel}: {selectedHull.belt_armor_mm + selectedShip.belt_delta_mm}{" "}
+                    mm
                   </label>
                   <input
                     type="range"
@@ -442,7 +848,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   data-hint-pos="top"
                 >
                   <label className="label">
-                    {dict.deckArmorLabel}: {selectedHull.deck_armor_mm + selectedShip.deck_delta_mm} mm
+                    {dict.deckArmorLabel}: {selectedHull.deck_armor_mm + selectedShip.deck_delta_mm}{" "}
+                    mm
                   </label>
                   <input
                     type="range"
@@ -458,29 +865,102 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 </div>
               </div>
 
+              <div className="grid-2">
+                <div
+                  className="field"
+                  data-hint-title={dict.turretArmorLabel}
+                  data-hint={dict.actionHints.turretArmor}
+                  data-hint-pos="top"
+                >
+                  <label className="label">
+                    {dict.turretArmorLabel}:{" "}
+                    {(selectedHull.turret_armor_mm ?? 0) + (selectedShip.turret_delta_mm ?? 0)} mm
+                  </label>
+                  <input
+                    type="range"
+                    style={{ width: "100%" }}
+                    min={(selectedRedline.turret_min_mm ?? 0) - (selectedHull.turret_armor_mm ?? 0)}
+                    max={(selectedRedline.turret_max_mm ?? 0) - (selectedHull.turret_armor_mm ?? 0)}
+                    step={5}
+                    disabled={
+                      selectedHull.ship_class === "Merchant" ||
+                      (selectedRedline.turret_max_mm ?? 0) <= (selectedRedline.turret_min_mm ?? 0)
+                    }
+                    value={selectedShip.turret_delta_mm ?? 0}
+                    onChange={(e) =>
+                      updateShip(selectedIdx, { turret_delta_mm: Number(e.target.value) })
+                    }
+                  />
+                </div>
+                <div
+                  className="field"
+                  data-hint-title={dict.tdsLevelLabel}
+                  data-hint={dict.actionHints.tdsLevel}
+                  data-hint-pos="top"
+                >
+                  <label className="label">
+                    {dict.tdsLevelLabel}: Lv.{selectedShip.tds_level ?? selectedHull.stock_tds_level ?? 0}{" "}
+                    / {selectedRedline.max_tds_level ?? 0}{" "}
+                    {selectedValidation?.design && (
+                      <span className="mono" style={{ fontWeight: 400 }}>
+                        ({Math.round(selectedValidation.design.torpedo_defense * 100)}%)
+                      </span>
+                    )}
+                  </label>
+                  <input
+                    type="range"
+                    style={{ width: "100%" }}
+                    min={0}
+                    max={selectedRedline.max_tds_level ?? 0}
+                    step={1}
+                    disabled={(selectedRedline.max_tds_level ?? 0) === 0}
+                    value={selectedShip.tds_level ?? selectedHull.stock_tds_level ?? 0}
+                    onChange={(e) =>
+                      updateShip(selectedIdx, { tds_level: Number(e.target.value) })
+                    }
+                  />
+                </div>
+              </div>
+
+              {/* Unified 2-4 General Equipment Pool with Mutex Enforcement */}
               <div className="field">
                 <label className="label">
-                  {dict.equipmentLabel} ({selectedShip.equipment_ids.length}/{selectedHull.equipment_slots})
+                  {dict.equipmentLabel} ({selectedShip.equipment_ids.length}/{slotCap})
                 </label>
-                <div className="row">
+                <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                   {catalog.equipment
                     .filter((eq) => eq.allowed_classes.includes(selectedHull.ship_class))
                     .map((eq) => {
                       const checked = selectedShip.equipment_ids.includes(eq.id);
-                      const eqHint = dict.actionHints.equipment[eq.id as keyof typeof dict.actionHints.equipment];
+                      const conflictId =
+                        eq.mutex_group && !checked ? installedMutexGroups.get(eq.mutex_group) : undefined;
+                      const slotFull = !checked && selectedShip.equipment_ids.length >= slotCap;
+                      const disabled = Boolean(conflictId || slotFull);
+                      const eqHint =
+                        dict.actionHints.equipment[
+                          eq.id as keyof typeof dict.actionHints.equipment
+                        ];
+                      const hintExtra = conflictId
+                        ? ` (${dict.mutexConflictLabel}: ${dict.equipment[conflictId] ?? conflictId})`
+                        : "";
                       return (
                         <label
                           key={eq.id}
-                          className="badge badge-fog"
-                          style={{ cursor: "pointer", gap: 4 }}
+                          className={`badge ${checked ? "badge-navy" : conflictId ? "badge-crimson" : "badge-fog"}`}
+                          style={{
+                            cursor: disabled ? "not-allowed" : "pointer",
+                            opacity: disabled ? 0.6 : 1,
+                            gap: 4,
+                          }}
                           data-hint-title={dict.equipment[eq.id] ?? eq.name}
-                          data-hint-tag={`+${eq.tp_cost} ${dict.tpUnit}`}
-                          data-hint={eqHint}
+                          data-hint-tag={`+${eq.tp_cost} ${dict.tpUnit} · +${eq.tonnage_cost ?? 0}t`}
+                          data-hint={`${eqHint ?? ""}${hintExtra}`}
                           data-hint-pos="top"
                         >
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={disabled}
                             onChange={(e) => {
                               const next = e.target.checked
                                 ? [...selectedShip.equipment_ids, eq.id]
@@ -488,7 +968,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                               updateShip(selectedIdx, { equipment_ids: next });
                             }}
                           />
-                          {dict.equipment[eq.id] ?? eq.name} (+{eq.tp_cost})
+                          {dict.equipment[eq.id] ?? eq.name} (+{eq.tp_cost}
+                          {(eq.tonnage_cost ?? 0) > 0 ? ` / ${eq.tonnage_cost}t` : ""})
+                          {conflictId && <span> [{dict.mutexBadge}]</span>}
                         </label>
                       );
                     })}
@@ -496,13 +978,15 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               </div>
 
               {selectedValidation && !selectedValidation.ok && (
-                <div className="alert alert-error">{selectedValidation.message}</div>
+                <div className="alert alert-error">
+                  {translateError(dict, selectedValidation.message ?? "")}
+                </div>
               )}
             </div>
           )}
         </div>
 
-        {/* Right: Ballistics & Immunity Zone Preview */}
+        {/* Right: Ballistics & Immunity Zone Preview (Belt / Deck / Turret) */}
         <div className="card">
           <div className="card-header">
             <h3 className="card-title">{dict.ballisticsTitle}</h3>
@@ -522,11 +1006,19 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
 
           {ballistics && (
             <>
-              <div className="alert alert-warn mono" style={{ fontSize: 12 }}>
-                {dict.immunityZoneLabel}:{" "}
-                {ballistics.immunity_zone
-                  ? `${ballistics.immunity_zone[0]} – ${ballistics.immunity_zone[1]} ${dict.hexUnit}`
-                  : dict.noImmunityZone}
+              <div className="alert alert-warn mono" style={{ fontSize: 12, marginBottom: 8 }}>
+                <div>
+                  {dict.immunityZoneLabel}:{" "}
+                  {ballistics.immunity_zone
+                    ? `${ballistics.immunity_zone[0]} – ${ballistics.immunity_zone[1]} ${dict.hexUnit}`
+                    : dict.noImmunityZone}
+                </div>
+                <div>
+                  {dict.turretImmunityZoneLabel}:{" "}
+                  {ballistics.turret_immunity_zone
+                    ? `${ballistics.turret_immunity_zone[0]} – ${ballistics.turret_immunity_zone[1]} ${dict.hexUnit}`
+                    : dict.noImmunityZone}
+                </div>
               </div>
 
               {/* Compact visual bar strip */}
@@ -534,7 +1026,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 {ballistics.rows.map((r) => (
                   <div
                     key={r.range_hex}
-                    title={`${r.range_hex} ${dict.hexUnit}: ${r.zone === "immune" ? dict.zoneImmune : r.zone === "deck_pen" ? dict.zoneDeck : dict.zoneBelt}`}
+                    data-hint-title={`${r.range_hex} ${dict.hexUnit}`}
+                    data-hint={`${r.zone === "immune" ? dict.zoneImmune : r.zone === "deck_pen" ? dict.zoneDeck : dict.zoneBelt} · ${dict.turretPenCol}: ${r.turret_pen ? dict.turretPenYes : dict.turretPenNo}`}
+                    data-hint-pos="top"
                     style={{
                       flex: 1,
                       height: 18,
@@ -563,6 +1057,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       <th>{dict.rangeHexCol}</th>
                       <th>{dict.beltPenCol}</th>
                       <th>{dict.deckPenCol}</th>
+                      <th>{dict.turretPenCol}</th>
                       <th>{dict.angleCol}</th>
                       <th>{dict.accCol}</th>
                       <th>{dict.zoneCol}</th>
@@ -574,6 +1069,15 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                         <td className="mono">{r.range_hex}</td>
                         <td className="mono">{r.belt_pen_mm.toFixed(0)}</td>
                         <td className="mono">{r.deck_pen_mm.toFixed(0)}</td>
+                        <td className="mono">
+                          {(r.turret_pen_mm ?? r.belt_pen_mm * 0.94).toFixed(0)}{" "}
+                          <span
+                            className={`badge ${r.turret_pen ? "badge-crimson" : "badge-green"}`}
+                            style={{ fontSize: 9, padding: "0 3px" }}
+                          >
+                            {r.turret_pen ? dict.turretPenYes : dict.turretPenNo}
+                          </span>
+                        </td>
                         <td className="mono">{r.angle_of_fall_deg.toFixed(1)}</td>
                         <td className="mono">{Math.round(r.base_acc * 100)}%</td>
                         <td>
@@ -643,6 +1147,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               className="btn btn-sm"
               onClick={() =>
                 downloadJsonFile(`${bpName.replace(/\s+/g, "_")}.json`, {
+                  schema_version: BLUEPRINT_SCHEMA_VERSION,
                   name: bpName,
                   tp_budget: tpBudget,
                   ships,
@@ -667,7 +1172,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {localList.map((bp) => (
-              <div key={bp.id} className="between" style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}>
+              <div
+                key={bp.id}
+                className="between"
+                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}
+              >
                 <span>
                   <strong>{bp.name}</strong> ({bp.tp_budget} TP)
                 </span>
@@ -675,6 +1184,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <button
                     className="btn btn-sm"
                     onClick={() => {
+                      if (!isSchemaV2Ships(bp.ships)) {
+                        setError(dict.errors.legacy_blueprint_v1);
+                        return;
+                      }
                       setBpName(bp.name);
                       setTpBudget(bp.tp_budget);
                       setShips(bp.ships);
@@ -716,9 +1229,21 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               {dict.cloudPasskeyHint}
             </div>
           )}
-          <div style={{ maxHeight: 210, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+          <div
+            style={{
+              maxHeight: 210,
+              overflowY: "auto",
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
             {cloudList.map((bp) => (
-              <div key={bp.id} className="between" style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}>
+              <div
+                key={bp.id}
+                className="between"
+                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}
+              >
                 <span>
                   <strong>{bp.name}</strong>{" "}
                   <span className="mono badge badge-fog">{bp.share_code}</span>{" "}
@@ -729,6 +1254,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 <button
                   className="btn btn-sm"
                   onClick={() => {
+                    if (!isSchemaV2Ships(bp.config_json)) {
+                      setError(dict.errors.legacy_blueprint_v1);
+                      return;
+                    }
                     setBpName(bp.name);
                     setTpBudget(bp.tp_budget);
                     setShips(bp.config_json);
