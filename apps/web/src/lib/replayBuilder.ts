@@ -34,6 +34,7 @@ interface ReplayPhaseInfo {
 
 const EMPTY_TURN_ORDERS: TurnOrders = { ship_orders: [], coordinated_actions: [] };
 const MAX_REPLAY_STEPS = 4000;
+const MAX_REPLAY_COMMANDS = 10_000;
 
 const defaultCreateEngine: ReplayEngineFactory = (archive) =>
   new WasmBattleEngine(
@@ -49,6 +50,9 @@ export function buildReplayFrames(
   labels: ReplayLabels,
   createEngine: ReplayEngineFactory = defaultCreateEngine,
 ): ReplayFrame[] {
+  if (!Array.isArray(archive.commands) || archive.commands.length > MAX_REPLAY_COMMANDS) {
+    throw new Error("payload_too_large");
+  }
   const engine = createEngine(archive);
   const frames: ReplayFrame[] = [];
   const push = (label: string) => {

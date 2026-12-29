@@ -16,6 +16,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
+      "X-Requested-With": "som-web",
       ...(init?.headers ?? {}),
     },
   });
@@ -103,6 +104,11 @@ export const api = {
     req<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}`, {
       method: "DELETE",
     }),
+  joinRoom: (roomId: string, password?: string) =>
+    req<{ ok: boolean }>(`/api/rooms/${encodeURIComponent(roomId)}/join`, {
+      method: "POST",
+      body: JSON.stringify(password ? { password } : {}),
+    }),
 
   // Blueprints
   listBlueprints: (scope: "public" | "mine" = "public") =>
@@ -148,7 +154,6 @@ export function matchmakeWsUrl(): string {
   return `${WS_BASE}/ws/matchmake`;
 }
 
-export function roomWsUrl(roomId: string, password?: string): string {
-  const qs = password ? `?password=${encodeURIComponent(password)}` : "";
-  return `${WS_BASE}/ws/room/${encodeURIComponent(roomId)}${qs}`;
+export function roomWsUrl(roomId: string): string {
+  return `${WS_BASE}/ws/room/${encodeURIComponent(roomId)}`;
 }

@@ -56,7 +56,7 @@ export class LobbyDO extends DurableObject<Env> {
     );
   }
 
-  private listRoomsFor(viewerUserId?: string): RoomSummary[] {
+  private loadActiveRooms(): RoomSummary[] {
     this.pruneExpiredRooms();
     const rows = this.sql
       .exec(
@@ -64,10 +64,8 @@ export class LobbyDO extends DurableObject<Env> {
                 invite_code, host_name, host_user_id, is_public, players_count, status, created_at, expires_at
          FROM rooms
          WHERE status != 'finished'
-           AND (is_public = 1 OR (host_user_id != '' AND host_user_id = ?))
          ORDER BY created_at DESC
-         LIMIT 50`,
-        viewerUserId ?? "",
+         LIMIT 200`,
       )
       .toArray();
     return rows.map((r) => ({
@@ -88,14 +86,34 @@ export class LobbyDO extends DurableObject<Env> {
     }));
   }
 
+  private projectRoomsFor(allRooms: RoomSummary[], viewerUserId?: string): RoomSummary[] {
+    const uid = viewerUserId ?? "";
+    const out: RoomSummary[] = [];
+    for (const r of allRooms) {
+      const isHost = Boolean(uid && r.host_user_id && r.host_user_id === uid);
+      if (!r.is_public && !isHost) continue;
+      out.push({
+        ...r,
+        invite_code: (r.has_password || !r.is_public) && !isHost ? "" : r.invite_code,
+      });
+      if (out.length >= 50) break;
+    }
+    return out;
+  }
+
+  private listRoomsFor(viewerUserId?: string): RoomSummary[] {
+    return this.projectRoomsFor(this.loadActiveRooms(), viewerUserId);
+  }
+
   private broadcast(): void {
     const sockets = this.ctx.getWebSockets();
     const online = sockets.length;
+    const allRooms = this.loadActiveRooms();
     for (const ws of sockets) {
       const att = ws.deserializeAttachment() as { userId?: string } | null;
       const payload: LobbyServerMsg = {
         type: "rooms_update",
-        rooms: this.listRoomsFor(att?.userId),
+        rooms: this.projectRoomsFor(allRooms, att?.userId),
         online,
       };
       try {
@@ -111,9 +129,26 @@ export class LobbyDO extends DurableObject<Env> {
 
     if (request.headers.get("Upgrade") === "websocket") {
       const viewerUserId = request.headers.get("X-User-Id") ?? "";
+      const clientIp = request.headers.get("X-Client-Ip") ?? "local";
+      const clientKey = viewerUserId ? `u:${viewerUserId}` : `ip:${clientIp}`;
+      const existing = this.ctx.getWebSockets().filter((ws) => {
+        const att = ws.deserializeAttachment() as { clientKey?: string } | null;
+        return att?.clientKey === clientKey;
+      });
+      if (existing.length >= 8) {
+        const dropCount = existing.length - 7;
+        for (let i = 0; i < dropCount; i++) {
+          try {
+            existing[i].close(1000, "too_many_connections");
+          } catch {
+            // ignore closed socket
+          }
+        }
+      }
+
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      server.serializeAttachment({ userId: viewerUserId });
+      server.serializeAttachment({ userId: viewerUserId, clientKey });
       this.ctx.acceptWebSocket(server);
       const payload: LobbyServerMsg = {
         type: "rooms_update",

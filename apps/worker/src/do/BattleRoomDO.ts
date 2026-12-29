@@ -12,6 +12,7 @@ import type {
   TurnOrders,
 } from "@som/protocol";
 import type { Env } from "../env";
+import { hashRoomPassword, verifyRoomPassword } from "../security";
 import { saveReplay } from "../storage/replayStore";
 import {
   MAX_WS_MESSAGE_BYTES,
@@ -21,7 +22,7 @@ import {
   randomCode,
   randomId,
   randomSeedString,
-  sha256Hex,
+  safeDecodeURIComponent,
 } from "../util";
 import { ensureWasm, validateFleet, WasmBattleEngine } from "../wasm";
 import {
@@ -104,6 +105,35 @@ export class BattleRoomDO extends DurableObject<Env> {
   private sql: SqlStorage;
   private meta: RoomMeta | null = null;
   private engine: WasmBattleEngine | null = null;
+  private passwordFailures = new Map<string, { count: number; resetAt: number }>();
+
+  private isPasswordRateLimited(key: string, limit: number, now: number): boolean {
+    const entry = this.passwordFailures.get(key);
+    if (!entry) return false;
+    if (now >= entry.resetAt) {
+      this.passwordFailures.delete(key);
+      return false;
+    }
+    return entry.count >= limit;
+  }
+
+  private recordPasswordFailure(key: string, windowMs: number, now: number): void {
+    const existing = this.passwordFailures.get(key);
+    if (existing && now < existing.resetAt) {
+      existing.count += 1;
+      return;
+    }
+    if (this.passwordFailures.size >= 512) {
+      for (const [k, v] of this.passwordFailures.entries()) {
+        if (now >= v.resetAt) this.passwordFailures.delete(k);
+      }
+      if (this.passwordFailures.size >= 512) {
+        const oldest = this.passwordFailures.keys().next().value;
+        if (oldest !== undefined) this.passwordFailures.delete(oldest);
+      }
+    }
+    this.passwordFailures.set(key, { count: 1, resetAt: now + windowMs });
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -450,32 +480,60 @@ export class BattleRoomDO extends DurableObject<Env> {
 
     let blueDelta = 0;
     let redDelta = 0;
-    if (this.meta.is_ranked && !blue.is_guest && !red.is_guest) {
-      const scoreBlue = winner === 0 ? 1 : winner === 1 ? 0 : 0.5;
-      [blueDelta, redDelta] = calculateEloDelta(blue.elo, red.elo, scoreBlue, 32);
+    if (this.meta.is_ranked && blue.user_id !== red.user_id) {
       const now = Date.now();
-      await this.env.DB.batch([
-        this.env.DB.prepare(
-          `UPDATE users SET elo = elo + ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ? WHERE id = ?`,
-        ).bind(
-          blueDelta,
-          winner === 0 ? 1 : 0,
-          winner === 1 ? 1 : 0,
-          winner === null ? 1 : 0,
-          now,
-          blue.user_id,
-        ),
-        this.env.DB.prepare(
-          `UPDATE users SET elo = elo + ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ? WHERE id = ?`,
-        ).bind(
-          redDelta,
-          winner === 1 ? 1 : 0,
-          winner === 0 ? 1 : 0,
-          winner === null ? 1 : 0,
-          now,
-          red.user_id,
-        ),
-      ]);
+      const userRows = await this.env.DB.prepare(
+        `SELECT id, elo, is_guest FROM users WHERE id IN (?, ?)`,
+      )
+        .bind(blue.user_id, red.user_id)
+        .all<{ id: string; elo: number; is_guest: number }>();
+      const byId = new Map((userRows.results ?? []).map((r) => [r.id, r]));
+      const blueRow = byId.get(blue.user_id);
+      const redRow = byId.get(red.user_id);
+      const blueIsGuest = blueRow ? Number(blueRow.is_guest) !== 0 : blue.is_guest;
+      const redIsGuest = redRow ? Number(redRow.is_guest) !== 0 : red.is_guest;
+      const blueElo = blueRow ? Number(blueRow.elo) : blue.elo;
+      const redElo = redRow ? Number(redRow.elo) : red.elo;
+
+      if (!blueIsGuest && !redIsGuest) {
+        const recentRow = await this.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt FROM matches
+           WHERE is_ranked = 1 AND finished_at > ?
+             AND ((blue_user_id = ? AND red_user_id = ?) OR (blue_user_id = ? AND red_user_id = ?))`,
+        )
+          .bind(now - 3_600_000, blue.user_id, red.user_id, red.user_id, blue.user_id)
+          .first<{ cnt: number }>();
+        const recentPairMatches = Number(recentRow?.cnt ?? 0);
+        const isShortForfeit = reason === "Forfeit" && turns <= 1;
+
+        if (!isShortForfeit && recentPairMatches < 3) {
+          const scoreBlue = winner === 0 ? 1 : winner === 1 ? 0 : 0.5;
+          [blueDelta, redDelta] = calculateEloDelta(blueElo, redElo, scoreBlue, 32);
+        }
+
+        await this.env.DB.batch([
+          this.env.DB.prepare(
+            `UPDATE users SET elo = elo + ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ? WHERE id = ?`,
+          ).bind(
+            blueDelta,
+            winner === 0 ? 1 : 0,
+            winner === 1 ? 1 : 0,
+            winner === null ? 1 : 0,
+            now,
+            blue.user_id,
+          ),
+          this.env.DB.prepare(
+            `UPDATE users SET elo = elo + ?, wins = wins + ?, losses = losses + ?, draws = draws + ?, updated_at = ? WHERE id = ?`,
+          ).bind(
+            redDelta,
+            winner === 1 ? 1 : 0,
+            winner === 0 ? 1 : 0,
+            winner === null ? 1 : 0,
+            now,
+            red.user_id,
+          ),
+        ]);
+      }
     }
     this.meta.last_elo_deltas = [blueDelta, redDelta];
 
@@ -743,7 +801,9 @@ export class BattleRoomDO extends DurableObject<Env> {
         }>;
       };
 
-      const passwordHash = body.password ? await sha256Hex(body.password) : null;
+      const passwordHash = body.password
+        ? await hashRoomPassword(body.room_id, body.password)
+        : null;
       const members: MemberMeta[] = [];
       if (Array.isArray(body.preassigned)) {
         for (const p of body.preassigned) {
@@ -813,6 +873,10 @@ export class BattleRoomDO extends DurableObject<Env> {
       if (this.meta.status === "waiting" && isExpired(this.meta.phase_deadline_ms, Date.now())) {
         await this.expireWaitingRoom("waiting_timeout");
       }
+      const viewerUserId = url.searchParams.get("user_id") ?? "";
+      const redactInvite =
+        (Boolean(this.meta.password_hash) || !this.meta.is_public) &&
+        (!viewerUserId || viewerUserId !== (this.meta.host_user_id ?? ""));
       return Response.json({
         room_id: this.meta.room_id,
         title: this.meta.title,
@@ -820,12 +884,116 @@ export class BattleRoomDO extends DurableObject<Env> {
         tp_budget: this.meta.tp_budget,
         is_ranked: this.meta.is_ranked,
         has_password: Boolean(this.meta.password_hash),
-        invite_code: this.meta.invite_code,
+        invite_code: redactInvite ? "" : this.meta.invite_code,
         host_user_id: this.meta.host_user_id ?? "",
         status: this.meta.status,
         players_count: this.meta.members.length,
         expires_at: this.meta.status === "waiting" ? this.meta.phase_deadline_ms : null,
       });
+    }
+
+    if (url.pathname === "/join" && request.method === "POST") {
+      if (!this.meta) return Response.json({ error: "room_not_found" }, { status: 404 });
+      const now = Date.now();
+      if (this.meta.status === "waiting" && isExpired(this.meta.phase_deadline_ms, now)) {
+        await this.expireWaitingRoom("waiting_timeout");
+        return Response.json({ error: "room_expired" }, { status: 410 });
+      }
+      if (this.meta.status === "finished" && !this.engine) {
+        return Response.json({ error: "room_expired" }, { status: 410 });
+      }
+
+      const body = (await request.json().catch(() => ({}))) as {
+        user_id?: string;
+        display_name?: string;
+        is_guest?: boolean;
+        elo?: number;
+        password?: string;
+        client_ip?: string;
+      };
+      const userId = typeof body.user_id === "string" ? body.user_id : "";
+      if (!userId) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      const displayName =
+        typeof body.display_name === "string" && body.display_name
+          ? body.display_name
+          : "Commander";
+      const isGuest = Boolean(body.is_guest);
+      const elo = Number(body.elo ?? 1200) || 1200;
+      const password = typeof body.password === "string" ? body.password : "";
+      const clientIp =
+        typeof body.client_ip === "string" && body.client_ip ? body.client_ip : "local";
+
+      const existingMember = this.meta.members.find((m) => m.user_id === userId);
+      if (existingMember) {
+        existingMember.display_name = displayName;
+        existingMember.disconnect_deadline_ms = null;
+        this.saveMeta();
+        return Response.json({ ok: true });
+      }
+
+      if (this.meta.status !== "waiting" || this.meta.members.length >= 2) {
+        return Response.json({ error: "room_full_or_active" }, { status: 403 });
+      }
+      if (this.meta.is_ranked && isGuest) {
+        return Response.json({ error: "passkey_required_for_ranked" }, { status: 403 });
+      }
+      if (this.meta.password_hash) {
+        const userKey = `u:${userId}`;
+        const ipKey = `ip:${clientIp}`;
+        const roomKey = "room";
+        if (
+          this.isPasswordRateLimited(userKey, 5, now) ||
+          this.isPasswordRateLimited(ipKey, 5, now) ||
+          this.isPasswordRateLimited(roomKey, 20, now)
+        ) {
+          return Response.json({ error: "too_many_password_attempts" }, { status: 429 });
+        }
+        const ok = await verifyRoomPassword(
+          this.meta.room_id,
+          password,
+          this.meta.password_hash,
+        );
+        if (!ok) {
+          this.recordPasswordFailure(userKey, 300_000, now);
+          this.recordPasswordFailure(ipKey, 300_000, now);
+          this.recordPasswordFailure(roomKey, 300_000, now);
+          return Response.json({ error: "wrong_room_password" }, { status: 403 });
+        }
+      }
+
+      const side: 0 | 1 = this.meta.members.some((m) => m.side === 0) ? 1 : 0;
+      const member: MemberMeta = {
+        user_id: userId,
+        display_name: displayName,
+        is_guest: isGuest,
+        elo,
+        side,
+        ready: false,
+        fleet: null,
+        fleet_valid: false,
+        fleet_tp: 0,
+        disconnect_deadline_ms: null,
+      };
+      this.meta.members.push(member);
+      const secondPlayerJoined = this.meta.members.length === 2;
+      if (this.meta.status === "waiting") {
+        this.meta.empty_deadline_ms = null;
+        if (secondPlayerJoined) {
+          this.meta.phase_deadline_ms = computeWaitingDeadlineExtension(
+            this.meta.phase_deadline_ms,
+            now,
+            WAITING_JOIN_MIN_REMAINING_MS,
+          );
+        }
+      }
+
+      this.saveMeta();
+      await this.scheduleNextAlarm();
+      await this.notifyLobby();
+      this.broadcastRoomState();
+      return Response.json({ ok: true });
     }
 
     if (url.pathname === "/disband" && request.method === "POST") {
@@ -860,10 +1028,12 @@ export class BattleRoomDO extends DurableObject<Env> {
       }
 
       const userId = request.headers.get("X-User-Id") ?? "";
-      const displayName = decodeURIComponent(request.headers.get("X-User-Name") ?? "Commander");
+      const displayName = safeDecodeURIComponent(
+        request.headers.get("X-User-Name") ?? "Commander",
+        "Commander",
+      );
       const isGuest = request.headers.get("X-User-Guest") === "1";
       const elo = Number(request.headers.get("X-User-Elo") ?? "1200") || 1200;
-      const password = url.searchParams.get("password") ?? "";
 
       if (!userId) {
         return new Response("Unauthorized", { status: 401 });
@@ -879,10 +1049,7 @@ export class BattleRoomDO extends DurableObject<Env> {
           return new Response("Passkey required for ranked room", { status: 403 });
         }
         if (this.meta.password_hash) {
-          const hash = await sha256Hex(password);
-          if (hash !== this.meta.password_hash) {
-            return new Response("Wrong room password", { status: 403 });
-          }
+          return new Response("Password join required", { status: 403 });
         }
         const side: 0 | 1 = this.meta.members.some((m) => m.side === 0) ? 1 : 0;
         member = {

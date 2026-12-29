@@ -13,17 +13,34 @@ import type { Env } from "../env";
 import {
   createSession,
   destroySession,
+  getSessionTokenHashFromRequest,
   getSessionUserFromRequest,
 } from "./session";
+import {
+  FixedWindowRateLimiter,
+  getAllowedOrigins,
+  getClientIp,
+  readBoundedJson,
+} from "../security";
 import {
   base64ToBytes,
   bytesToBase64,
   randomCode,
   randomId,
+  sanitizeDisplayName,
 } from "../util";
 import { validateFleet } from "../wasm";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const guestRateLimiter = new FixedWindowRateLimiter();
+const passkeyRateLimiter = new FixedWindowRateLimiter();
+
+async function pruneExpiredAuthRows(env: Env, now = Date.now()): Promise<void> {
+  await Promise.all([
+    env.DB.prepare("DELETE FROM auth_challenges WHERE expires_at < ?").bind(now).run(),
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at <= ?").bind(now).run(),
+  ]);
+}
 
 interface PasskeyRow {
   id: string;
@@ -84,13 +101,6 @@ async function loadUserProfile(env: Env, userId: string): Promise<UserProfile | 
   };
 }
 
-function sanitizeDisplayName(raw: unknown, fallback: string): string {
-  if (typeof raw !== "string") return fallback;
-  const trimmed = raw.trim().replace(/\s+/g, " ");
-  if (trimmed.length < 2) return fallback;
-  return trimmed.slice(0, 24);
-}
-
 function parseTransports(json: string): AuthenticatorTransportFuture[] {
   try {
     const arr = JSON.parse(json);
@@ -115,12 +125,15 @@ authRoutes.get("/me", async (c) => {
 });
 
 authRoutes.post("/guest", async (c) => {
-  let body: { display_name?: string } = {};
-  try {
-    body = (await c.req.json()) as { display_name?: string };
-  } catch {
-    // allow empty body
+  const ip = getClientIp(c.req.raw);
+  if (!guestRateLimiter.allow(`guest:${ip}`, 10, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
   }
+  const parsed = await readBoundedJson<{ display_name?: string }>(c.req.raw);
+  if (!parsed.ok && parsed.reason === "too_large") {
+    return c.json({ error: "payload_too_large" }, 413);
+  }
+  const body = parsed.ok && parsed.data && typeof parsed.data === "object" ? parsed.data : {};
   const displayName = sanitizeDisplayName(body.display_name, `Guest-${randomCode(4)}`);
   const userId = `u_${randomId(12)}`;
   const now = Date.now();
@@ -132,6 +145,7 @@ authRoutes.post("/guest", async (c) => {
     .bind(userId, displayName, now, now)
     .run();
 
+  await pruneExpiredAuthRows(c.env, now);
   await createSession(c, userId);
   const profile = await loadUserProfile(c.env, userId);
   return c.json({ user: profile });
@@ -147,8 +161,14 @@ authRoutes.patch("/profile", async (c) => {
   if (!sessionUser) {
     return c.json({ error: "unauthorized" }, 401);
   }
-  const body = (await c.req.json().catch(() => ({}))) as { display_name?: string };
-  const displayName = sanitizeDisplayName(body.display_name, "");
+  const parsed = await readBoundedJson<{ display_name?: string }>(c.req.raw);
+  if (!parsed.ok) {
+    return c.json(
+      { error: parsed.reason === "too_large" ? "payload_too_large" : "invalid_display_name" },
+      parsed.reason === "too_large" ? 413 : 400,
+    );
+  }
+  const displayName = sanitizeDisplayName(parsed.data?.display_name, "");
   if (!displayName) {
     return c.json({ error: "invalid_display_name" }, 400);
   }
@@ -163,10 +183,16 @@ authRoutes.patch("/profile", async (c) => {
 });
 
 authRoutes.post("/passkey/register/options", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  if (!passkeyRateLimiter.allow(`pk:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
   const sessionUser = await getSessionUserFromRequest(c.env, c.req.raw);
-  const body = (await c.req.json().catch(() => ({}))) as {
-    display_name?: string;
-  };
+  const parsed = await readBoundedJson<{ display_name?: string }>(c.req.raw);
+  if (!parsed.ok && parsed.reason === "too_large") {
+    return c.json({ error: "payload_too_large" }, 413);
+  }
+  const body = parsed.ok && parsed.data && typeof parsed.data === "object" ? parsed.data : {};
 
   let targetUserId: string | null = null;
   let userName = "";
@@ -217,8 +243,7 @@ authRoutes.post("/passkey/register/options", async (c) => {
     .bind(challengeId, targetUserId, options.challenge, now + CHALLENGE_TTL_MS)
     .run();
 
-  // Opportunistic cleanup of expired challenges.
-  await c.env.DB.prepare("DELETE FROM auth_challenges WHERE expires_at < ?").bind(now).run();
+  await pruneExpiredAuthRows(c.env, now);
 
   return c.json({
     challenge_id: challengeId,
@@ -227,7 +252,11 @@ authRoutes.post("/passkey/register/options", async (c) => {
 });
 
 authRoutes.post("/passkey/register/verify", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
+  const ip = getClientIp(c.req.raw);
+  if (!passkeyRateLimiter.allow(`pk:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
+  const parsed = await readBoundedJson<{
     challenge_id?: string;
     response?: RegistrationResponseJSON;
     display_name?: string;
@@ -237,18 +266,27 @@ authRoutes.post("/passkey/register/verify", async (c) => {
       tp_budget: number;
       ships: ShipBlueprintConfig[];
     }>;
-  } | null;
+  }>(c.req.raw);
+  if (!parsed.ok) {
+    return c.json(
+      { error: parsed.reason === "too_large" ? "payload_too_large" : "missing_registration_payload" },
+      parsed.reason === "too_large" ? 413 : 400,
+    );
+  }
+  const body = parsed.data;
 
   if (!body?.challenge_id || !body?.response) {
     return c.json({ error: "missing_registration_payload" }, 400);
   }
 
+  const now = Date.now();
+  // Atomically consume the challenge so concurrent replays cannot pass.
   const challengeRow = await c.env.DB.prepare(
-    `SELECT id, user_id, challenge, expires_at
-     FROM auth_challenges
-     WHERE id = ? AND kind = 'register'`,
+    `DELETE FROM auth_challenges
+     WHERE id = ? AND kind = 'register' AND expires_at >= ?
+     RETURNING id, user_id, challenge, expires_at`,
   )
-    .bind(body.challenge_id)
+    .bind(body.challenge_id, now)
     .first<{
       id: string;
       user_id: string | null;
@@ -256,15 +294,18 @@ authRoutes.post("/passkey/register/verify", async (c) => {
       expires_at: number;
     }>();
 
-  if (!challengeRow || challengeRow.expires_at < Date.now()) {
+  if (!challengeRow) {
     return c.json({ error: "challenge_expired" }, 400);
   }
 
-  await c.env.DB.prepare("DELETE FROM auth_challenges WHERE id = ?")
-    .bind(challengeRow.id)
-    .run();
+  if (challengeRow.user_id !== null) {
+    const sessionUser = await getSessionUserFromRequest(c.env, c.req.raw);
+    if (!sessionUser || sessionUser.id !== challengeRow.user_id) {
+      return c.json({ error: "session_mismatch" }, 403);
+    }
+  }
 
-  const expectedOrigins = [c.env.ORIGIN, ...(c.env.ALLOWED_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) ?? [])];
+  const expectedOrigins = Array.from(getAllowedOrigins(c.env));
 
   let verification;
   try {
@@ -296,7 +337,6 @@ authRoutes.post("/passkey/register/verify", async (c) => {
     return c.json({ error: "credential_already_registered" }, 409);
   }
 
-  const now = Date.now();
   let userId = challengeRow.user_id;
 
   if (userId) {
@@ -381,6 +421,10 @@ authRoutes.post("/passkey/register/verify", async (c) => {
 });
 
 authRoutes.post("/passkey/login/options", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  if (!passkeyRateLimiter.allow(`pk:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
   const options = await generateAuthenticationOptions({
     rpID: c.env.RP_ID,
     userVerification: "preferred",
@@ -394,6 +438,8 @@ authRoutes.post("/passkey/login/options", async (c) => {
     .bind(challengeId, options.challenge, now + CHALLENGE_TTL_MS)
     .run();
 
+  await pruneExpiredAuthRows(c.env, now);
+
   return c.json({
     challenge_id: challengeId,
     options,
@@ -401,34 +447,43 @@ authRoutes.post("/passkey/login/options", async (c) => {
 });
 
 authRoutes.post("/passkey/login/verify", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
+  const ip = getClientIp(c.req.raw);
+  if (!passkeyRateLimiter.allow(`pk:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
+  const parsed = await readBoundedJson<{
     challenge_id?: string;
     response?: AuthenticationResponseJSON;
-  } | null;
+  }>(c.req.raw);
+  if (!parsed.ok) {
+    return c.json(
+      { error: parsed.reason === "too_large" ? "payload_too_large" : "missing_login_payload" },
+      parsed.reason === "too_large" ? 413 : 400,
+    );
+  }
+  const body = parsed.data;
 
   if (!body?.challenge_id || !body?.response?.id) {
     return c.json({ error: "missing_login_payload" }, 400);
   }
 
+  const now = Date.now();
+  // Atomically consume the login challenge.
   const challengeRow = await c.env.DB.prepare(
-    `SELECT id, challenge, expires_at
-     FROM auth_challenges
-     WHERE id = ? AND kind = 'login'`,
+    `DELETE FROM auth_challenges
+     WHERE id = ? AND kind = 'login' AND expires_at >= ?
+     RETURNING id, challenge, expires_at`,
   )
-    .bind(body.challenge_id)
+    .bind(body.challenge_id, now)
     .first<{
       id: string;
       challenge: string;
       expires_at: number;
     }>();
 
-  if (!challengeRow || challengeRow.expires_at < Date.now()) {
+  if (!challengeRow) {
     return c.json({ error: "challenge_expired" }, 400);
   }
-
-  await c.env.DB.prepare("DELETE FROM auth_challenges WHERE id = ?")
-    .bind(challengeRow.id)
-    .run();
 
   const cred = await c.env.DB.prepare(
     `SELECT id, user_id, public_key_b64, counter, transports_json, device_name, created_at, last_used_at
@@ -442,7 +497,7 @@ authRoutes.post("/passkey/login/verify", async (c) => {
     return c.json({ error: "credential_not_found" }, 404);
   }
 
-  const expectedOrigins = [c.env.ORIGIN, ...(c.env.ALLOWED_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) ?? [])];
+  const expectedOrigins = Array.from(getAllowedOrigins(c.env));
 
   let verification;
   try {
@@ -470,7 +525,6 @@ authRoutes.post("/passkey/login/verify", async (c) => {
     return c.json({ error: "verification_rejected" }, 401);
   }
 
-  const now = Date.now();
   await c.env.DB.prepare(
     "UPDATE passkey_credentials SET counter = ?, last_used_at = ? WHERE id = ?",
   )
@@ -488,24 +542,36 @@ authRoutes.delete("/passkey/:id", async (c) => {
     return c.json({ error: "unauthorized" }, 401);
   }
   const credId = c.req.param("id");
-  const countRow = await c.env.DB.prepare(
-    "SELECT COUNT(*) as cnt FROM passkey_credentials WHERE user_id = ?",
-  )
-    .bind(sessionUser.id)
-    .first<{ cnt: number }>();
 
-  if (!countRow || countRow.cnt <= 1) {
-    return c.json({ error: "cannot_delete_last_passkey" }, 400);
-  }
-
+  // Single atomic conditional DELETE prevents concurrent deletion of the last passkey.
   const res = await c.env.DB.prepare(
-    "DELETE FROM passkey_credentials WHERE id = ? AND user_id = ?",
+    `DELETE FROM passkey_credentials
+     WHERE id = ? AND user_id = ?
+       AND (SELECT COUNT(*) FROM passkey_credentials WHERE user_id = ?) > 1`,
   )
-    .bind(credId, sessionUser.id)
+    .bind(credId, sessionUser.id, sessionUser.id)
     .run();
 
   if (!res.meta.changes) {
+    const countRow = await c.env.DB.prepare(
+      "SELECT COUNT(*) as cnt FROM passkey_credentials WHERE user_id = ?",
+    )
+      .bind(sessionUser.id)
+      .first<{ cnt: number }>();
+    if (!countRow || countRow.cnt <= 1) {
+      return c.json({ error: "cannot_delete_last_passkey" }, 400);
+    }
     return c.json({ error: "passkey_not_found" }, 404);
+  }
+
+  // Revoke all other sessions when a device passkey is removed.
+  const currentHash = await getSessionTokenHashFromRequest(c.req.raw);
+  if (currentHash) {
+    await c.env.DB.prepare(
+      "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+    )
+      .bind(sessionUser.id, currentHash)
+      .run();
   }
 
   const profile = await loadUserProfile(c.env, sessionUser.id);

@@ -281,6 +281,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
 
   const handleImportJson = async (file: File) => {
     try {
+      if (file.size > 256 * 1024) {
+        throw new Error(translateError(dict, "file_too_large"));
+      }
       const text = await file.text();
       const data = JSON.parse(text) as {
         name?: string;

@@ -153,6 +153,9 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
                 const f = e.target.files?.[0];
                 if (!f) return;
                 try {
+                  if (f.size > 10 * 1024 * 1024) {
+                    throw new Error("file_too_large");
+                  }
                   const parsed = JSON.parse(await f.text()) as ReplayArchive;
                   setError(null);
                   loadArchive(parsed);

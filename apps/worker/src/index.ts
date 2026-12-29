@@ -4,13 +4,31 @@ import type { Env } from "./env";
 import { authRoutes } from "./auth/routes";
 import { apiRoutes } from "./api/routes";
 import { getSessionUserFromRequest } from "./auth/session";
-import { isValidPvpScenario, isValidTpBudget, randomCode, randomId } from "./util";
+import {
+  CSRF_HEADER_NAME,
+  FixedWindowRateLimiter,
+  SECURITY_HEADERS,
+  getAllowedOrigins,
+  getClientIp,
+  isOriginAllowed,
+  readBoundedJson,
+  validateMutatingRequest,
+} from "./security";
+import {
+  isValidPvpScenario,
+  isValidTpBudget,
+  randomCode,
+  randomId,
+  toWellFormedString,
+} from "./util";
 import { LobbyDO } from "./do/LobbyDO";
 import { MatchmakerDO } from "./do/MatchmakerDO";
 import { BattleRoomDO } from "./do/BattleRoomDO";
 import { WAITING_ROOM_TIMEOUT_MS } from "./timeouts";
 
 export { LobbyDO, MatchmakerDO, BattleRoomDO };
+
+const roomRateLimiter = new FixedWindowRateLimiter();
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -19,23 +37,41 @@ app.onError((err, c) => {
   return c.json({ error: "internal_error" }, 500);
 });
 
+app.use("*", async (c, next) => {
+  await next();
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    c.header(k, v);
+  }
+  if (c.req.path.startsWith("/api/auth") || c.req.path.startsWith("/api/rooms")) {
+    c.header("Cache-Control", "no-store");
+  }
+});
+
 app.use("/api/*", async (c, next) => {
-  const allowedList = [
-    c.env.ORIGIN,
-    ...(c.env.ALLOWED_ORIGINS?.split(",").map((s) => s.trim()).filter(Boolean) ?? []),
-  ].filter(Boolean);
+  const allowedSet = getAllowedOrigins(c.env);
+  const allowedList = Array.from(allowedSet);
 
   const mw = cors({
     origin: (origin) => {
       if (!origin) return c.env.ORIGIN || "*";
-      if (allowedList.includes(origin)) return origin;
+      const norm = origin.trim().replace(/\/+$/, "");
+      if (allowedSet.has(norm)) return norm;
       return allowedList[0] ?? "";
     },
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization"],
+    allowHeaders: ["Content-Type", "Authorization", CSRF_HEADER_NAME],
     credentials: true,
     maxAge: 86400,
   });
+
+  if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS") {
+    const check = validateMutatingRequest(c.req.raw, allowedSet);
+    if (!check.ok) {
+      return mw(c, async () => {
+        c.res = c.json({ error: check.error }, check.status);
+      });
+    }
+  }
   return mw(c, next);
 });
 
@@ -85,20 +121,31 @@ app.get("/api/rooms/invite/:code", async (c) => {
 });
 
 app.post("/api/rooms", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  if (!roomRateLimiter.allow(`room:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   if (!user) return c.json({ error: "unauthorized" }, 401);
 
-  const body = (await c.req.json().catch(() => ({}))) as {
+  const parsed = await readBoundedJson<{
     title?: string;
     scenario_id?: string;
     tp_budget?: number;
     is_ranked?: boolean;
     password?: string;
     is_public?: boolean;
-  };
+  }>(c.req.raw);
+  if (!parsed.ok && parsed.reason === "too_large") {
+    return c.json({ error: "payload_too_large" }, 413);
+  }
+  const body = parsed.ok && parsed.data && typeof parsed.data === "object" ? parsed.data : {};
 
   if (body.is_ranked && user.is_guest) {
     return c.json({ error: "passkey_required_for_ranked" }, 403);
+  }
+  if (body.is_ranked && (body.is_public === false || Boolean(body.password))) {
+    return c.json({ error: "ranked_room_must_be_public" }, 400);
   }
 
   const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
@@ -136,7 +183,8 @@ app.post("/api/rooms", async (c) => {
     return c.json({ error: "invalid_room_params" }, 400);
   }
   const isRanked = Boolean(body.is_ranked);
-  const isPublic = body.is_public !== false;
+  const isPublic = isRanked ? true : body.is_public !== false;
+  const password = isRanked ? undefined : body.password || undefined;
   const now = Date.now();
 
   const reserveRes = await lobby.fetch("https://do/reserve", {
@@ -148,7 +196,7 @@ app.post("/api/rooms", async (c) => {
       scenario_id: scenarioId,
       tp_budget: tpBudget,
       is_ranked: isRanked,
-      has_password: Boolean(body.password),
+      has_password: Boolean(password),
       invite_code: inviteCode,
       host_name: user.display_name,
       host_user_id: user.id,
@@ -178,7 +226,7 @@ app.post("/api/rooms", async (c) => {
         tp_budget: tpBudget,
         is_ranked: isRanked,
         invite_code: inviteCode,
-        password: body.password || undefined,
+        password,
         host_name: user.display_name,
         host_user_id: user.id,
         is_public: isPublic,
@@ -197,9 +245,46 @@ app.post("/api/rooms", async (c) => {
 });
 
 app.get("/api/rooms/:id", async (c) => {
+  const user = await getSessionUserFromRequest(c.env, c.req.raw);
   const roomId = c.req.param("id");
   const stub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(roomId));
-  const res = await stub.fetch("https://do/info");
+  const qs = user ? `?user_id=${encodeURIComponent(user.id)}` : "";
+  const res = await stub.fetch(`https://do/info${qs}`);
+  return new Response(res.body, {
+    status: res.status,
+    headers: { "Content-Type": "application/json" },
+  });
+});
+
+app.post("/api/rooms/:id/join", async (c) => {
+  const ip = getClientIp(c.req.raw);
+  if (!roomRateLimiter.allow(`room:${ip}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
+  const user = await getSessionUserFromRequest(c.env, c.req.raw);
+  if (!user) return c.json({ error: "unauthorized" }, 401);
+
+  const parsed = await readBoundedJson<{ password?: string }>(c.req.raw);
+  if (!parsed.ok && parsed.reason === "too_large") {
+    return c.json({ error: "payload_too_large" }, 413);
+  }
+  const body = parsed.ok && parsed.data && typeof parsed.data === "object" ? parsed.data : {};
+  const password = typeof body.password === "string" ? body.password : "";
+
+  const roomId = c.req.param("id");
+  const stub = c.env.BATTLE_ROOM.get(c.env.BATTLE_ROOM.idFromName(roomId));
+  const res = await stub.fetch("https://do/join", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      user_id: user.id,
+      display_name: user.display_name,
+      is_guest: user.is_guest,
+      elo: user.elo,
+      password,
+      client_ip: ip,
+    }),
+  });
   return new Response(res.body, {
     status: res.status,
     headers: { "Content-Type": "application/json" },
@@ -240,15 +325,19 @@ app.delete("/api/rooms/:id", async (c) => {
   });
 });
 
-// --- WebSocket Upgrades ---
+// --- WebSocket Upgrades (strict Origin check prevents CSWSH) ---
 
 app.get("/ws/lobby", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+    return c.text("Forbidden origin", 403);
+  }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   const headers = new Headers(c.req.raw.headers);
   headers.set("X-User-Id", user?.id ?? "");
+  headers.set("X-Client-Ip", getClientIp(c.req.raw));
   const lobby = c.env.LOBBY.get(c.env.LOBBY.idFromName("global"));
   return lobby.fetch(new Request(c.req.url, { headers, method: "GET" }));
 });
@@ -257,12 +346,16 @@ app.get("/ws/matchmake", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+    return c.text("Forbidden origin", 403);
+  }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   if (!user) return c.text("Unauthorized", 401);
 
+  const safeName = toWellFormedString(user.display_name);
   const headers = new Headers(c.req.raw.headers);
   headers.set("X-User-Id", user.id);
-  headers.set("X-User-Name", encodeURIComponent(user.display_name));
+  headers.set("X-User-Name", encodeURIComponent(safeName));
   headers.set("X-User-Guest", user.is_guest ? "1" : "0");
   headers.set("X-User-Elo", String(user.elo));
 
@@ -274,13 +367,17 @@ app.get("/ws/room/:id", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+    return c.text("Forbidden origin", 403);
+  }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   if (!user) return c.text("Unauthorized", 401);
 
+  const safeName = toWellFormedString(user.display_name);
   const roomId = c.req.param("id");
   const headers = new Headers(c.req.raw.headers);
   headers.set("X-User-Id", user.id);
-  headers.set("X-User-Name", encodeURIComponent(user.display_name));
+  headers.set("X-User-Name", encodeURIComponent(safeName));
   headers.set("X-User-Guest", user.is_guest ? "1" : "0");
   headers.set("X-User-Elo", String(user.elo));
 

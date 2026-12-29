@@ -65,6 +65,7 @@ export const ALLOWED_PVP_SCENARIOS = new Set<string>([
   "sea_control",
 ]);
 export const MAX_WS_MESSAGE_BYTES = 65_536;
+export const MAX_HTTP_BODY_BYTES = 65_536;
 
 export function isValidTpBudget(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && ALLOWED_TP_BUDGETS.has(value);
@@ -82,5 +83,33 @@ export function formatErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === "string" && err.length > 0) return err;
   if (err instanceof Error && err.message.length > 0) return err.message;
   return fallback;
+}
+
+export function safeDecodeURIComponent(value: string, fallback = ""): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return fallback;
+  }
+}
+
+export function toWellFormedString(raw: string): string {
+  const maybe = (raw as string & { toWellFormed?: () => string }).toWellFormed;
+  if (typeof maybe === "function") {
+    return maybe.call(raw);
+  }
+  return raw;
+}
+
+export function sanitizeDisplayName(raw: unknown, fallback: string, maxCodePoints = 24): string {
+  if (typeof raw !== "string") return fallback;
+  const wellFormed = toWellFormedString(raw);
+  const cleaned = wellFormed
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const codePoints = Array.from(cleaned);
+  if (codePoints.length < 2) return fallback;
+  return codePoints.slice(0, maxCodePoints).join("");
 }
 
