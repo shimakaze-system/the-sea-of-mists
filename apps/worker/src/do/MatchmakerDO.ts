@@ -14,6 +14,7 @@ import {
   isValidTpBudget,
   randomCode,
   randomId,
+  safeDecodeURIComponent,
 } from "../util";
 import { QUEUE_TIMEOUT_MS, isTicketExpired } from "../timeouts";
 
@@ -164,7 +165,10 @@ export class MatchmakerDO extends DurableObject<Env> {
     }
 
     const userId = request.headers.get("X-User-Id") ?? "";
-    const displayName = decodeURIComponent(request.headers.get("X-User-Name") ?? "Commander");
+    const displayName = safeDecodeURIComponent(
+      request.headers.get("X-User-Name") ?? "Commander",
+      "Commander",
+    );
     const isGuest = request.headers.get("X-User-Guest") === "1";
     const elo = Number(request.headers.get("X-User-Elo") ?? "1200") || 1200;
 
@@ -175,6 +179,14 @@ export class MatchmakerDO extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     server.accept();
+    const prev = this.sockets.get(userId);
+    if (prev && prev !== server) {
+      try {
+        prev.close(1000, "replaced");
+      } catch {
+        // ignore close failure on stale socket
+      }
+    }
     this.sockets.set(userId, server);
 
     server.addEventListener("message", (evt) => {

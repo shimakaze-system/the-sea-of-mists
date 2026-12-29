@@ -10,13 +10,40 @@ async function gzipEncode(text: string): Promise<Uint8Array> {
   return new Uint8Array(buf);
 }
 
+const MAX_REPLAY_DECOMPRESSED_BYTES = 10 * 1024 * 1024;
+
 async function gzipDecode(bytes: ArrayBuffer | Uint8Array): Promise<string> {
   const ds = new DecompressionStream("gzip");
   const writer = ds.writable.getWriter();
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  await writer.write(view);
-  await writer.close();
-  return await new Response(ds.readable).text();
+  const writePromise = writer.write(view).then(() => writer.close());
+
+  const reader = ds.readable.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_REPLAY_DECOMPRESSED_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new Error("replay_too_large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await writePromise.catch(() => {});
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
 }
 
 export async function saveReplay(

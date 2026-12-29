@@ -617,7 +617,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
     const connect = () => {
       if (cancelled || finished) return;
-      const ws = new WebSocket(roomWsUrl(roomId, roomPassword));
+      const ws = new WebSocket(roomWsUrl(roomId));
       wsRef.current = ws;
 
       ws.onmessage = (evt) => {
@@ -769,7 +769,19 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       };
     };
 
-    connect();
+    void (async () => {
+      try {
+        await api.joinRoom(roomId, roomPassword);
+      } catch (err) {
+        if (cancelled) return;
+        finished = true;
+        setError(translateError(dict, err instanceof Error ? err.message : String(err)));
+        return;
+      }
+      if (!cancelled && !finished) {
+        connect();
+      }
+    })();
 
     return () => {
       cancelled = true;

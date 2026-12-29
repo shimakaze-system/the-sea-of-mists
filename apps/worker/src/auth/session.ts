@@ -48,10 +48,9 @@ export async function destroySession(c: Context<{ Bindings: Env }>): Promise<voi
   deleteCookie(c, SESSION_COOKIE_NAME, getCookieOptions(c.env));
 }
 
-export async function getSessionUserFromRequest(
-  env: Env,
-  req: Request,
-): Promise<SessionUser | null> {
+const SESSION_TOKEN_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function extractRawSessionToken(req: Request): string | null {
   const cookieHeader = req.headers.get("Cookie") ?? "";
   const match = cookieHeader
     .split(";")
@@ -60,11 +59,30 @@ export async function getSessionUserFromRequest(
   if (!match) {
     return null;
   }
-  const rawToken = decodeURIComponent(match.slice(SESSION_COOKIE_NAME.length + 1));
-  if (!rawToken) {
+  let rawToken = match.slice(SESSION_COOKIE_NAME.length + 1).trim();
+  if (rawToken.startsWith('"') && rawToken.endsWith('"') && rawToken.length >= 2) {
+    rawToken = rawToken.slice(1, -1);
+  }
+  if (!SESSION_TOKEN_HEX_RE.test(rawToken)) {
     return null;
   }
-  const tokenHash = await sha256Hex(rawToken);
+  return rawToken;
+}
+
+export async function getSessionTokenHashFromRequest(req: Request): Promise<string | null> {
+  const rawToken = extractRawSessionToken(req);
+  if (!rawToken) return null;
+  return sha256Hex(rawToken);
+}
+
+export async function getSessionUserFromRequest(
+  env: Env,
+  req: Request,
+): Promise<SessionUser | null> {
+  const tokenHash = await getSessionTokenHashFromRequest(req);
+  if (!tokenHash) {
+    return null;
+  }
   const now = Date.now();
   const row = await env.DB.prepare(
     `SELECT u.id, u.display_name, u.is_guest, u.elo, u.wins, u.losses, u.draws

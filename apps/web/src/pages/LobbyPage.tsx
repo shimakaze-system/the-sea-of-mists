@@ -725,15 +725,17 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
               <input
                 className="input"
                 type="password"
-                value={roomPassword}
+                disabled={roomRanked}
+                value={roomRanked ? "" : roomPassword}
                 onChange={(e) => setRoomPassword(e.target.value)}
               />
             </div>
             <div className="row" style={{ marginBottom: 14 }}>
-              <label className="row" style={{ fontSize: 13, cursor: "pointer" }}>
+              <label className="row" style={{ fontSize: 13, cursor: roomRanked ? "not-allowed" : "pointer" }}>
                 <input
                   type="checkbox"
-                  checked={roomPublic}
+                  checked={roomRanked ? true : roomPublic}
+                  disabled={roomRanked}
                   onChange={(e) => setRoomPublic(e.target.checked)}
                 />
                 {dict.roomPublicLabel}
@@ -743,7 +745,14 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   type="checkbox"
                   checked={roomRanked}
                   disabled={!user || user.is_guest}
-                  onChange={(e) => setRoomRanked(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRoomRanked(checked);
+                    if (checked) {
+                      setRoomPublic(true);
+                      setRoomPassword("");
+                    }
+                  }}
                 />
                 {dict.rankedBadge}
               </label>

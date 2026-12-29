@@ -3878,4 +3878,29 @@ hull_id = "dd_raubtier"
             Err(CampaignValidationError::EquipmentForbiddenOnNewShip { .. })
         ));
     }
+
+    #[test]
+    fn snapshot_deserialization_and_hex_line_bounds_are_hardened() {
+        let reg = DataRegistry::load_default().unwrap();
+        let line = Hex::new(i32::MIN, i32::MIN).line_to(Hex::new(i32::MAX, i32::MAX));
+        assert_eq!(line.len(), Hex::MAX_LINE_TO_STEPS as usize);
+
+        let blue = iron_mist_sample_fleet();
+        let red = swift_shadow_sample_fleet();
+        let eng = BattleEngine::new_with_budgets(reg.clone(), "meeting", &blue, &red, 1000, 1000, 42)
+            .unwrap();
+        let base_snap = eng.to_snapshot();
+
+        let mut bad_side = base_snap.clone();
+        bad_side.state.ships[0].side = 2;
+        assert!(BattleEngine::from_snapshot(reg.clone(), bad_side).is_err());
+
+        let mut bad_w0 = base_snap.clone();
+        bad_w0.state.map_width = 0;
+        assert!(BattleEngine::from_snapshot(reg.clone(), bad_w0).is_err());
+
+        let mut bad_w_big = base_snap.clone();
+        bad_w_big.state.map_width = 9999;
+        assert!(BattleEngine::from_snapshot(reg, bad_w_big).is_err());
+    }
 }

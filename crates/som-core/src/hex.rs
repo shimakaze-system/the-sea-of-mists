@@ -54,19 +54,23 @@ impl Hex {
         Hex::new(col, row - (col - (col & 1)) / 2)
     }
 
+    pub const MAX_LINE_TO_STEPS: u32 = 512;
+
     /// Cube linear interpolation LOS line (excluding start, including end).
     pub fn line_to(self, target: Hex) -> Vec<Hex> {
-        let n = self.distance(target);
+        let n = self.distance(target).min(Self::MAX_LINE_TO_STEPS);
         if n == 0 {
             return Vec::new();
         }
         let mut out = Vec::with_capacity(n as usize);
         let nf = n as f64;
+        let dq = target.q as f64 - self.q as f64;
+        let dr = target.r as f64 - self.r as f64;
         for i in 1..=n {
             let t = i as f64 / nf;
             // Tiny epsilon avoids ambiguous edge rounding
-            let q = self.q as f64 + (target.q - self.q) as f64 * t + 1e-6;
-            let r = self.r as f64 + (target.r - self.r) as f64 * t + 1e-6;
+            let q = self.q as f64 + dq * t + 1e-6;
+            let r = self.r as f64 + dr * t + 1e-6;
             let s = -q - r;
             out.push(cube_round(q, r, s));
         }

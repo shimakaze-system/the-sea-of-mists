@@ -5,6 +5,10 @@ import { getSessionUserFromRequest } from "../auth/session";
 import { validateFleet } from "../wasm";
 import { loadReplay } from "../storage/replayStore";
 import { formatErrorMessage, isValidTpBudget, randomCode, randomId } from "../util";
+import { FixedWindowRateLimiter, readBoundedJson } from "../security";
+
+const MAX_BLUEPRINTS_PER_USER = 50;
+const blueprintRateLimiter = new FixedWindowRateLimiter();
 
 interface BlueprintRow {
   id: string;
@@ -110,13 +114,32 @@ apiRoutes.post("/blueprints", async (c) => {
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   if (!user) return c.json({ error: "unauthorized" }, 401);
   if (user.is_guest) return c.json({ error: "passkey_required" }, 403);
+  if (!blueprintRateLimiter.allow(`bp:${user.id}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
 
-  const body = (await c.req.json().catch(() => null)) as {
+  const countRow = await c.env.DB.prepare(
+    "SELECT COUNT(*) as cnt FROM blueprints WHERE owner_id = ?",
+  )
+    .bind(user.id)
+    .first<{ cnt: number }>();
+  if (countRow && countRow.cnt >= MAX_BLUEPRINTS_PER_USER) {
+    return c.json({ error: "blueprint_limit_reached" }, 400);
+  }
+
+  const parsed = await readBoundedJson<{
     name?: string;
     tp_budget?: number;
     config_json?: ShipBlueprintConfig[];
     is_public?: boolean;
-  } | null;
+  }>(c.req.raw);
+  if (!parsed.ok) {
+    return c.json(
+      { error: parsed.reason === "too_large" ? "payload_too_large" : "invalid_blueprint_payload" },
+      parsed.reason === "too_large" ? 413 : 400,
+    );
+  }
+  const body = parsed.data;
 
   if (!body || !Array.isArray(body.config_json) || !isValidTpBudget(body.tp_budget)) {
     return c.json({ error: "invalid_blueprint_payload" }, 400);
@@ -142,27 +165,43 @@ apiRoutes.post("/blueprints", async (c) => {
   }
 
   const id = `bp_${randomId(10)}`;
-  const shareCode = randomCode(8);
+  let shareCode = randomCode(8);
   const now = Date.now();
   const isPublic = body.is_public === false ? 0 : 1;
 
-  await c.env.DB.prepare(
-    `INSERT INTO blueprints (id, share_code, owner_id, name, tp_budget, total_tp, config_json, is_public, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      id,
-      shareCode,
-      user.id,
-      name,
-      body.tp_budget,
-      totalTp,
-      JSON.stringify(body.config_json),
-      isPublic,
-      now,
-      now,
-    )
-    .run();
+  let inserted = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO blueprints (id, share_code, owner_id, name, tp_budget, total_tp, config_json, is_public, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          id,
+          shareCode,
+          user.id,
+          name,
+          body.tp_budget,
+          totalTp,
+          JSON.stringify(body.config_json),
+          isPublic,
+          now,
+          now,
+        )
+        .run();
+      inserted = true;
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.toUpperCase().includes("UNIQUE") || attempt === 2) {
+        throw err;
+      }
+      shareCode = randomCode(8);
+    }
+  }
+  if (!inserted) {
+    return c.json({ error: "internal_error" }, 500);
+  }
 
   return c.json(
     {
@@ -188,6 +227,9 @@ apiRoutes.put("/blueprints/:id", async (c) => {
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
   if (!user) return c.json({ error: "unauthorized" }, 401);
   if (user.is_guest) return c.json({ error: "passkey_required" }, 403);
+  if (!blueprintRateLimiter.allow(`bp:${user.id}`, 20, 60_000)) {
+    return c.json({ error: "rate_limited" }, 429);
+  }
 
   const id = c.req.param("id");
   const existing = await c.env.DB.prepare(
@@ -199,12 +241,19 @@ apiRoutes.put("/blueprints/:id", async (c) => {
   if (!existing) return c.json({ error: "blueprint_not_found" }, 404);
   if (existing.owner_id !== user.id) return c.json({ error: "forbidden" }, 403);
 
-  const body = (await c.req.json().catch(() => null)) as {
+  const parsed = await readBoundedJson<{
     name?: string;
     tp_budget?: number;
     config_json?: ShipBlueprintConfig[];
     is_public?: boolean;
-  } | null;
+  }>(c.req.raw);
+  if (!parsed.ok) {
+    return c.json(
+      { error: parsed.reason === "too_large" ? "payload_too_large" : "invalid_blueprint_payload" },
+      parsed.reason === "too_large" ? 413 : 400,
+    );
+  }
+  const body = parsed.data;
 
   if (!body || !Array.isArray(body.config_json) || !isValidTpBudget(body.tp_budget)) {
     return c.json({ error: "invalid_blueprint_payload" }, 400);

@@ -277,6 +277,31 @@ impl BattleEngine {
                 snap.version, SNAPSHOT_VERSION
             ));
         }
+        let st = &snap.state;
+        if !(8..=256).contains(&st.map_width) || !(8..=256).contains(&st.map_height) {
+            return Err(format!(
+                "invalid snapshot map dimensions {}x{}",
+                st.map_width, st.map_height
+            ));
+        }
+        if !(1..=200).contains(&st.turn_limit) || !(1..=201).contains(&st.turn) {
+            return Err(format!(
+                "invalid snapshot turn state {}/{}",
+                st.turn, st.turn_limit
+            ));
+        }
+        if st.ships.len() > 64 || st.torpedoes.len() > 512 || st.flights.len() > 256 {
+            return Err("snapshot entity count exceeds safety bounds".into());
+        }
+        if st.ships.iter().any(|s| s.side > 1) {
+            return Err("invalid snapshot ship side index".into());
+        }
+        if st.torpedoes.iter().any(|t| t.owner_side > 1) {
+            return Err("invalid snapshot torpedo owner_side index".into());
+        }
+        if st.flights.iter().any(|f| f.owner_side > 1) {
+            return Err("invalid snapshot flight owner_side index".into());
+        }
         Ok(Self {
             reg,
             rng: snap.rng,
