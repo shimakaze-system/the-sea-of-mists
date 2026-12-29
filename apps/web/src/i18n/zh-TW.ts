@@ -444,6 +444,8 @@ export const zhTW: TranslationDict = {
     ship_sunk_fire: "{ship} 因大火失控沉沒！",
     ship_sunk_shockwave: "{ship} 遭殉爆衝擊波擊沉！",
     cp_changed: "指揮點 {delta}（{reason}，目前 {cp}/{cap}）",
+    coordinated_action_executed: "已下達協同作戰：{kind}（{ships}）",
+    torpedo_wall_ship_canceled: "{ship} 因射界或裝填不足，取消魚雷牆發射（保留魚雷）",
     unknown_ship: "艦艇 #{id}",
   },
   hulls: {
@@ -598,7 +600,7 @@ export const zhTW: TranslationDict = {
     },
     cp_coord: {
       title: "指揮點（CP）與協同作戰",
-      body: "指揮點由旗艦產出（健康旗艦 +1/回合，裝備「艦隊旗艦電台」額外 +1 並將上限提升至 8；旗艦沉沒或艦橋受損則歸零，非旗艦攜帶電台可提供 +1 備用產出）。在右側「協同作戰」面板可消耗 CP 排入緊急損管 (1)、集火射擊 (2) 或魚雷牆 (3)。",
+      body: "指揮點由旗艦產出（健康旗艦 +1/回合，裝備「艦隊旗艦電台」額外 +1 並將上限提升至 8；旗艦沉沒或艦橋受損則歸零，非旗艦攜帶電台可提供 +1 備用產出）。在右側「協同作戰」面板可進入海圖規劃：緊急損管 (1)、集火射擊 (2，需 ≤4 格鏈式連通)、魚雷牆 (2，需 ≤4 格鏈式連通，支援敵艦截擊或海域盲射)。",
       task: "排入任一項協同作戰指令。",
     },
     interrupt_resolve: {
@@ -651,4 +653,20 @@ export const zhTW: TranslationDict = {
     coordinated_action: "協同作戰消耗",
     emergency_order: "緊急指令消耗",
   },
+  coordPlannerSelectShips: "點擊海圖己方艦艇加入/移除（2–4 艘，相鄰 ≤4 格）",
+  coordPlannerSelectTarget: "點擊目標敵艦",
+  coordPlannerAreaHint: "或點擊海圖空海格盲射雷牆",
+  coordPlannerChainWarn: "所選艦艇需以相鄰 ≤4 格連通成鏈",
+  coordPlannerOutOfArc: "紅叉標記艦艇預測射界不足（發射時將自動取消保留魚雷）",
+  coordPlannerConfirmBtn: "確認排入",
+  coordPlannerCancelBtn: "取消",
+  coordLockDc: "緊急損管鎖定（限半速／全停火／禁緊急指令）",
+  coordLockConc: "集火鎖定（禁緊急機動與切換目標）",
+  coordLockWall: "魚雷牆鎖定（已預留魚雷發射器）",
+  coordBadgeDc: "損管",
+  coordBadgeConc: "集火",
+  coordBadgeWall: "雷牆",
+  coordDcHint: "立滅 1 層火（無火減 1 進水）＋回合末損管 +1 次；本回合限半速、主副炮全停火、禁所有緊急指令",
+  coordEmergBlockedDc: "本艦執行緊急損管中，本回合不可下達緊急指令",
+  coordEmergBlockedConc: "本艦參與集火射擊中，僅允許緊急煙幕或緊急魚雷",
 };

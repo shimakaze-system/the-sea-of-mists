@@ -728,6 +728,7 @@ impl BattleEngine {
             for s in self.state.ships.iter_mut().filter(|s| s.side == side) {
                 s.dc_boost_this_turn = false;
                 s.concentrated_fire_this_turn = false;
+                s.concentrated_fire_group_id = None;
                 s.straddled_this_turn = false;
                 s.turned_this_planning = false;
                 s.turned_sharply_this_turn = false;
@@ -739,6 +740,7 @@ impl BattleEngine {
             let mut used_dc_ships: BTreeSet<u32> = BTreeSet::new();
             let mut used_conc_ships: BTreeSet<u32> = BTreeSet::new();
             let mut used_wall_ships: BTreeSet<u32> = BTreeSet::new();
+            let mut next_conc_group_id: u32 = (side as u32 + 1) * 100 + 1;
             for act in orders.coordinated_actions {
                 let cost = act.cp_cost();
                 if self.state.sides[side].cp < cost {
@@ -746,7 +748,7 @@ impl BattleEngine {
                 }
                 match act {
                     CoordinatedAction::EmergencyDcPush { ship_id } => {
-                        if used_dc_ships.contains(&ship_id) {
+                        if used_dc_ships.contains(&ship_id) || used_conc_ships.contains(&ship_id) {
                             continue;
                         }
                         let applied = if let Some(s) = self.state.ships.iter_mut().find(|s| {
@@ -758,6 +760,14 @@ impl BattleEngine {
                                 s.flooding_severity -= 1;
                             }
                             s.dc_boost_this_turn = true;
+                            if s.telegraph > Telegraph::Half {
+                                s.telegraph = Telegraph::Half;
+                                s.sync_speed();
+                            }
+                            s.cease_fire_active = true;
+                            s.primary_target = None;
+                            s.straddle_bonus = 0.0;
+                            s.straddle_target = None;
                             true
                         } else {
                             false
@@ -765,36 +775,99 @@ impl BattleEngine {
                         if applied {
                             used_dc_ships.insert(ship_id);
                             self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
+                            self.log_event(
+                                0,
+                                "coordinated_action_executed",
+                                format!("Emergency DC push ordered on #{ship_id}"),
+                                Some(ship_id),
+                                None,
+                                "emergency_dc_push",
+                                Some(side),
+                                Some(LogEventPayload::CoordinatedActionExecuted {
+                                    side,
+                                    action_kind: "emergency_dc_push".into(),
+                                    ship_ids: vec![ship_id],
+                                    target_ship_id: None,
+                                    target_hex: None,
+                                }),
+                            );
                         }
                     }
                     CoordinatedAction::ConcentratedFire {
                         ship_ids,
                         target_ship_id,
                     } => {
-                        // Ch. 02 L76: 2–3 unique ships, must target an enemy ship.
-                        let target_is_enemy = self.state.ships.iter().any(|s| {
-                            s.id == target_ship_id && s.side != side && s.alive && !s.disengaged
-                        });
-                        if !target_is_enemy {
+                        // Strict PvP FoW check: target MUST be Tier2Spotted alive enemy
+                        let is_spotted = self.state.intel[side]
+                            .get(&target_ship_id)
+                            .copied()
+                            .unwrap_or(DetectionTier::Undetected)
+                            == DetectionTier::Tier2Spotted;
+                        let Some(target_pos) = is_spotted
+                            .then(|| {
+                                self.state
+                                    .ships
+                                    .iter()
+                                    .find(|s| {
+                                        s.id == target_ship_id
+                                            && s.side != side
+                                            && s.alive
+                                            && !s.disengaged
+                                    })
+                                    .map(|s| s.pos)
+                            })
+                            .flatten()
+                        else {
                             continue;
-                        }
+                        };
                         let mut seen = BTreeSet::new();
                         let valid: Vec<u32> = ship_ids
                             .into_iter()
-                            .filter(|id| seen.insert(*id) && !used_conc_ships.contains(id))
+                            .filter(|id| {
+                                seen.insert(*id)
+                                    && !used_conc_ships.contains(id)
+                                    && !used_dc_ships.contains(id)
+                            })
                             .filter(|id| {
                                 self.state.ships.iter().any(|s| {
-                                    s.id == *id
-                                        && s.side == side
-                                        && s.alive
-                                        && !s.disengaged
-                                        && !s.is_merchant
-                                        && s.fire_stacks < 4
+                                    if s.id != *id
+                                        || s.side != side
+                                        || !s.alive
+                                        || s.disengaged
+                                        || s.is_merchant
+                                        || s.fire_stacks >= 4
+                                    {
+                                        return false;
+                                    }
+                                    let has_gun = s.main_turrets.is_empty()
+                                        || s.main_turrets
+                                            .iter()
+                                            .any(|t| t.status == TurretStatus::Operational);
+                                    let max_range = self
+                                        .reg
+                                        .gun(&s.design.main_gun_id)
+                                        .map(|g| g.max_range_hex)
+                                        .unwrap_or(0);
+                                    has_gun && s.pos.distance(target_pos) <= max_range
                                 })
                             })
-                            .take(3)
+                            .take(4)
                             .collect();
-                        if valid.len() >= 2 {
+                        let valid_positions: Vec<Hex> = valid
+                            .iter()
+                            .filter_map(|id| {
+                                self.state
+                                    .ships
+                                    .iter()
+                                    .find(|s| s.id == *id)
+                                    .map(|s| s.pos)
+                            })
+                            .collect();
+                        if valid.len() >= 2
+                            && are_ships_chain_connected(&valid_positions, COORD_CHAIN_MAX_DIST)
+                        {
+                            let group_id = next_conc_group_id;
+                            next_conc_group_id += 1;
                             // Share highest existing straddle bonus against this target across participants
                             let shared_straddle = valid
                                 .iter()
@@ -810,42 +883,73 @@ impl BattleEngine {
                                 .fold(0.0f64, f64::max);
                             for id in &valid {
                                 if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == *id) {
+                                    s.cease_fire_active = false;
                                     s.primary_target = Some(target_ship_id);
                                     s.straddle_target = Some(target_ship_id);
                                     s.straddle_bonus = s.straddle_bonus.max(shared_straddle);
                                     s.concentrated_fire_this_turn = true;
+                                    s.concentrated_fire_group_id = Some(group_id);
                                 }
                                 used_conc_ships.insert(*id);
                             }
                             self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
+                            self.log_event(
+                                0,
+                                "coordinated_action_executed",
+                                format!(
+                                    "Concentrated fire ordered by {:?} on #{target_ship_id}",
+                                    valid
+                                ),
+                                valid.first().copied(),
+                                Some(target_ship_id),
+                                "concentrated_fire",
+                                Some(side),
+                                Some(LogEventPayload::CoordinatedActionExecuted {
+                                    side,
+                                    action_kind: "concentrated_fire".into(),
+                                    ship_ids: valid,
+                                    target_ship_id: Some(target_ship_id),
+                                    target_hex: None,
+                                }),
+                            );
                         }
                     }
                     CoordinatedAction::TorpedoWall {
                         ship_ids,
                         target_ship_id,
+                        target_hex,
                         pulse,
+                        speed_setting,
                     } => {
-                        // Strict PvP FoW check: target MUST be Tier2Spotted enemy!
-                        let is_spotted = self.state.intel[side]
-                            .get(&target_ship_id)
-                            .copied()
-                            .unwrap_or(DetectionTier::Undetected)
-                            == DetectionTier::Tier2Spotted;
-                        let target_info = if is_spotted {
-                            self.state
-                                .ships
-                                .iter()
-                                .find(|s| {
-                                    s.id == target_ship_id
-                                        && s.side != side
-                                        && s.alive
-                                        && !s.disengaged
-                                })
-                                .map(|s| (s.pos, s.facing, s.speed_hex))
-                        } else {
-                            None
-                        };
-                        if let Some((tp, tfacing, tspeed)) = target_info {
+                        let resolved_target: Option<(Option<u32>, Option<Hex>)> =
+                            if let Some(tid) = target_ship_id {
+                                let is_spotted = self.state.intel[side]
+                                    .get(&tid)
+                                    .copied()
+                                    .unwrap_or(DetectionTier::Undetected)
+                                    == DetectionTier::Tier2Spotted;
+                                if is_spotted {
+                                    self.state
+                                        .ships
+                                        .iter()
+                                        .find(|s| {
+                                            s.id == tid && s.side != side && s.alive && !s.disengaged
+                                        })
+                                        .map(|s| (Some(tid), Some(s.pos)))
+                                } else {
+                                    None
+                                }
+                            } else if let Some(h) = target_hex {
+                                if h.in_bounds(self.state.map_width, self.state.map_height) {
+                                    Some((None, Some(h)))
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+
+                        if let Some((wall_tid, wall_hex)) = resolved_target {
                             let mut seen = BTreeSet::new();
                             let valid: Vec<u32> = ship_ids
                                 .into_iter()
@@ -859,70 +963,69 @@ impl BattleEngine {
                                             && s.fire_stacks < 4
                                             && s.torpedo_salvos_left > 0
                                             && !s.design.hull.torpedo_id.is_empty()
+                                            && (s.torpedo_mounts.is_empty()
+                                                || s.torpedo_mounts.iter().any(|m| m.loaded))
                                     })
                                 })
                                 .take(4)
                                 .collect();
-                            if valid.len() >= 2 {
+                            let valid_positions: Vec<Hex> = valid
+                                .iter()
+                                .filter_map(|id| {
+                                    self.state
+                                        .ships
+                                        .iter()
+                                        .find(|s| s.id == *id)
+                                        .map(|s| s.pos)
+                                })
+                                .collect();
+                            if valid.len() >= 2
+                                && are_ships_chain_connected(&valid_positions, COORD_CHAIN_MAX_DIST)
+                            {
                                 self.spend_cp(0, side, cost, CpChangeReason::CoordinatedAction);
                                 let launch_pulse = pulse.clamp(1, 6);
                                 for (idx, id) in valid.iter().enumerate() {
                                     used_wall_ships.insert(*id);
-                                    let (ship_pos, ship_facing, has_deck_mount) = self
+                                    let (ship_pos, ship_facing) = self
                                         .state
                                         .ships
                                         .iter()
                                         .find(|s| s.id == *id)
-                                        .map(|s| {
-                                            let deck = s
-                                                .torpedo_mounts
-                                                .iter()
-                                                .any(|m| m.loaded && !m.kind.is_submerged());
-                                            (s.pos, s.facing, deck)
-                                        })
+                                        .map(|s| (s.pos, s.facing))
                                         .unwrap();
-                                    // Velocity-vector lead intercept calculation (Ch. 06 L25)
-                                    let dist = ship_pos.distance(tp);
-                                    let travel_turns = (dist as f64 / 4.5).clamp(0.5, 2.0);
-                                    let lead_steps =
-                                        (tspeed as f64 * travel_turns).round() as i32;
-                                    let mut aim_hex = tp;
-                                    // Stagger spread along target's predicted track (-1, 0, +1, +2)
-                                    let stagger = match idx {
-                                        0 => lead_steps,
-                                        1 => (lead_steps - 1).max(0),
-                                        2 => lead_steps + 1,
-                                        _ => (lead_steps - 2).max(0),
-                                    };
-                                    for _ in 0..stagger {
-                                        let next = aim_hex.step(tfacing);
-                                        if next.in_bounds(
-                                            self.state.map_width,
-                                            self.state.map_height,
-                                        ) {
-                                            aim_hex = next;
-                                        }
-                                    }
-                                    let mut dir = Dir12::from_bearing(ship_pos, aim_hex);
-                                    // If raw lead falls outside broadside arc, snap to nearest valid beam
-                                    if broadside_side_for_dir12(ship_facing, dir, !has_deck_mount)
-                                        .is_none()
-                                    {
-                                        let rel = dir.relative_to_ship(ship_facing);
-                                        let beam_offset = if rel <= 6 { 3 } else { 9 };
-                                        dir = Dir12::from_facing(ship_facing).rotate(beam_offset);
-                                    }
+                                    let initial_dir = wall_hex
+                                        .map(|h| Dir12::from_bearing(ship_pos, h))
+                                        .unwrap_or_else(|| Dir12::from_facing(ship_facing));
                                     self.state.scheduled_torpedoes.push(ScheduledTorpedo {
                                         source_ship_id: *id,
-                                        dir,
+                                        dir: initial_dir,
                                         mode: TorpedoSpreadMode::Wide,
-                                        speed_setting: TorpedoSpeedSetting::Standard,
+                                        speed_setting,
                                         salvo_mode: TorpedoSalvoMode::FullBroadside,
                                         mount_id: None,
                                         launch_pulse,
                                         is_wall: true,
+                                        wall_target_ship_id: wall_tid,
+                                        wall_target_hex: wall_hex,
+                                        wall_slot_index: idx as u8,
                                     });
                                 }
+                                self.log_event(
+                                    0,
+                                    "coordinated_action_executed",
+                                    format!("Torpedo wall ordered by {:?} (P{launch_pulse})", valid),
+                                    valid.first().copied(),
+                                    wall_tid,
+                                    "torpedo_wall",
+                                    Some(side),
+                                    Some(LogEventPayload::CoordinatedActionExecuted {
+                                        side,
+                                        action_kind: "torpedo_wall".into(),
+                                        ship_ids: valid,
+                                        target_ship_id: wall_tid,
+                                        target_hex: wall_hex,
+                                    }),
+                                );
                             }
                         }
                     }
@@ -963,12 +1066,25 @@ impl BattleEngine {
                         1
                     };
                     if let Some(tgt_tele) = so.telegraph {
-                        ship.telegraph = ship.telegraph.step_toward(tgt_tele, max_delta);
+                        let clamped = if ship.dc_boost_this_turn && tgt_tele > Telegraph::Half {
+                            Telegraph::Half
+                        } else {
+                            tgt_tele
+                        };
+                        ship.telegraph = ship.telegraph.step_toward(clamped, max_delta);
+                        if ship.dc_boost_this_turn && ship.telegraph > Telegraph::Half {
+                            ship.telegraph = Telegraph::Half;
+                        }
                         ship.sync_speed();
                     } else if let Some(lid) = ship.follow_leader_id {
                         // Ch. 04 L76: Auto-match leader telegraph while in line-ahead formation.
                         if let Some(&leader_tele) = leader_telegraphs.get(&lid) {
-                            ship.telegraph = ship.telegraph.step_toward(leader_tele, max_delta);
+                            let clamped = if ship.dc_boost_this_turn && leader_tele > Telegraph::Half {
+                                Telegraph::Half
+                            } else {
+                                leader_tele
+                            };
+                            ship.telegraph = ship.telegraph.step_toward(clamped, max_delta);
                             ship.sync_speed();
                         }
                     }
@@ -978,46 +1094,60 @@ impl BattleEngine {
                     if let Some(sm) = so.salvo_mode {
                         ship.salvo_mode = sm;
                     }
-                    ship.cease_fire_active = so.cease_fire;
                     ship.last_secondary_targets.clear();
-                    if so.cease_fire {
+                    if ship.dc_boost_this_turn {
+                        // Emergency DC Push enforces full cease-fire (main + secondary) & clears straddle
+                        ship.cease_fire_active = true;
                         ship.primary_target = None;
                         ship.straddle_bonus = 0.0;
                         ship.straddle_target = None;
-                        ship.concentrated_fire_this_turn = false;
-                    } else if let Some(tgt) = so.primary_target {
-                        if ship.primary_target != Some(tgt) {
+                        ship.secondary_stance = SecondaryStance::HoldFire;
+                    } else if ship.concentrated_fire_this_turn {
+                        // Concentrated Fire locks main target and forbids cease-fire override
+                        ship.cease_fire_active = false;
+                    } else {
+                        ship.cease_fire_active = so.cease_fire;
+                        if so.cease_fire {
+                            ship.primary_target = None;
+                            ship.straddle_bonus = 0.0;
+                            ship.straddle_target = None;
+                            ship.concentrated_fire_this_turn = false;
+                        } else if let Some(tgt) = so.primary_target {
+                            if ship.primary_target != Some(tgt) {
+                                ship.straddle_bonus = 0.0;
+                                ship.straddle_target = None;
+                                ship.concentrated_fire_this_turn = false;
+                            }
+                            ship.primary_target = Some(tgt);
+                        } else if so.clear_primary_target {
+                            ship.primary_target = None;
                             ship.straddle_bonus = 0.0;
                             ship.straddle_target = None;
                             ship.concentrated_fire_this_turn = false;
                         }
-                        ship.primary_target = Some(tgt);
-                    } else if so.clear_primary_target {
-                        ship.primary_target = None;
-                        ship.straddle_bonus = 0.0;
-                        ship.straddle_target = None;
-                        ship.concentrated_fire_this_turn = false;
                     }
                     if let Some(sec) = so.secondary_target {
                         ship.secondary_target = Some(sec);
                     }
-                    if let Some(stance) = so.secondary_stance {
-                        ship.secondary_stance = stance;
-                        if stance != SecondaryStance::PriorityTarget {
+                    if !ship.dc_boost_this_turn {
+                        if let Some(stance) = so.secondary_stance {
+                            ship.secondary_stance = stance;
+                            if stance != SecondaryStance::PriorityTarget {
+                                ship.secondary_priority_target = None;
+                            }
+                        }
+                        if let Some(ptgt) = so.secondary_priority_target {
+                            ship.secondary_priority_target = Some(ptgt);
+                            if so.secondary_stance != Some(SecondaryStance::HoldFire) {
+                                ship.secondary_stance = SecondaryStance::PriorityTarget;
+                            }
+                        } else if so.clear_secondary_priority_target {
                             ship.secondary_priority_target = None;
-                        }
-                    }
-                    if let Some(ptgt) = so.secondary_priority_target {
-                        ship.secondary_priority_target = Some(ptgt);
-                        if so.secondary_stance != Some(SecondaryStance::HoldFire) {
-                            ship.secondary_stance = SecondaryStance::PriorityTarget;
-                        }
-                    } else if so.clear_secondary_priority_target {
-                        ship.secondary_priority_target = None;
-                        if ship.secondary_stance == SecondaryStance::PriorityTarget
-                            && so.secondary_stance.is_none()
-                        {
-                            ship.secondary_stance = SecondaryStance::Auto;
+                            if ship.secondary_stance == SecondaryStance::PriorityTarget
+                                && so.secondary_stance.is_none()
+                            {
+                                ship.secondary_stance = SecondaryStance::Auto;
+                            }
                         }
                     }
                     if let Some(smoke_on) = so.emit_smoke {
@@ -1056,7 +1186,7 @@ impl BattleEngine {
                         } else {
                             Vec::new()
                         };
-                    if !torpedo_orders.is_empty() {
+                    if !torpedo_orders.is_empty() && !used_wall_ships.contains(&ship.id) {
                         let max_orders = ship.torpedo_mounts.len().max(2);
                         let loaded_count = ship.torpedo_mounts.iter().filter(|m| m.loaded).count();
                         let mut used_mount_ids: BTreeSet<u8> = self
@@ -1152,6 +1282,9 @@ impl BattleEngine {
                                     mount_id: tord.mount_id,
                                     launch_pulse: tord.pulse.clamp(1, 6),
                                     is_wall: false,
+                                    wall_target_ship_id: None,
+                                    wall_target_hex: None,
+                                    wall_slot_index: 0,
                                 });
                             }
                         }
@@ -1281,7 +1414,17 @@ impl BattleEngine {
                         && !s.disengaged
                         && !s.is_merchant
                 }) {
-                    if is_severe_fire_shutdown(ship.fire_stacks) {
+                    if is_severe_fire_shutdown(ship.fire_stacks) || ship.dc_boost_this_turn {
+                        continue;
+                    }
+                    if ship.concentrated_fire_this_turn
+                        && matches!(
+                            ord.action,
+                            EmergencyAction::Turn(_)
+                                | EmergencyAction::ChangeTelegraph(_)
+                                | EmergencyAction::ShiftFire(_)
+                        )
+                    {
                         continue;
                     }
                     match ord.action {
@@ -1466,17 +1609,142 @@ impl BattleEngine {
             .scheduled_torpedoes
             .retain(|st| st.launch_pulse != pulse);
         for st in due_torps {
-            self.spawn_torpedo_spread(
-                st.source_ship_id,
-                st.dir,
-                st.mode,
-                st.speed_setting,
-                st.salvo_mode,
-                st.mount_id,
-                pulse,
-                st.is_wall,
-                true,
-            );
+            if st.is_wall {
+                let ship_info = self
+                    .state
+                    .ships
+                    .iter()
+                    .find(|s| s.id == st.source_ship_id && s.alive && !s.disengaged)
+                    .map(|s| {
+                        (
+                            s.side,
+                            s.pos,
+                            s.facing,
+                            s.torpedo_mounts
+                                .iter()
+                                .filter(|m| m.loaded)
+                                .map(|m| m.kind)
+                                .collect::<Vec<_>>(),
+                        )
+                    });
+                let Some((ship_side, ship_pos, ship_facing, loaded_kinds)) = ship_info else {
+                    continue;
+                };
+                if loaded_kinds.is_empty() {
+                    self.log_event(
+                        pulse,
+                        "torpedo_wall_ship_canceled",
+                        format!("Ship #{} Torpedo Wall canceled (no loaded mounts)", st.source_ship_id),
+                        Some(st.source_ship_id),
+                        None,
+                        "no_mounts",
+                        Some(ship_side),
+                        Some(LogEventPayload::TorpedoWallShipCanceled {
+                            ship_id: st.source_ship_id,
+                        }),
+                    );
+                    continue;
+                }
+                let slot = st.wall_slot_index;
+                let aim_hex = if let Some(tid) = st.wall_target_ship_id {
+                    let tgt = self
+                        .state
+                        .ships
+                        .iter()
+                        .find(|s| s.id == tid && s.alive && !s.disengaged)
+                        .map(|s| (s.pos, s.facing, s.speed_hex));
+                    if let Some((tp, tfacing, tspeed)) = tgt {
+                        let dist = ship_pos.distance(tp);
+                        let travel_turns = (dist as f64 / 4.5).clamp(0.5, 2.0);
+                        let lead_steps = (tspeed as f64 * travel_turns).round() as i32;
+                        let stagger = match slot {
+                            0 => lead_steps,
+                            1 => (lead_steps - 1).max(0),
+                            2 => lead_steps + 1,
+                            _ => (lead_steps - 2).max(0),
+                        };
+                        let mut h = tp;
+                        for _ in 0..stagger {
+                            let next = h.step(tfacing);
+                            if next.in_bounds(self.state.map_width, self.state.map_height) {
+                                h = next;
+                            }
+                        }
+                        h
+                    } else if let Some(fallback) = st.wall_target_hex {
+                        fallback
+                    } else {
+                        continue;
+                    }
+                } else if let Some(base_hex) = st.wall_target_hex {
+                    // Area blind-fire mode: lateral stagger perpendicular to bearing [0, -1, +1, -2]
+                    let axis = Dir12::from_bearing(ship_pos, base_hex);
+                    let lat_dir = match slot {
+                        1 => axis.rotate(9),
+                        2 => axis.rotate(3),
+                        3 => axis.rotate(9),
+                        _ => axis,
+                    };
+                    let steps = match slot {
+                        0 => 0,
+                        1 | 2 => 1,
+                        _ => 2,
+                    };
+                    let mut h = base_hex;
+                    for _ in 0..steps {
+                        let next = h.step(Facing::new(lat_dir.index() / 2));
+                        if next.in_bounds(self.state.map_width, self.state.map_height) {
+                            h = next;
+                        }
+                    }
+                    h
+                } else {
+                    continue;
+                };
+                let dir = Dir12::from_bearing(ship_pos, aim_hex);
+                let in_arc = loaded_kinds
+                    .iter()
+                    .any(|kind| kind.can_fire_dir(ship_facing, dir));
+                if !in_arc {
+                    // Safe cancel: keep torpedoes, never snap into empty ocean!
+                    self.log_event(
+                        pulse,
+                        "torpedo_wall_ship_canceled",
+                        format!("Ship #{} Torpedo Wall canceled (out of arc at P{pulse})", st.source_ship_id),
+                        Some(st.source_ship_id),
+                        None,
+                        "out_of_arc",
+                        Some(ship_side),
+                        Some(LogEventPayload::TorpedoWallShipCanceled {
+                            ship_id: st.source_ship_id,
+                        }),
+                    );
+                    continue;
+                }
+                self.spawn_torpedo_spread(
+                    st.source_ship_id,
+                    dir,
+                    st.mode,
+                    st.speed_setting,
+                    st.salvo_mode,
+                    st.mount_id,
+                    pulse,
+                    true,
+                    true,
+                );
+            } else {
+                self.spawn_torpedo_spread(
+                    st.source_ship_id,
+                    st.dir,
+                    st.mode,
+                    st.speed_setting,
+                    st.salvo_mode,
+                    st.mount_id,
+                    pulse,
+                    false,
+                    true,
+                );
+            }
         }
 
         // 4. Move torpedoes & check hits
@@ -3443,6 +3711,7 @@ impl BattleEngine {
         // Update straddle bonuses (once per turn!) & firing flash (lasts current + next pulse)
         for (sid, tid, air_spotted, tgt_in_light_smoke, reload_turns) in shooters_fired {
             let mut award_straddle_cp: Option<usize> = None;
+            let mut sync_group_straddle: Option<(u32, u32, f64)> = None;
             if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == sid) {
                 s.fired_flash_pulses = 2;
                 s.fired_recently = true;
@@ -3473,8 +3742,22 @@ impl BattleEngine {
                         next_bonus *= 0.5;
                     }
                     s.straddle_bonus = next_bonus;
+                    if let Some(gid) = s.concentrated_fire_group_id {
+                        sync_group_straddle = Some((gid, tid, s.straddle_bonus));
+                    }
                     if air_spotted && prev < 0.08 && s.straddle_bonus >= 0.08 {
                         award_straddle_cp = Some(s.side);
+                    }
+                }
+            }
+            if let Some((gid, tid, bonus)) = sync_group_straddle {
+                for other in &mut self.state.ships {
+                    if other.alive
+                        && !other.disengaged
+                        && other.concentrated_fire_group_id == Some(gid)
+                    {
+                        other.straddle_target = Some(tid);
+                        other.straddle_bonus = other.straddle_bonus.max(bonus);
                     }
                 }
             }
@@ -3904,7 +4187,7 @@ impl BattleEngine {
                 s.sync_speed();
             }
 
-            let dc_boost = if s.dc_boost_this_turn { 2.0 } else { 1.0 };
+            let dc_passes = if s.dc_boost_this_turn { 2 } else { 1 };
             let (flood_mult, fire_mult, mod_mult) = match s.dc_priority {
                 DcPriority::Balanced => (1.0, 1.0, 1.0),
                 DcPriority::Flooding => (1.5, 0.75, 0.75),
@@ -3964,76 +4247,82 @@ impl BattleEngine {
                 if is_severe_fire_shutdown(s.fire_stacks) {
                     s.telegraph = s.telegraph.step_toward(Telegraph::Stop, 1);
                 }
-                // Extinguish attempt vs fire spread
-                let ext_prob = (0.45 * fire_mult * wm.fire_dc_mult * dc_boost).clamp(0.1, 0.95);
-                if self.rng.chance(ext_prob) {
-                    s.fire_stacks -= 1;
-                } else if s.fire_stacks >= 2
-                    && s.fire_stacks < 4
-                    && s.dc_priority != DcPriority::Fire
-                    && self.rng.chance(0.12 / wm.fire_dc_mult)
-                {
-                    s.fire_stacks = (s.fire_stacks + 1).min(4);
-                }
             }
 
-            // Buoyancy recovery & active flooding containment (auto DC pumping)
             let stop_bonus = if s.telegraph == Telegraph::Stop { 1.1 } else { 1.0 };
-            if s.flooding_severity > 0 {
-                let plug_prob = (0.45 * flood_mult * dc_boost * stop_bonus).clamp(0.1, 0.95);
-                if self.rng.chance(plug_prob) {
-                    s.flooding_severity -= 1;
+            for _pass in 0..dc_passes {
+                // Extinguish attempt vs fire spread (spread only on pass 0)
+                if s.fire_stacks > 0 {
+                    let ext_prob = (0.45 * fire_mult * wm.fire_dc_mult).clamp(0.1, 0.95);
+                    if self.rng.chance(ext_prob) {
+                        s.fire_stacks -= 1;
+                    } else if _pass == 0
+                        && s.fire_stacks >= 2
+                        && s.fire_stacks < 4
+                        && s.dc_priority != DcPriority::Fire
+                        && self.rng.chance(0.12 / wm.fire_dc_mult)
+                    {
+                        s.fire_stacks = (s.fire_stacks + 1).min(4);
+                    }
                 }
-            }
-            if s.buoyancy < s.max_buoyancy {
-                let pump = s.max_buoyancy * 0.045 * flood_mult * dc_boost * stop_bonus;
-                s.buoyancy = (s.buoyancy + pump).min(s.max_buoyancy);
-            }
 
-            // Module repair timers — ALL respect DC priority (PropulsionAndFc / Flooding) & dc_boost
-            let repair_step = |rng: &mut DeterministicRng, turns: &mut u8, base_p: f64| {
-                if *turns == 0 {
-                    return;
+                // Buoyancy recovery & active flooding containment (auto DC pumping)
+                if s.flooding_severity > 0 {
+                    let plug_prob = (0.45_f64 * flood_mult * stop_bonus).clamp(0.1, 0.95);
+                    if self.rng.chance(plug_prob) {
+                        s.flooding_severity -= 1;
+                    }
                 }
-                let eff_p = base_p * mod_mult * dc_boost;
-                if eff_p >= 1.0 {
-                    *turns = turns.saturating_sub(1);
-                    if *turns > 0 && rng.chance((eff_p - 1.0).clamp(0.0, 0.85)) {
+                if s.buoyancy < s.max_buoyancy {
+                    let pump = s.max_buoyancy * 0.045 * flood_mult * stop_bonus;
+                    s.buoyancy = (s.buoyancy + pump).min(s.max_buoyancy);
+                }
+
+                // Module repair timers — ALL respect DC priority (PropulsionAndFc / Flooding)
+                let repair_step = |rng: &mut DeterministicRng, turns: &mut u8, base_p: f64| {
+                    if *turns == 0 {
+                        return;
+                    }
+                    let eff_p = base_p * mod_mult;
+                    if eff_p >= 1.0 {
+                        *turns = turns.saturating_sub(1);
+                        if *turns > 0 && rng.chance((eff_p - 1.0).clamp(0.0, 0.85)) {
+                            *turns = turns.saturating_sub(1);
+                        }
+                    } else if rng.chance(eff_p.clamp(0.1, 0.99)) {
                         *turns = turns.saturating_sub(1);
                     }
-                } else if rng.chance(eff_p.clamp(0.1, 0.99)) {
-                    *turns = turns.saturating_sub(1);
-                }
-            };
-            repair_step(&mut self.rng, &mut s.rudder_jam_turns, 0.65);
-            repair_step(&mut self.rng, &mut s.rudder_damaged_turns, 0.85);
-            repair_step(&mut self.rng, &mut s.boiler_damage_turns, 0.85);
-            repair_step(&mut self.rng, &mut s.fc_damage_turns, 0.85);
-            repair_step(&mut self.rng, &mut s.flight_deck_damaged_turns, 0.80);
+                };
+                repair_step(&mut self.rng, &mut s.rudder_jam_turns, 0.65);
+                repair_step(&mut self.rng, &mut s.rudder_damaged_turns, 0.85);
+                repair_step(&mut self.rng, &mut s.boiler_damage_turns, 0.85);
+                repair_step(&mut self.rng, &mut s.fc_damage_turns, 0.85);
+                repair_step(&mut self.rng, &mut s.flight_deck_damaged_turns, 0.80);
 
-            // Repair jammed main turrets (DC PropulsionAndFc priority accelerates repair)
-            let mut turret_repaired = false;
-            for t in &mut s.main_turrets {
-                if let TurretStatus::Jammed { turns_left } = &mut t.status {
-                    repair_step(&mut self.rng, turns_left, 0.80);
-                    if *turns_left == 0 {
-                        t.status = TurretStatus::Operational;
-                        turret_repaired = true;
+                // Repair jammed main turrets (DC PropulsionAndFc priority accelerates repair)
+                let mut turret_repaired = false;
+                for t in &mut s.main_turrets {
+                    if let TurretStatus::Jammed { turns_left } = &mut t.status {
+                        repair_step(&mut self.rng, turns_left, 0.80);
+                        if *turns_left == 0 {
+                            t.status = TurretStatus::Operational;
+                            turret_repaired = true;
+                        }
                     }
                 }
-            }
-            if turret_repaired {
-                s.sync_turret_counts();
-            }
+                if turret_repaired {
+                    s.sync_turret_counts();
+                }
 
-            // Repair jammed secondary battery barrels per broadside
-            for side_state in [&mut s.secondary_battery.port, &mut s.secondary_battery.starboard] {
-                if side_state.jammed > 0 {
-                    repair_step(&mut self.rng, &mut side_state.jam_repair_turns, 0.85);
-                    if side_state.jam_repair_turns == 0 {
-                        side_state.operational =
-                            side_state.operational.saturating_add(side_state.jammed);
-                        side_state.jammed = 0;
+                // Repair jammed secondary battery barrels per broadside
+                for side_state in [&mut s.secondary_battery.port, &mut s.secondary_battery.starboard] {
+                    if side_state.jammed > 0 {
+                        repair_step(&mut self.rng, &mut side_state.jam_repair_turns, 0.85);
+                        if side_state.jam_repair_turns == 0 {
+                            side_state.operational =
+                                side_state.operational.saturating_add(side_state.jammed);
+                            side_state.jammed = 0;
+                        }
                     }
                 }
             }
@@ -4562,6 +4851,28 @@ fn ensure_flagship(side_ships: &mut [ShipState]) {
     if let Some(best) = side_ships.iter_mut().max_by_key(|s| s.design.total_tp) {
         best.is_flagship = true;
     }
+}
+
+pub const COORD_CHAIN_MAX_DIST: u32 = 4;
+
+pub fn are_ships_chain_connected(positions: &[Hex], max_link_dist: u32) -> bool {
+    if positions.len() < 2 {
+        return false;
+    }
+    let mut visited = vec![false; positions.len()];
+    let mut stack = vec![0usize];
+    visited[0] = true;
+    let mut count = 1usize;
+    while let Some(u) = stack.pop() {
+        for v in 0..positions.len() {
+            if !visited[v] && positions[u].distance(positions[v]) <= max_link_dist {
+                visited[v] = true;
+                count += 1;
+                stack.push(v);
+            }
+        }
+    }
+    count == positions.len()
 }
 
 fn find_free_deploy_hex(

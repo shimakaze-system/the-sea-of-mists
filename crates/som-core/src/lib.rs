@@ -568,8 +568,10 @@ mod tests {
                 ship_orders: vec![],
                 coordinated_actions: vec![CoordinatedAction::TorpedoWall {
                     ship_ids: dd_ids,
-                    target_ship_id: eng.state.ships[6].id,
+                    target_ship_id: Some(eng.state.ships[6].id),
+                    target_hex: None,
                     pulse: 3,
+                    speed_setting: crate::torpedo::TorpedoSpeedSetting::Standard,
                 }],
             },
         )
@@ -2367,11 +2369,13 @@ mod tests {
         assert_eq!(
             CoordinatedAction::TorpedoWall {
                 ship_ids: vec![1, 2],
-                target_ship_id: 5,
-                pulse: 2
+                target_ship_id: Some(5),
+                target_hex: None,
+                pulse: 2,
+                speed_setting: crate::torpedo::TorpedoSpeedSetting::Standard,
             }
             .cp_cost(),
-            3
+            2
         );
 
         // Intel reward capped at +2/turn, while EnemySunk (+2) & EnemyFlagshipSunk (+3) bypass intel cap
@@ -2413,27 +2417,47 @@ mod tests {
         );
 
         // EmergencyDcPush (1 CP) extinguishes 1 fire stack immediately & boosts EoT DC; dedup blocks double-use
+        // ConcentratedFire (2 CP) requires spotted enemy in range, chain <= 4 hexes, and mutually exclusive w/ DC Push
         let blue_bb_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB).unwrap();
         let blue_ca_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA).unwrap();
+        let blue_dd_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::DD).unwrap();
         let blue_bb_id = eng.state.ships[blue_bb_idx].id;
         let blue_ca_id = eng.state.ships[blue_ca_idx].id;
+        let blue_dd_id = eng.state.ships[blue_dd_idx].id;
         let target_id = red_dd_id;
+        let target_idx = eng.state.ships.iter().position(|s| s.id == target_id).unwrap();
 
+        eng.state.ships[target_idx].pos = Hex::from_offset(14, 10);
+        eng.state.intel[0].insert(target_id, crate::spotting::DetectionTier::Tier2Spotted);
+        eng.state.ships[blue_bb_idx].pos = Hex::from_offset(6, 10);
         eng.state.ships[blue_bb_idx].fire_stacks = 2;
-        eng.state.ships[blue_bb_idx].straddle_target = Some(target_id);
-        eng.state.ships[blue_bb_idx].straddle_bonus = 0.12;
-        eng.state.ships[blue_ca_idx].straddle_bonus = 0.0;
+        eng.state.ships[blue_bb_idx].telegraph = Telegraph::Flank;
+        eng.state.ships[blue_ca_idx].pos = Hex::from_offset(8, 10);
+        eng.state.ships[blue_ca_idx].straddle_target = Some(target_id);
+        eng.state.ships[blue_ca_idx].straddle_bonus = 0.12;
+        eng.state.ships[blue_dd_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[blue_dd_idx].straddle_bonus = 0.0;
         eng.state.sides[0].cp = 5;
+
+        let mut bb_ord = ShipOrder::hold(blue_bb_id);
+        bb_ord.telegraph = Some(Telegraph::Flank);
+        bb_ord.primary_target = Some(target_id);
+        let mut ca_ord = ShipOrder::hold(blue_ca_id);
+        ca_ord.cease_fire = true; // must be overridden by ConcentratedFire lock
 
         eng.submit_orders(
             0,
             TurnOrders {
-                ship_orders: vec![],
+                ship_orders: vec![bb_ord, ca_ord],
                 coordinated_actions: vec![
                     CoordinatedAction::EmergencyDcPush { ship_id: blue_bb_id },
                     CoordinatedAction::EmergencyDcPush { ship_id: blue_bb_id }, // duplicate same-kind ignored
                     CoordinatedAction::ConcentratedFire {
-                        ship_ids: vec![blue_bb_id, blue_ca_id],
+                        ship_ids: vec![blue_bb_id, blue_ca_id], // bb blocked by DC Push -> fails (<2 valid)
+                        target_ship_id: target_id,
+                    },
+                    CoordinatedAction::ConcentratedFire {
+                        ship_ids: vec![blue_ca_id, blue_dd_id],
                         target_ship_id: target_id,
                     },
                 ],
@@ -2445,9 +2469,139 @@ mod tests {
         assert_eq!(eng.state.sides[0].cp, 2, "5 - 1 (DC) - 2 (ConcFire) = 2");
         assert_eq!(eng.state.ships[blue_bb_idx].fire_stacks, 1, "DC Push immediately removes 1 fire stack");
         assert!(eng.state.ships[blue_bb_idx].dc_boost_this_turn);
+        assert!(eng.state.ships[blue_bb_idx].telegraph <= Telegraph::Half, "DC Push clamps telegraph <= Half");
+        assert!(eng.state.ships[blue_bb_idx].cease_fire_active, "DC Push enforces full cease-fire");
+        assert!(!eng.state.ships[blue_ca_idx].cease_fire_active, "ConcFire lock overrides cease_fire");
+        assert_eq!(eng.state.ships[blue_ca_idx].primary_target, Some(target_id));
         assert!(
-            (eng.state.ships[blue_ca_idx].straddle_bonus - 0.12).abs() < 1e-6,
+            (eng.state.ships[blue_dd_idx].straddle_bonus - 0.12).abs() < 1e-6,
             "ConcentratedFire shares highest straddle bonus across participants"
+        );
+    }
+
+    #[test]
+    fn coord_actions_chain_locks_interrupts_and_torpedo_wall_blind_fire_cancel() {
+        use crate::engine::{are_ships_chain_connected, COORD_CHAIN_MAX_DIST};
+        assert!(are_ships_chain_connected(
+            &[Hex::from_offset(2, 2), Hex::from_offset(6, 2), Hex::from_offset(10, 2)],
+            COORD_CHAIN_MAX_DIST
+        ));
+        assert!(!are_ships_chain_connected(
+            &[Hex::from_offset(2, 2), Hex::from_offset(7, 2)],
+            COORD_CHAIN_MAX_DIST
+        ));
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg,
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            123,
+        )
+        .unwrap();
+
+        let bb_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::BB).unwrap();
+        let ca_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::CA).unwrap();
+        let dd1_idx = eng.state.ships.iter().position(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::DD).unwrap();
+        let dd2_idx = eng.state.ships.iter().rposition(|s| s.side == 0 && s.design.hull.ship_class == ShipClass::DD).unwrap();
+        let enemy_idx = eng.state.ships.iter().position(|s| s.side == 1).unwrap();
+        let bb_id = eng.state.ships[bb_idx].id;
+        let ca_id = eng.state.ships[ca_idx].id;
+        let dd1_id = eng.state.ships[dd1_idx].id;
+        let dd2_id = eng.state.ships[dd2_idx].id;
+        let enemy_id = eng.state.ships[enemy_idx].id;
+
+        // Place ships in a chain; enemy spotted in gun range
+        eng.state.ships[bb_idx].pos = Hex::from_offset(6, 8);
+        eng.state.ships[bb_idx].smoke_charges_left = 1;
+        eng.state.ships[ca_idx].pos = Hex::from_offset(9, 8);
+        eng.state.ships[ca_idx].smoke_charges_left = 1;
+        eng.state.ships[enemy_idx].pos = Hex::from_offset(14, 8);
+        eng.state.intel[0].insert(enemy_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        // Place dd1 broadside to (14, 12) and dd2 pointing straight at (14, 12) (out of broadside arc!)
+        eng.state.ships[dd1_idx].pos = Hex::from_offset(10, 12);
+        eng.state.ships[dd1_idx].facing = Facing::new(0); // north-east; target East/South is broadside
+        eng.state.ships[dd1_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[dd1_idx].speed_hex = 0;
+        eng.state.ships[dd2_idx].pos = Hex::from_offset(10, 10);
+        eng.state.ships[dd2_idx].facing = Facing::new(2); // east; area hex (16, 10) is dead-ahead bow arc
+        eng.state.ships[dd2_idx].telegraph = Telegraph::Stop;
+        eng.state.ships[dd2_idx].speed_hex = 0;
+        let dd2_salvos_before = eng.state.ships[dd2_idx].torpedo_salvos_left;
+        eng.state.sides[0].cp = 6;
+
+        eng.submit_orders(
+            0,
+            TurnOrders {
+                ship_orders: vec![],
+                coordinated_actions: vec![
+                    CoordinatedAction::ConcentratedFire {
+                        ship_ids: vec![bb_id, ca_id],
+                        target_ship_id: enemy_id,
+                    },
+                    CoordinatedAction::TorpedoWall {
+                        ship_ids: vec![dd1_id, dd2_id],
+                        target_ship_id: None,
+                        target_hex: Some(Hex::from_offset(16, 10)),
+                        pulse: 1,
+                        speed_setting: crate::torpedo::TorpedoSpeedSetting::HighSpeed,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        assert_eq!(eng.state.sides[0].cp, 2, "6 - 2 (ConcFire) - 2 (TorpWall) = 2");
+
+        // Test ConcentratedFire emergency restrictions: Turn blocked (0 CP charged), PopSmoke allowed (1 CP)
+        eng.state.phase = Phase::InterruptPause {
+            pulse: 1,
+            pending_sides: [true, false],
+        };
+        eng.submit_interrupt_orders(
+            0,
+            vec![
+                EmergencyOrder {
+                    ship_id: ca_id,
+                    action: EmergencyAction::Turn(TurnCmd::Left),
+                },
+                EmergencyOrder {
+                    ship_id: ca_id,
+                    action: EmergencyAction::ShiftFire(None),
+                },
+                EmergencyOrder {
+                    ship_id: ca_id,
+                    action: EmergencyAction::PopSmoke,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(eng.state.sides[0].cp, 1, "only PopSmoke should charge CP on ConcFire ship");
+        assert!(eng.state.ships[ca_idx].smoke_active);
+        assert_eq!(eng.state.ships[ca_idx].primary_target, Some(enemy_id));
+
+        // Reset to Resolving pulse 1 so scheduled TorpedoWall executes at P1
+        eng.state.phase = Phase::Resolving { pulse: 1 };
+        run_one_turn(&mut eng);
+        assert_eq!(
+            eng.state.ships[dd2_idx].torpedo_salvos_left, dd2_salvos_before,
+            "out-of-arc TorpedoWall ship must cancel without spending torpedoes"
+        );
+        assert!(
+            eng.view_for(0).events.iter().any(|e| matches!(
+                e.payload,
+                Some(LogEventPayload::TorpedoWallShipCanceled { ship_id }) if ship_id == dd2_id
+            )),
+            "safe arc cancel event must be visible to owning side"
+        );
+        assert!(
+            eng.view_for(1).events.iter().all(|e| !matches!(
+                e.payload,
+                Some(LogEventPayload::TorpedoWallShipCanceled { .. })
+            )),
+            "safe arc cancel event must not leak to opponent"
         );
     }
 }

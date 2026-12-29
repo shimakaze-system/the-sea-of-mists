@@ -103,6 +103,12 @@ pub struct ScheduledTorpedo {
     pub launch_pulse: u8,
     #[serde(default)]
     pub is_wall: bool,
+    #[serde(default)]
+    pub wall_target_ship_id: Option<u32>,
+    #[serde(default)]
+    pub wall_target_hex: Option<Hex>,
+    #[serde(default)]
+    pub wall_slot_index: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,6 +202,8 @@ pub struct ShipState {
     pub dc_priority: DcPriority,
     pub dc_boost_this_turn: bool,
     pub concentrated_fire_this_turn: bool,
+    #[serde(default)]
+    pub concentrated_fire_group_id: Option<u32>,
     pub emergency_used_pulse: Option<u8>,
     pub emergency_telegraph_used_turn: bool,
 }
@@ -343,6 +351,7 @@ impl ShipState {
             dc_priority: DcPriority::Balanced,
             dc_boost_this_turn: false,
             concentrated_fire_this_turn: false,
+            concentrated_fire_group_id: None,
             emergency_used_pulse: None,
             emergency_telegraph_used_turn: false,
         }
@@ -520,8 +529,13 @@ impl ShipOrder {
 pub enum CoordinatedAction {
     TorpedoWall {
         ship_ids: Vec<u32>,
-        target_ship_id: u32,
+        #[serde(default)]
+        target_ship_id: Option<u32>,
+        #[serde(default)]
+        target_hex: Option<Hex>,
         pulse: u8,
+        #[serde(default)]
+        speed_setting: TorpedoSpeedSetting,
     },
     ConcentratedFire {
         ship_ids: Vec<u32>,
@@ -537,7 +551,7 @@ impl CoordinatedAction {
         match self {
             CoordinatedAction::EmergencyDcPush { .. } => 1,
             CoordinatedAction::ConcentratedFire { .. } => 2,
-            CoordinatedAction::TorpedoWall { .. } => 3,
+            CoordinatedAction::TorpedoWall { .. } => 2,
         }
     }
 }
@@ -759,6 +773,18 @@ pub enum LogEventPayload {
         cp_after: u32,
         cp_cap: u32,
         reason: CpChangeReason,
+    },
+    CoordinatedActionExecuted {
+        side: usize,
+        action_kind: String,
+        ship_ids: Vec<u32>,
+        #[serde(default)]
+        target_ship_id: Option<u32>,
+        #[serde(default)]
+        target_hex: Option<Hex>,
+    },
+    TorpedoWallShipCanceled {
+        ship_id: u32,
     },
 }
 

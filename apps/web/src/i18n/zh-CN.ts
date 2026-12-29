@@ -444,6 +444,8 @@ export const zhCN: TranslationDict = {
     ship_sunk_fire: "{ship} 因大火失控沉没！",
     ship_sunk_shockwave: "{ship} 遭殉爆冲击波击沉！",
     cp_changed: "指挥点 {delta}（{reason}，当前 {cp}/{cap}）",
+    coordinated_action_executed: "已下达协同作战：{kind}（{ships}）",
+    torpedo_wall_ship_canceled: "{ship} 因射界或装填不足，取消鱼雷墙发射（保留鱼雷）",
     unknown_ship: "舰船 #{id}",
   },
   hulls: {
@@ -598,7 +600,7 @@ export const zhCN: TranslationDict = {
     },
     cp_coord: {
       title: "指挥点（CP）与协同作战",
-      body: "指挥点由旗舰产出（健康旗舰 +1/回合，装备「舰队旗舰电台」额外 +1 并将上限提升至 8；旗舰沉没或舰桥受损则归零，非旗舰携带电台可提供 +1 备用产出）。在右侧「协同作战」面板可消耗 CP 排入紧急损管 (1)、集火射击 (2) 或鱼雷墙 (3)。",
+      body: "指挥点由旗舰产出（健康旗舰 +1/回合，装备「舰队旗舰电台」额外 +1 并将上限提升至 8；旗舰沉没或舰桥受损则归零，非旗舰携带电台可提供 +1 备用产出）。在右侧「协同作战」面板可进入海图规划：紧急损管 (1)、集火射击 (2，需 ≤4 格链式连通)、鱼雷墙 (2，需 ≤4 格链式连通，支援敌舰截击或海域盲射)。",
       task: "排入任一项协同作战指令。",
     },
     interrupt_resolve: {
@@ -651,4 +653,20 @@ export const zhCN: TranslationDict = {
     coordinated_action: "协同作战消耗",
     emergency_order: "紧急指令消耗",
   },
+  coordPlannerSelectShips: "点击海图己方舰艇加入/移除（2–4 艘，相邻 ≤4 格）",
+  coordPlannerSelectTarget: "点击目标敌舰",
+  coordPlannerAreaHint: "或点击海图空海格盲射雷墙",
+  coordPlannerChainWarn: "所选舰艇需以相邻 ≤4 格连通成链",
+  coordPlannerOutOfArc: "红叉标记舰艇预测射界不足（发射时将自动取消保留鱼雷）",
+  coordPlannerConfirmBtn: "确认排入",
+  coordPlannerCancelBtn: "取消",
+  coordLockDc: "紧急损管锁定（限半速／全停火／禁紧急指令）",
+  coordLockConc: "集火锁定（禁紧急机动与切换目标）",
+  coordLockWall: "鱼雷墙锁定（已预留鱼雷发射器）",
+  coordBadgeDc: "损管",
+  coordBadgeConc: "集火",
+  coordBadgeWall: "雷墙",
+  coordDcHint: "立灭 1 层火（无火减 1 进水）＋回合末损管 +1 次；本回合限半速、主副炮全停火、禁所有紧急指令",
+  coordEmergBlockedDc: "本舰执行紧急损管中，本回合不可下达紧急指令",
+  coordEmergBlockedConc: "本舰参与集火射击中，仅允许紧急烟幕或紧急鱼雷",
 };

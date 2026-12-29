@@ -444,6 +444,8 @@ export const ja: TranslationDict = {
     ship_sunk_fire: "{ship} が火災により沈没！",
     ship_sunk_shockwave: "{ship} が誘爆の衝撃波により撃沈！",
     cp_changed: "指揮ポイント {delta}（{reason}、現在 {cp}/{cap}）",
+    coordinated_action_executed: "協同作戦を発令：{kind}（{ships}）",
+    torpedo_wall_ship_canceled: "{ship} は射界・装填不足のため魚雷壁発射を中止（魚雷温存）",
     unknown_ship: "艦艇 #{id}",
   },
   hulls: {
@@ -598,7 +600,7 @@ export const ja: TranslationDict = {
     },
     cp_coord: {
       title: "指揮ポイント(CP)と協同作戦",
-      body: "CPは旗艦から毎ターン+1回復します（艦隊旗艦無線局で+1・上限+2。旗艦沈没や艦橋損傷時は0になりますが、僚艦の予備無線局で+1維持）。右パネルから緊急応急(1)・集中砲火(2)・魚雷壁(3)を予約できます。",
+      body: "CPは旗艦から毎ターン+1回復します（艦隊旗艦無線局で+1・上限+2。旗艦沈没や艦橋損傷時は0になりますが、僚艦の予備無線局で+1維持）。マップ上で計画できます：緊急応急(1)・集中砲火(2・≤4マス連鎖)・魚雷壁(2・≤4マス連鎖、敵艦迎撃/海域ブラインド可)。",
       task: "いずれかの協同作戦を予約してください。",
     },
     interrupt_resolve: {
@@ -651,4 +653,20 @@ export const ja: TranslationDict = {
     coordinated_action: "協同作戦消費",
     emergency_order: "緊急指令消費",
   },
+  coordPlannerSelectShips: "マップ上の味方艦をクリックで追加/解除（2–4隻、隣接≤4マス）",
+  coordPlannerSelectTarget: "目標の敵艦をクリック",
+  coordPlannerAreaHint: "または空き海域マスをクリックしてブラインド魚雷壁",
+  coordPlannerChainWarn: "選択艦は隣接≤4マスの連鎖で繋ぐ必要があります",
+  coordPlannerOutOfArc: "赤×の艦は予測射界外（発射時に自動キャンセル・魚雷温存）",
+  coordPlannerConfirmBtn: "予約確定",
+  coordPlannerCancelBtn: "キャンセル",
+  coordLockDc: "緊急応急ロック（半速以下・全停火・緊急指令不可）",
+  coordLockConc: "集中砲火ロック（緊急機動・目標切替不可）",
+  coordLockWall: "魚雷壁ロック（魚雷発射管予約済）",
+  coordBadgeDc: "応急",
+  coordBadgeConc: "集中",
+  coordBadgeWall: "雷壁",
+  coordDcHint: "火災-1（または浸水-1）＋ターン末応急+1回；今ターン半速上限・主副砲停火・全緊急指令不可",
+  coordEmergBlockedDc: "緊急応急実行中のため緊急指令不可",
+  coordEmergBlockedConc: "集中砲火参加中のため緊急煙幕・緊急魚雷のみ可",
 };

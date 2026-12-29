@@ -108,11 +108,13 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "torpedo_launch":
     case "aerial_torpedo_drop":
     case "torpedo_dud":
+    case "torpedo_wall_ship_canceled":
     case "star_shell":
       return "torpedo";
     case "emergency_order":
     case "formation_detached":
     case "cp_changed":
+    case "coordinated_action_executed":
       return "order";
     default:
       return "info";
@@ -283,6 +285,25 @@ export function formatPulseEvent(
         reason,
         cp: p.cp_after,
         cap: p.cp_cap,
+      });
+    }
+    case "coordinated_action_executed": {
+      const kind =
+        p.action_kind === "emergency_dc_push"
+          ? dict.coordDcPush
+          : p.action_kind === "concentrated_fire"
+            ? dict.coordConcFire
+            : p.action_kind === "torpedo_wall"
+              ? dict.coordTorpWall
+              : p.action_kind;
+      const ships = p.ship_ids
+        .map((id) => resolveShipLabel(dict, id, friendlyShips, spottedEnemies))
+        .join(" / ");
+      return interpolate(dict.logEvents.coordinated_action_executed, { kind, ships });
+    }
+    case "torpedo_wall_ship_canceled": {
+      return interpolate(dict.logEvents.torpedo_wall_ship_canceled, {
+        ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
       });
     }
   }

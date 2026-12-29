@@ -70,6 +70,15 @@ const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "ship_sunk", ship_id: 99, ship_class: null, cause: "" },
   { type: "cp_changed", side: 0, delta: 2, cp_after: 5, cp_cap: 8, reason: "flagship_radio_regen" },
   { type: "cp_changed", side: 0, delta: -3, cp_after: 2, cp_cap: 8, reason: "coordinated_action" },
+  {
+    type: "coordinated_action_executed",
+    side: 0,
+    action_kind: "torpedo_wall",
+    ship_ids: [1, 2],
+    target_ship_id: 99,
+    target_hex: null,
+  },
+  { type: "torpedo_wall_ship_canceled", ship_id: 2 },
 ];
 
 function wrap(payload: LogEventPayload): PulseEvent {
@@ -214,5 +223,19 @@ describe("formatPulseEvent structured combat logs", () => {
         ENEMIES,
       ),
     ).toBe("指揮點 +2（旗艦與電台產出，目前 5/8）");
+    expect(
+      getPulseEventTone(
+        wrap({
+          type: "coordinated_action_executed",
+          side: 0,
+          action_kind: "concentrated_fire",
+          ship_ids: [1, 2],
+          target_ship_id: 99,
+        }),
+      ),
+    ).toBe("order");
+    expect(
+      getPulseEventTone(wrap({ type: "torpedo_wall_ship_canceled", ship_id: 2 })),
+    ).toBe("torpedo");
   });
 });
