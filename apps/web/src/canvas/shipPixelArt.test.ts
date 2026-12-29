@@ -148,4 +148,57 @@ describe("shipPixelArt", () => {
     expect(HULL_PIXEL_SPECS.cv_langley.islandSpec).toBeUndefined();
     expect(HULL_PIXEL_SPECS.cv_hosho.islandSpec).toBeDefined();
   });
+
+  it("renders both upper side portrait and brass divider onto a composite 96x54 plate", () => {
+    const bgColors = new Set(["#0E2030", "#0B1A27", "#142B40", "#22435E", "#153249", "#2A5678", "#5FA0C9"]);
+    const upperBandSignatures = new Set<string>();
+    for (const hull of ALL_HULLS) {
+      const surface = createBufferPixelSurface(96, 54);
+      drawShipSidePortrait(surface, {
+        hullId: hull.id,
+        shipClass: hull.shipClass,
+        faction: hull.shipClass === "Merchant" ? "merchant" : "blue",
+        compact: false,
+        bandHeight: 24,
+      });
+      drawShipTopDownPlan(surface, {
+        hullId: hull.id,
+        shipClass: hull.shipClass,
+        yOffset: 24,
+        turrets: [],
+        torpMounts: [],
+      });
+      surface.px(0, 24, 96, 1, "#244660");
+      for (let x = 8; x < 96; x += 16) surface.px(x, 24, 2, 1, "#A67C2E");
+
+      // Verify upper band contains visible ship silhouette pixels (not blank grid)
+      let upperShipPixels = 0;
+      let upperSig = "";
+      for (let y = 0; y < 24; y++) {
+        for (let x = 0; x < 96; x++) {
+          const c = surface.get(x, y);
+          upperSig += c;
+          if (c && !bgColors.has(c)) upperShipPixels++;
+        }
+      }
+      expect(upperShipPixels, `${hull.id} upper side portrait pixels`).toBeGreaterThan(80);
+      upperBandSignatures.add(upperSig);
+
+      // Verify brass divider row survives at y=24
+      expect(surface.get(8, 24)).toBe("#A67C2E");
+      expect(surface.get(24, 24)).toBe("#A67C2E");
+      expect(surface.get(0, 24)).toBe("#244660");
+
+      // Verify lower band contains top-down hull pixels
+      let lowerHullPixels = 0;
+      for (let y = 25; y < 54; y++) {
+        for (let x = 0; x < 96; x++) {
+          const c = surface.get(x, y);
+          if (c && c !== "#102334" && c !== "#163047" && c !== "#5FA0C9") lowerHullPixels++;
+        }
+      }
+      expect(lowerHullPixels, `${hull.id} lower plan pixels`).toBeGreaterThan(80);
+    }
+    expect(upperBandSignatures.size).toBe(ALL_HULLS.length);
+  });
 });

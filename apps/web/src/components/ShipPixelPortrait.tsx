@@ -118,11 +118,10 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
       fireStacks,
       floodingSeverity,
       compact: isThumb,
+      bandHeight: isThumb ? undefined : 24,
     });
 
     if (!isThumb) {
-      surface.px(0, 24, gridW, 1, "#244660");
-      for (let x = 8; x < gridW; x += 16) surface.px(x, 24, 2, 1, "#A67C2E");
       const portBarrels = Math.ceil(hull.secondary_barrels / 2);
       const stbdBarrels = Math.floor(hull.secondary_barrels / 2);
       drawShipTopDownPlan(surface, {
@@ -154,6 +153,8 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
         hasFloatplane,
         hasBulge,
       });
+      surface.px(0, 24, gridW, 1, "#244660");
+      for (let x = 8; x < gridW; x += 16) surface.px(x, 24, 2, 1, "#A67C2E");
     }
 
     ctx.imageSmoothingEnabled = false;
