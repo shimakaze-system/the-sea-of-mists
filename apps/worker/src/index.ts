@@ -15,7 +15,9 @@ import {
   validateMutatingRequest,
 } from "./security";
 import {
+  isValidMapId,
   isValidPvpScenario,
+  isValidTimeScheduleId,
   isValidTpBudget,
   randomCode,
   randomId,
@@ -131,6 +133,8 @@ app.post("/api/rooms", async (c) => {
   const parsed = await readBoundedJson<{
     title?: string;
     scenario_id?: string;
+    map_id?: string;
+    time_schedule_id?: string;
     tp_budget?: number;
     is_ranked?: boolean;
     password?: string;
@@ -178,8 +182,15 @@ app.post("/api/rooms", async (c) => {
   const inviteCode = randomCode(6);
   const title = (body.title ?? `${user.display_name}'s Room`).slice(0, 40);
   const scenarioId = body.scenario_id ?? "meeting";
+  const mapId = body.map_id ?? "random";
+  const timeScheduleId = body.time_schedule_id ?? "default";
   const tpBudget = body.tp_budget ?? 1000;
-  if (!isValidPvpScenario(scenarioId) || !isValidTpBudget(tpBudget)) {
+  if (
+    !isValidPvpScenario(scenarioId) ||
+    !isValidTpBudget(tpBudget) ||
+    !isValidMapId(mapId) ||
+    !isValidTimeScheduleId(timeScheduleId)
+  ) {
     return c.json({ error: "invalid_room_params" }, 400);
   }
   const isRanked = Boolean(body.is_ranked);
@@ -194,6 +205,8 @@ app.post("/api/rooms", async (c) => {
       room_id: roomId,
       title,
       scenario_id: scenarioId,
+      map_id: mapId,
+      time_schedule_id: timeScheduleId,
       tp_budget: tpBudget,
       is_ranked: isRanked,
       has_password: Boolean(password),
@@ -223,6 +236,8 @@ app.post("/api/rooms", async (c) => {
         room_id: roomId,
         title,
         scenario_id: scenarioId,
+        map_id: mapId,
+        time_schedule_id: timeScheduleId,
         tp_budget: tpBudget,
         is_ranked: isRanked,
         invite_code: inviteCode,

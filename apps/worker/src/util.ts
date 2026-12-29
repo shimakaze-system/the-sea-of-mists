@@ -64,6 +64,27 @@ export const ALLOWED_PVP_SCENARIOS = new Set<string>([
   "breakthrough",
   "sea_control",
 ]);
+export const MAP_PRESET_POOL = [
+  "open_ocean",
+  "shattered_archipelago",
+  "twin_straits",
+  "atoll_shoals",
+  "coastal_fjord",
+] as const;
+export const RANKED_RANDOM_MAPS = [
+  "open_ocean",
+  "shattered_archipelago",
+  "twin_straits",
+  "atoll_shoals",
+] as const;
+export const ALLOWED_MAP_IDS = new Set<string>(["random", ...MAP_PRESET_POOL]);
+export const ALLOWED_TIME_SCHEDULES = new Set<string>([
+  "default",
+  "all_day",
+  "dawn_to_day",
+  "dusk_to_night",
+  "midnight",
+]);
 export const MAX_WS_MESSAGE_BYTES = 65_536;
 export const MAX_HTTP_BODY_BYTES = 65_536;
 
@@ -73,6 +94,14 @@ export function isValidTpBudget(value: unknown): value is number {
 
 export function isValidPvpScenario(value: unknown): value is string {
   return typeof value === "string" && ALLOWED_PVP_SCENARIOS.has(value);
+}
+
+export function isValidMapId(value: unknown): value is string {
+  return typeof value === "string" && ALLOWED_MAP_IDS.has(value);
+}
+
+export function isValidTimeScheduleId(value: unknown): value is string {
+  return typeof value === "string" && ALLOWED_TIME_SCHEDULES.has(value);
 }
 
 export function isRecordObject(value: unknown): value is Record<string, unknown> {

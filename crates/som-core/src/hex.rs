@@ -54,6 +54,10 @@ impl Hex {
         Hex::new(col, row - (col - (col & 1)) / 2)
     }
 
+    pub const fn to_offset(self) -> (i32, i32) {
+        (self.q, self.r + (self.q - (self.q & 1)) / 2)
+    }
+
     pub const MAX_LINE_TO_STEPS: u32 = 512;
 
     /// Cube linear interpolation LOS line (excluding start, including end).
@@ -186,6 +190,11 @@ impl Facing {
 
     pub const fn turn_right(self) -> Facing {
         Facing((self.0 + 1) % 6)
+    }
+
+    pub const fn turn(self, delta: i8) -> Facing {
+        let next = ((self.0 as i16) + (delta as i16)).rem_euclid(6);
+        Facing(next as u8)
     }
 
     /// Shortest signed step difference (`-2..=+3` in 60° units).

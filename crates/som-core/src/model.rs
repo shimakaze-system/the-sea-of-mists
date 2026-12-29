@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ZoneAppearance};
-use crate::data::{ScenarioMode, ShipClass, WeatherKind};
+use crate::data::{ScenarioMode, ShipClass, TimeOfDay, WeatherKind};
 use crate::gunnery::{
     MainTurretState, SalvoMode, SecondaryBatteryState, SecondaryStance, TurretStatus,
     TurretTrainedSide,
@@ -15,11 +15,15 @@ use crate::hex::{DepthLayer, Dir12, Facing, Hex};
 use crate::json::{json_array, json_escape, json_f64, ToJson};
 use crate::refit::{ArmorScheme, ValidatedShipDesign};
 use crate::spotting::DetectionTier;
+use crate::terrain::{TerrainKind, TerrainMap};
 use crate::torpedo::{
     TorpedoLaunchOrder, TorpedoMountState, TorpedoSalvoMode, TorpedoSide, TorpedoSpeedSetting,
     TorpedoSpread, TorpedoSpreadMode,
 };
-use crate::weather::{CoverDensity, MistField};
+use crate::weather::{
+    CoverDensity, ForecastTurnView, IncomingWeatherWarning, MetIntelSummary, MistField,
+    TurnWeatherPlan,
+};
 
 pub const CP_INITIAL: u32 = 3;
 pub const CP_PER_TURN: u32 = 1;
@@ -1072,6 +1076,17 @@ pub enum LogEventPayload {
     TorpedoWallShipCanceled {
         ship_id: u32,
     },
+    Grounding {
+        ship_id: u32,
+        terrain: TerrainKind,
+        damage: u32,
+    },
+    WeatherShift {
+        weather: WeatherKind,
+        time_of_day: TimeOfDay,
+        wind_dir: u8,
+        wind_strength: u8,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1166,6 +1181,10 @@ pub struct BattleStats {
 pub struct BattleState {
     pub scenario_id: String,
     pub scenario_mode: ScenarioMode,
+    #[serde(default)]
+    pub map_id: String,
+    #[serde(default)]
+    pub time_schedule_id: String,
     pub map_width: i32,
     pub map_height: i32,
     pub turn_limit: u32,
@@ -1174,8 +1193,14 @@ pub struct BattleState {
     /// Tracks whether an active `InterruptPause` occurred after gunnery resolution on the pulse.
     pub interrupt_post_gunnery: bool,
     pub weather: WeatherKind,
+    #[serde(default)]
+    pub time_of_day: TimeOfDay,
     pub wind_dir: Facing,
     pub wind_strength: u8,
+    #[serde(default)]
+    pub terrain: TerrainMap,
+    #[serde(default)]
+    pub weather_timeline: Vec<TurnWeatherPlan>,
     pub objective_hex: Hex,
     pub objective_hexes: Vec<Hex>,
     pub objective_vp_per_turn: u32,
@@ -1272,6 +1297,12 @@ pub struct PlayerView {
     pub side: usize,
     pub turn: u32,
     pub turn_limit: u32,
+    #[serde(default)]
+    pub scenario_mode: ScenarioMode,
+    #[serde(default)]
+    pub map_id: String,
+    #[serde(default)]
+    pub time_schedule_id: String,
     pub map_width: i32,
     pub map_height: i32,
     pub phase_label: String,
@@ -1285,11 +1316,25 @@ pub struct PlayerView {
     pub vp: u32,
     pub enemy_vp: u32,
     pub weather: WeatherKind,
+    #[serde(default)]
+    pub time_of_day: TimeOfDay,
     pub wind_dir: Facing,
+    #[serde(default)]
+    pub wind_strength: u8,
     pub objective_hex: Hex,
     pub objective_hexes: Vec<Hex>,
     pub forecast: Vec<(u32, WeatherKind)>,
     pub forecast_trend: Option<String>,
+    #[serde(default)]
+    pub detailed_forecast: Vec<ForecastTurnView>,
+    #[serde(default)]
+    pub met_intel: MetIntelSummary,
+    #[serde(default)]
+    pub incoming_weather_warnings: Vec<IncomingWeatherWarning>,
+    #[serde(default)]
+    pub terrain_cells: Vec<(Hex, TerrainKind)>,
+    #[serde(default)]
+    pub squall_cells: Vec<Hex>,
     pub friendly_ships: Vec<ShipState>,
     pub friendly_flights: Vec<AirFlight>,
     #[serde(default)]
@@ -1312,15 +1357,29 @@ pub struct PlayerView {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GodView {
     pub scenario_id: String,
+    #[serde(default)]
+    pub scenario_mode: ScenarioMode,
+    #[serde(default)]
+    pub map_id: String,
+    #[serde(default)]
+    pub time_schedule_id: String,
     pub turn: u32,
     pub turn_limit: u32,
     pub map_width: i32,
     pub map_height: i32,
     pub phase: Phase,
     pub weather: WeatherKind,
+    #[serde(default)]
+    pub time_of_day: TimeOfDay,
     pub wind_dir: Facing,
+    #[serde(default)]
+    pub wind_strength: u8,
     pub objective_hex: Hex,
     pub objective_hexes: Vec<Hex>,
+    #[serde(default)]
+    pub terrain_cells: Vec<(Hex, TerrainKind)>,
+    #[serde(default)]
+    pub squall_cells: Vec<Hex>,
     pub cp: [u32; 2],
     #[serde(default)]
     pub cp_cap: [u32; 2],

@@ -313,6 +313,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     eloDelta: number;
   } | null>(null);
 
+  const [showMetChart, setShowMetChart] = useState(false);
+  const metChartDrag = useDraggable<HTMLDivElement>({ resetKey: showMetChart, margin: 8 });
+
   // Local PvE engine refs
   const engineRef = useRef<WasmBattleEngine | null>(null);
   const localSeedRef = useRef<string>("2026");
@@ -552,12 +555,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             JSON.stringify(cfg.blueFleet),
             seed,
           )
-        : new WasmBattleEngine(
+        : WasmBattleEngine.new_with_options(
             cfg.scenarioId,
             JSON.stringify(cfg.blueFleet),
             JSON.stringify(cfg.redFleet),
             cfg.tpBudget,
             seed,
+            cfg.mapId ?? "random",
+            cfg.timeScheduleId ?? "default",
           );
       engineRef.current = engine;
       const v = JSON.parse(engine.view_for(0)) as PlayerView;
@@ -979,6 +984,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const archive: ReplayArchive = {
       version: 1,
       scenario_id: localConfig.scenarioId,
+      map_id: view?.map_id ?? localConfig.mapId ?? "open_ocean",
+      time_schedule_id: localConfig.timeScheduleId ?? "default",
       tp_budget: localConfig.tpBudget,
       seed: localSeedRef.current,
       blue_name: user?.display_name ?? dict.blueSide,
@@ -1007,7 +1014,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   // Reachable moves for selected ship during Planning
   const reachableMoves = useMemo((): ReachableMoveOption[] => {
     if (!view || !selectedShip || phaseKind !== "planning" || submittedWait) return [];
-    return computeReachableMoves(selectedShip, view.map_width, view.map_height);
+    return computeReachableMoves(
+      selectedShip,
+      view.map_width,
+      view.map_height,
+      view.terrain_cells,
+    );
   }, [view, selectedShip, phaseKind, submittedWait]);
 
   // Committed friendly movement paths during Planning
@@ -1086,6 +1098,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             salvoMode: tord.salvo_mode ?? "FullBroadside",
             mountId: tord.mount_id ?? null,
             mounts,
+            terrainCells: view.terrain_cells,
           },
         );
         out.push({ shipId: s.id, preview });
@@ -2335,6 +2348,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       view.friendly_flights,
       selectedSecondaryGun,
       catalog,
+      view.terrain_cells,
+      view.squall_cells,
+      view.time_of_day,
     );
   };
 
@@ -2361,7 +2377,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           {dict.distanceLabel}: {est.rangeHex} / {est.maxRangeHex} {dict.hexUnit}
         </div>
         <div style={{ color: est.inRange ? "#8EFCE6" : "#FF9999" }}>
-          {est.inRange ? `${dict.hitChanceLabel}: ${pct}%` : dict.outOfRangeTag}
+          {est.terrainBlocked
+            ? dict.terrainBlockedTag
+            : est.inRange
+              ? `${dict.hitChanceLabel}: ${pct}%`
+              : dict.outOfRangeTag}
         </div>
         {est.inRange && (
           <>
@@ -2372,6 +2392,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               {dict.barrelsTag}: {est.activeBarrels} ({est.readyTurrets}/{est.totalOperationalTurrets})
               {est.traversingTurrets > 0 ? ` · ${dict.turretTraversingTag} ${est.traversingTurrets}` : ""}
               {est.crossingT ? ` · ${dict.crossingTTag}` : ""}
+              {est.indirectFire ? ` · ${dict.indirectFireTag}` : ""}
+              {(est.squallPenalty ?? 0) > 0 ? ` · ${dict.squallPenaltyTag} -${Math.round((est.squallPenalty ?? 0) * 100)}%` : ""}
               {est.smokePenalty > 0 ? ` · ${dict.smokePenaltyTag}` : ""}
               {est.straddleBonus > 0 ? ` · ${dict.straddleTag} +${Math.round(est.straddleBonus * 100)}%` : ""}
               {est.airSpotted ? ` · ${dict.airMissionSpotting} +8%` : ""}
@@ -2756,10 +2778,55 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           <span>
             {dict.vpLabel}: <strong>{view?.vp ?? 0}</strong> : {view?.enemy_vp ?? 0}
           </span>
-          <span>
-            {dict.weatherLabel}:{" "}
-            <strong>{view ? (dict.weather[view.weather] ?? view.weather) : "—"}</strong>
-          </span>
+          {view ? (
+            <button
+              type="button"
+              className={`weather-hud-pill${showMetChart ? " active" : ""}`}
+              onClick={() => setShowMetChart((v) => !v)}
+              title={dict.metChartTitle}
+            >
+              <span>
+                {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
+                {dict.weather[view.weather] ?? view.weather}
+              </span>
+              <span style={{ color: "#9FE8FF" }}>
+                {dict.bearings[String(view.wind_dir)] ?? view.wind_dir} {"▮".repeat(Math.max(1, Math.min(3, view.wind_strength ?? 1)))}
+              </span>
+              {(view.detailed_forecast?.length ?? 0) > 0 && (
+                <span className="weather-hud-mini-seq">
+                  {(view.detailed_forecast ?? []).slice(0, 4).map((fc) => {
+                    const icon =
+                      fc.weather === "Clear"
+                        ? "☀"
+                        : fc.weather === "LightMist"
+                          ? "≡"
+                          : fc.weather === "DenseFog"
+                            ? "▓"
+                            : fc.weather === "Rain"
+                              ? "⛆"
+                              : fc.weather === "Rough"
+                                ? "≈"
+                                : fc.weather === "Night"
+                                  ? "☾"
+                                  : "?";
+                    return (
+                      <span
+                        key={fc.turn}
+                        className="weather-hud-mini-dot"
+                        title={`T+${fc.turn - view.turn}: ${fc.weather ? (dict.weather[fc.weather] ?? fc.weather) : (dict.timeOfDay[fc.time_of_day] ?? fc.time_of_day)} (${fc.confidence_pct}%)`}
+                      >
+                        {icon}
+                      </span>
+                    );
+                  })}
+                </span>
+              )}
+            </button>
+          ) : (
+            <span>
+              {dict.weatherLabel}: <strong>—</strong>
+            </span>
+          )}
           {mode === "online" && phaseKind !== "finished" && (
             <button
               className="btn btn-sm btn-danger"
@@ -2771,6 +2838,124 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           <button className="btn btn-sm" onClick={onExit}>{dict.returnLobbyBtn}</button>
         </div>
       </div>
+
+      {/* Draggable Meteorological Chart Panel */}
+      {showMetChart && view && (
+        <div
+          ref={metChartDrag.elementRef}
+          className="met-chart-panel"
+          style={metChartDrag.style}
+          onMouseDown={(e) => e.stopPropagation()}
+          onMouseUp={(e) => e.stopPropagation()}
+        >
+          <div
+            className={`met-chart-header${metChartDrag.isDragging ? " dragging" : ""}`}
+            {...metChartDrag.handleProps}
+          >
+            <div className="row" style={{ gap: 6 }}>
+              <span className="drag-grip" aria-hidden="true">⋮⋮</span>
+              <span>{dict.metChartTitle}</span>
+              {view.map_id && (
+                <span className="badge badge-brass">
+                  {dict.mapPresets[view.map_id] ?? view.map_id}
+                </span>
+              )}
+            </div>
+            <button type="button" className="btn btn-sm" onClick={() => setShowMetChart(false)}>
+              {dict.close}
+            </button>
+          </div>
+          <div className="met-chart-body">
+            <div className="met-intel-bar">
+              <span className="badge badge-navy">
+                {dict.metTierLabel} {view.met_intel?.tier ?? 0}
+              </span>
+              <span className="badge badge-fog">
+                {dict.metStationsLabel}: {view.met_intel?.surviving_stations ?? 0}/
+                {view.met_intel?.total_stations ?? 0}
+              </span>
+              {view.met_intel?.air_recon_synergy && (
+                <span className="badge badge-green">{dict.metReconSynergy}</span>
+              )}
+            </div>
+            <div style={{ fontSize: 11, color: "#365063" }}>
+              {dict.weatherLabel}:{" "}
+              <strong>
+                {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
+                {dict.weather[view.weather] ?? view.weather}
+              </strong>{" "}
+              · {dict.windLabel}:{" "}
+              <strong>
+                {dict.bearings[String(view.wind_dir)] ?? view.wind_dir} ({dict.windStrengthLabel} {view.wind_strength ?? 1})
+              </strong>
+            </div>
+
+            {(view.detailed_forecast?.length ?? 0) > 0 ? (
+              <div className="met-forecast-grid">
+                {(view.detailed_forecast ?? []).slice(0, 4).map((fc) => {
+                  const airClass =
+                    fc.air_ops === "open"
+                      ? "ok"
+                      : fc.air_ops === "restricted"
+                        ? "limited"
+                        : "grounded";
+                  return (
+                    <div
+                      key={fc.turn}
+                      className={`met-forecast-card ${fc.confidence_pct >= 90 ? "exact" : "blurred"}`}
+                    >
+                      <div className="between" style={{ fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+                        <span>
+                          T+{fc.turn - view.turn} (#{fc.turn})
+                        </span>
+                        <span style={{ fontSize: 10, color: fc.confidence_pct >= 90 ? "#1f6f52" : "#8c5c12" }}>
+                          {fc.confidence_pct}%
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 10, color: "#4A6572" }}>
+                        {dict.timeOfDay[fc.time_of_day] ?? fc.time_of_day}
+                      </div>
+                      <div style={{ fontWeight: 700 }}>
+                        {fc.weather ? (dict.weather[fc.weather] ?? fc.weather) : "—"}
+                      </div>
+                      {fc.alt_weather && (
+                        <div style={{ fontSize: 10, color: "#7a5b21" }}>
+                          {dict.metAltWeather}: {dict.weather[fc.alt_weather] ?? fc.alt_weather}
+                        </div>
+                      )}
+                      {fc.wind_dir != null && (
+                        <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#2d4d63" }}>
+                          {dict.windLabel}: {dict.bearings[String(fc.wind_dir)] ?? fc.wind_dir}{" "}
+                          {"▮".repeat(Math.max(1, Math.min(3, fc.wind_strength ?? 1)))}
+                        </div>
+                      )}
+                      {fc.air_ops && (
+                        <div style={{ fontSize: 10 }}>
+                          <span className={`met-air-dot ${airClass}`} />
+                          {dict.metAirOps[fc.air_ops] ?? fc.air_ops}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: "#5d7382" }}>{dict.metNoData}</div>
+            )}
+
+            {(view.incoming_weather_warnings?.length ?? 0) > 0 && (
+              <div className="met-warning-box">
+                <div style={{ fontWeight: 700, marginBottom: 3 }}>{dict.metIncomingTitle}</div>
+                {(view.incoming_weather_warnings ?? []).map((w, idx) => (
+                  <div key={idx} style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
+                    T{w.arrival_turn} · {dict.metClusterKind[w.kind] ?? w.kind} · {w.hexes.length}{dict.hexUnit}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Split: Canvas + Command Dock */}
       <div className="battle-main">
@@ -2811,6 +2996,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               selectedShipSecondaryRangeHex={selectedSecondaryRangeHex}
               weather={view.weather}
               windDir={view.wind_dir}
+              windStrength={view.wind_strength}
+              timeOfDay={view.time_of_day}
+              terrainCells={view.terrain_cells}
+              squallCells={view.squall_cells}
+              scenarioMode={catalog.scenarios.find((s) => s.id === roomScenario)?.mode}
+              incomingWeatherWarnings={view.incoming_weather_warnings}
+              minimapLabel={dict.minimapTitle}
+              windCompassLabel={dict.windLabel}
               interactionMode={canvasInteractionMode}
               reachableMoves={reachableMoves}
               committedMovePaths={committedMovePaths}
@@ -4429,7 +4622,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   if (!isCv) {
                     const catapultCap = getShipCatapults(selectedShip);
                     const availFp = Math.max(0, selectedShip.floatplanes_left - queued.length);
-                    const weatherOk = view.weather !== "DenseFog" && view.weather !== "Night";
+                    const weatherOk =
+                      view.weather !== "DenseFog" &&
+                      view.weather !== "Night" &&
+                      view.time_of_day !== "Night";
                     const canQueueMore =
                       canEdit &&
                       weatherOk &&
@@ -4605,7 +4801,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   }
 
                   // Early Carrier Flight Deck & Hangar Panel
-                  const deck = evaluateCarrierFlightDeck(selectedShip, currentOrder, view.weather);
+                  const deck = evaluateCarrierFlightDeck(
+                    selectedShip,
+                    currentOrder,
+                    view.weather,
+                    view.time_of_day,
+                  );
                   const queuedMission = queued[0] ?? null;
                   const queuedKind =
                     queuedMission && typeof queuedMission === "object"
@@ -4916,8 +5117,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   );
                 })()}
 
-                {/* Night Star Shell Controls */}
-                {view && selectedShip && view.weather === "Night" && selectedShip.star_shells_left > 0 && (() => {
+                {/* Twilight / Night Star Shell Controls */}
+                {view &&
+                  selectedShip &&
+                  (view.weather === "Night" ||
+                    view.time_of_day === "Night" ||
+                    view.time_of_day === "Twilight") &&
+                  view.weather !== "DenseFog" &&
+                  selectedShip.star_shells_left > 0 && (() => {
                   const canEdit = phaseKind === "planning" && !submittedWait;
                   const targetHex = view.spotted_enemies[0]?.pos ?? view.objective_hex;
                   return (

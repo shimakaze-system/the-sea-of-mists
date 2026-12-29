@@ -14,6 +14,8 @@ import type {
   ShipState,
   SpottedEnemyView,
   Telegraph,
+  TerrainKind,
+  TimeOfDay,
   TorpedoDef,
   TorpedoMountKind,
   TorpedoMountState,
@@ -304,12 +306,66 @@ export interface ReachableMoveOption {
   canTurn: boolean;
 }
 
+export function isShoalRestrictedClass(shipClass: ShipClass): boolean {
+  return shipClass !== "DD" && shipClass !== "CL";
+}
+
+export function buildTerrainLookup(
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
+): Map<string, TerrainKind> {
+  const m = new Map<string, TerrainKind>();
+  if (!terrainCells) return m;
+  for (const [h, k] of terrainCells) {
+    m.set(`${h.q},${h.r}`, k);
+  }
+  return m;
+}
+
+export function terrainAt(
+  lookup: Map<string, TerrainKind> | undefined,
+  h: Hex,
+): TerrainKind {
+  if (!lookup || lookup.size === 0) return "DeepWater";
+  return lookup.get(`${h.q},${h.r}`) ?? "DeepWater";
+}
+
+export function isTerrainBlockedForShip(
+  shipClass: ShipClass,
+  kind: TerrainKind,
+): boolean {
+  if (kind === "HighIsland" || kind === "LowIsland") return true;
+  if (kind === "Shoal" && isShoalRestrictedClass(shipClass)) return true;
+  return false;
+}
+
+export function gunneryLineTerrain(
+  from: Hex,
+  to: Hex,
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
+): "clear" | "indirect_low" | "blocked_high" {
+  if (!terrainCells || terrainCells.length === 0) return "clear";
+  const lookup = buildTerrainLookup(terrainCells);
+  const line = hexLineTo(from, to);
+  let sawLow = false;
+  for (let i = 0; i < line.length - 1; i++) {
+    const k = terrainAt(lookup, line[i]);
+    if (k === "HighIsland") return "blocked_high";
+    if (k === "LowIsland") sawLow = true;
+  }
+  return sawLow ? "indirect_low" : "clear";
+}
+
 export function computeReachableMoves(
   ship: ShipState,
   mapWidth: number,
   mapHeight: number,
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
 ): ReachableMoveOption[] {
   if (!ship.alive || ship.disengaged) return [];
+  const tLookup = buildTerrainLookup(terrainCells);
+  const startTerrain = terrainAt(tLookup, ship.pos);
+  const onShoal = startTerrain === "Shoal";
+  const shipClass = ship.design.hull.ship_class;
   const maxDelta = planningMaxDelta(ship);
   const seenTele = new Set<Telegraph>();
   const telegraphs: Telegraph[] = [];
@@ -336,6 +392,23 @@ export function computeReachableMoves(
         mapWidth,
         mapHeight,
       });
+      if (tLookup.size > 0) {
+        let blocked = false;
+        for (let i = 1; i < sim.path.length; i++) {
+          const stepK = terrainAt(tLookup, sim.path[i]);
+          if (stepK === "HighIsland" || stepK === "LowIsland") {
+            blocked = true;
+            break;
+          }
+          if (stepK === "Shoal" && isShoalRestrictedClass(shipClass)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked && !(onShoal && tele === "Slow" && sim.path.length >= 2 && terrainAt(tLookup, sim.path[1]) === "DeepWater")) {
+          continue;
+        }
+      }
       options.push({
         key: `${tele}:${turn}`,
         telegraph: tele,
@@ -648,8 +721,10 @@ export function computeTorpedoPreview(
     mounts?: ReadonlyArray<TorpedoMountState>;
     enemyTracks?: ReadonlyArray<PredictedTrack>;
     friendlyTracks?: ReadonlyArray<PredictedTrack>;
+    terrainCells?: ReadonlyArray<[Hex, TerrainKind]>;
   },
 ): TorpedoPreview {
+  const tLookup = buildTerrainLookup(options?.terrainCells);
   const dir = normalizeDir12(aimDir12);
   const speedSetting = options?.speedSetting ?? "Standard";
   const salvoMode = options?.salvoMode ?? "FullBroadside";
@@ -707,6 +782,7 @@ export function computeTorpedoPreview(
       const next = stepHexDir12(cur, ld, parity);
       parity ^= 1;
       if (!inMapBounds(next, mapWidth, mapHeight)) break;
+      if (tLookup.size > 0 && terrainAt(tLookup, next) !== "DeepWater") break;
       cur = next;
       const cell = { q: cur.q, r: cur.r };
       const key = `${cell.q},${cell.r}`;
@@ -1035,6 +1111,9 @@ export interface GunneryHitEstimate {
   secondaryRangeHex: number;
   secondarySide: "Port" | "Starboard" | null;
   secondaryBarrelsReady: number;
+  terrainBlocked?: boolean;
+  indirectFire?: boolean;
+  squallPenalty?: number;
 }
 
 const DEFAULT_CLASS_ARMOR: Record<ShipClass, { belt: number; deck: number }> = {
@@ -1249,6 +1328,9 @@ export function estimateGunneryHit(
   friendlyFlights: ReadonlyArray<AirFlight>,
   secondaryGun?: GunDef | null,
   catalog?: CatalogData | null,
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
+  squallCells?: ReadonlyArray<Hex>,
+  timeOfDay?: TimeOfDay,
 ): GunneryHitEstimate {
   const rangeHex = hexDistance(attacker.pos, target.pos);
   const maxRangeHex = gun.max_range_hex;
@@ -1300,6 +1382,12 @@ export function estimateGunneryHit(
         ? "overpen"
         : physZone;
 
+  const lineTerrain = gunneryLineTerrain(attacker.pos, target.pos, terrainCells);
+  const isIndirectEligible = attacker.design.hull.ship_class !== "DD";
+  const terrainBlocked =
+    lineTerrain === "blocked_high" || (lineTerrain === "indirect_low" && !isIndirectEligible);
+  const indirectFire = lineTerrain === "indirect_low" && isIndirectEligible;
+
   const secRangeHex =
     secondaryGun && attacker.design.hull.secondary_barrels > 0
       ? secondaryEffectiveRange(secondaryGun.caliber_mm, secondaryGun.max_range_hex)
@@ -1313,13 +1401,18 @@ export function estimateGunneryHit(
         ? secState.starboard.operational
         : 0;
   const inSecondaryRange =
-    secRangeHex > 0 && rangeHex > 0 && rangeHex <= secRangeHex && secSide !== null;
+    lineTerrain === "clear" &&
+    secRangeHex > 0 &&
+    rangeHex > 0 &&
+    rangeHex <= secRangeHex &&
+    secSide !== null;
 
   const straddleBonus =
     attacker.straddle_target === target.id || attacker.straddle_target == null
       ? attacker.straddle_bonus
       : 0;
-  const airReconAllowed = weather !== "DenseFog" && weather !== "Night";
+  const airReconAllowed =
+    weather !== "DenseFog" && weather !== "Night" && timeOfDay !== "Night";
   const airSpotted =
     airReconAllowed &&
     friendlyFlights.some(
@@ -1328,7 +1421,7 @@ export function estimateGunneryHit(
   const crossingT = isCrossingT(attacker.pos, attacker.facing, target.pos, target.facing);
   const smokePenalty = smokeGunneryPenalty(attacker.pos, target.pos, smokeCells, airSpotted);
 
-  if (rangeHex <= 0 || rangeHex > maxRangeHex) {
+  if (terrainBlocked || rangeHex <= 0 || rangeHex > maxRangeHex) {
     return {
       rangeHex,
       maxRangeHex,
@@ -1344,10 +1437,13 @@ export function estimateGunneryHit(
       readyTurrets: readyTurretsList.length,
       totalOperationalTurrets: opTurrets.length,
       traversingTurrets,
-      inSecondaryRange,
+      inSecondaryRange: false,
       secondaryRangeHex: secRangeHex,
       secondarySide: secSide,
       secondaryBarrelsReady,
+      terrainBlocked,
+      indirectFire: false,
+      squallPenalty: 0,
     };
   }
 
@@ -1361,6 +1457,29 @@ export function estimateGunneryHit(
   ) {
     weatherMod *= 0.4;
   }
+  let timeMod = 0;
+  if (timeOfDay === "Twilight") {
+    timeMod = -0.08;
+  } else if (timeOfDay === "Night" && weather !== "Night") {
+    timeMod = -0.25;
+  }
+  if (radarActive && timeMod < 0) {
+    timeMod *= 0.4;
+  }
+
+  let squallPenalty = 0;
+  if (squallCells && squallCells.length > 0) {
+    const sqSet = new Set<string>(squallCells.map((h) => `${h.q},${h.r}`));
+    const hitsSquall =
+      sqSet.has(`${attacker.pos.q},${attacker.pos.r}`) ||
+      sqSet.has(`${target.pos.q},${target.pos.r}`) ||
+      hexLineTo(attacker.pos, target.pos).some((h) => sqSet.has(`${h.q},${h.r}`));
+    if (hitsSquall) {
+      squallPenalty = radarActive ? 0.06 : 0.15;
+    }
+  }
+
+  const indirectMod = indirectFire ? -0.15 : 0;
   const turnMod = attacker.turning_cooldown_pulses > 0 ? -0.1 : 0;
   const flankMod = attacker.telegraph === "Flank" ? -0.05 : 0;
   const fcDmgMod =
@@ -1393,6 +1512,8 @@ export function estimateGunneryHit(
     straddleBonus +
     airSpotBonus +
     weatherMod +
+    timeMod +
+    indirectMod +
     turnMod +
     flankMod +
     fcDmgMod +
@@ -1400,6 +1521,7 @@ export function estimateGunneryHit(
     crossTMod +
     concMod +
     speedMod -
+    squallPenalty -
     Math.max(0, smokePenalty);
 
   return {
@@ -1421,6 +1543,9 @@ export function estimateGunneryHit(
     secondaryRangeHex: secRangeHex,
     secondarySide: secSide,
     secondaryBarrelsReady,
+    terrainBlocked: false,
+    indirectFire,
+    squallPenalty,
   };
 }
 
@@ -1991,6 +2116,7 @@ export function evaluateCarrierFlightDeck(
   ship: ShipState,
   order: ShipOrder | undefined,
   weather: WeatherKind,
+  timeOfDay: TimeOfDay = "Day",
 ): CarrierFlightDeckStatus {
   const effTel = order?.telegraph ?? ship.telegraph;
   const deckIntact = ship.flight_deck_damaged_turns === 0;
@@ -2006,9 +2132,11 @@ export function evaluateCarrierFlightDeck(
     !ship.fire_zones?.[2] &&
     !ship.smoke_active &&
     !order?.emit_smoke;
+  const tod = timeOfDay ?? "Day";
   const weatherReconCapOk =
-    weather === "Clear" || weather === "LightMist" || weather === "Rain";
-  const weatherTorpedoOk = weather === "Clear" || weather === "LightMist";
+    tod !== "Night" && (weather === "Clear" || weather === "LightMist" || weather === "Rain");
+  const weatherTorpedoOk =
+    tod === "Day" && (weather === "Clear" || weather === "LightMist");
   const deckBaseOk = deckIntact && speedOk && courseStraight && fireAndSmokeOk;
   const canLaunchReconCap = deckBaseOk && weatherReconCapOk;
   const canLaunchTorpedo = deckBaseOk && weatherTorpedoOk;

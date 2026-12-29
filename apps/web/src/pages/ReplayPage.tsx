@@ -231,6 +231,12 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               }}
               weather={frame.god.weather}
               windDir={frame.god.wind_dir}
+              windStrength={frame.god.wind_strength}
+              timeOfDay={frame.god.time_of_day}
+              terrainCells={frame.god.terrain_cells}
+              squallCells={frame.god.squall_cells}
+              minimapLabel={dict.minimapTitle}
+              windCompassLabel={dict.windLabel}
               zoomResetLabel={dict.zoomResetBtn}
             />
           ) : (
@@ -264,6 +270,12 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
               }}
               weather={(perspective === "blue" ? frame.blue : frame.red).weather}
               windDir={(perspective === "blue" ? frame.blue : frame.red).wind_dir}
+              windStrength={(perspective === "blue" ? frame.blue : frame.red).wind_strength}
+              timeOfDay={(perspective === "blue" ? frame.blue : frame.red).time_of_day}
+              terrainCells={(perspective === "blue" ? frame.blue : frame.red).terrain_cells}
+              squallCells={(perspective === "blue" ? frame.blue : frame.red).squall_cells}
+              minimapLabel={dict.minimapTitle}
+              windCompassLabel={dict.windLabel}
               zoomResetLabel={dict.zoomResetBtn}
             />
           )}

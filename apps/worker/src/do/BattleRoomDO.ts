@@ -54,6 +54,8 @@ interface RoomMeta {
   room_id: string;
   title: string;
   scenario_id: string;
+  map_id?: string;
+  time_schedule_id?: string;
   tp_budget: number;
   is_ranked: boolean;
   is_public: boolean;
@@ -249,6 +251,8 @@ export class BattleRoomDO extends DurableObject<Env> {
       room_id: this.meta.room_id,
       title: this.meta.title,
       scenario_id: this.meta.scenario_id,
+      map_id: this.meta.map_id ?? "random",
+      time_schedule_id: this.meta.time_schedule_id ?? "default",
       tp_budget: this.meta.tp_budget,
       is_ranked: this.meta.is_ranked,
       has_password: Boolean(this.meta.password_hash),
@@ -358,6 +362,8 @@ export class BattleRoomDO extends DurableObject<Env> {
       room_id: meta.room_id,
       title: meta.title,
       scenario_id: meta.scenario_id,
+      map_id: meta.map_id ?? "random",
+      time_schedule_id: meta.time_schedule_id ?? "default",
       tp_budget: meta.tp_budget,
       is_ranked: meta.is_ranked,
       invite_code: meta.invite_code,
@@ -438,12 +444,14 @@ export class BattleRoomDO extends DurableObject<Env> {
     ensureWasm();
     this.meta.seed = randomSeedString();
     this.meta.match_id = `m_${randomId(10)}`;
-    this.engine = new WasmBattleEngine(
+    this.engine = WasmBattleEngine.new_with_options(
       this.meta.scenario_id,
       JSON.stringify(blue.fleet),
       JSON.stringify(red.fleet),
       this.meta.tp_budget,
       this.meta.seed,
+      this.meta.map_id ?? "random",
+      this.meta.time_schedule_id ?? "default",
     );
     this.meta.status = "active";
     this.meta.phase_kind = "planning";
@@ -556,6 +564,8 @@ export class BattleRoomDO extends DurableObject<Env> {
       version: 1,
       match_id: matchId,
       scenario_id: this.meta.scenario_id,
+      map_id: this.meta.map_id ?? "open_ocean",
+      time_schedule_id: this.meta.time_schedule_id ?? "default",
       tp_budget: this.meta.tp_budget,
       seed: this.meta.seed,
       blue_name: blue.display_name,
@@ -784,6 +794,8 @@ export class BattleRoomDO extends DurableObject<Env> {
         room_id: string;
         title?: string;
         scenario_id?: string;
+        map_id?: string;
+        time_schedule_id?: string;
         tp_budget?: number;
         is_ranked?: boolean;
         invite_code?: string;
@@ -833,6 +845,8 @@ export class BattleRoomDO extends DurableObject<Env> {
         room_id: body.room_id,
         title: (body.title ?? "Sea of Mists Room").slice(0, 40),
         scenario_id: body.scenario_id ?? "meeting",
+        map_id: body.map_id ?? "random",
+        time_schedule_id: body.time_schedule_id ?? "default",
         tp_budget: body.tp_budget ?? 1000,
         is_ranked: Boolean(body.is_ranked),
         is_public: body.is_public !== false && !body.preassigned,

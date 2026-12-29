@@ -95,6 +95,8 @@ export const api = {
     is_ranked: boolean;
     password?: string;
     is_public: boolean;
+    map_id?: string;
+    time_schedule_id?: string;
   }) =>
     req<{ room_id: string; invite_code: string }>("/api/rooms", {
       method: "POST",

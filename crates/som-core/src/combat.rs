@@ -8,10 +8,10 @@ use crate::ballistics::{
     base_range_accuracy, compute_ballistics, evaluate_armor_zone, evaluate_turret_zone,
     ArmorZoneResult, PenOutcome,
 };
-use crate::data::{GunDef, ShipClass, WeatherKind};
+use crate::data::{GunDef, ShipClass, TimeOfDay, WeatherKind};
 use crate::refit::ArmorScheme;
 use crate::rng::DeterministicRng;
-use crate::weather::weather_modifiers;
+use crate::weather::combined_weather_modifiers;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShellType {
@@ -223,7 +223,9 @@ pub struct ShotContext {
     pub enhanced_fc: bool,
     pub attacker_radar_fc: bool,
     pub weather: WeatherKind,
+    pub time_of_day: TimeOfDay,
     pub smoke_acc_penalty: f64,
+    pub indirect_island_penalty: f64,
     pub attacker_turning: bool,
     pub attacker_flank: bool,
     pub attacker_fc_damaged: bool,
@@ -352,7 +354,7 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     if base <= 0.0 {
         return 0.0;
     }
-    let wm = weather_modifiers(ctx.weather);
+    let wm = combined_weather_modifiers(ctx.weather, ctx.time_of_day);
     let mut weather_mod = if ctx.attacker_class == ShipClass::DD {
         wm.dd_gun_acc_mod
     } else {
@@ -361,13 +363,14 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
     let radar_active = ctx.attacker_radar_fc && !ctx.attacker_fc_damaged;
     if radar_active
         && weather_mod < 0.0
-        && matches!(
-            ctx.weather,
-            WeatherKind::LightMist
-                | WeatherKind::DenseFog
-                | WeatherKind::Rain
-                | WeatherKind::Night
-        )
+        && (ctx.time_of_day != TimeOfDay::Day
+            || matches!(
+                ctx.weather,
+                WeatherKind::LightMist
+                    | WeatherKind::DenseFog
+                    | WeatherKind::Rain
+                    | WeatherKind::Night
+            ))
     {
         weather_mod *= 0.40;
     }
@@ -404,6 +407,7 @@ pub fn compute_hit_probability(gun: &GunDef, ctx: &ShotContext) -> f64 {
         + conc_mod
         + speed_mod
         - ctx.smoke_acc_penalty.max(0.0)
+        - ctx.indirect_island_penalty.max(0.0)
         - ctx.multi_ship_penalty.max(0.0))
     .clamp(0.01, hit_cap)
 }

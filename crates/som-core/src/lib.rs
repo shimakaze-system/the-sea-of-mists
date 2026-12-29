@@ -14,6 +14,7 @@ pub mod model;
 pub mod refit;
 pub mod rng;
 pub mod spotting;
+pub mod terrain;
 pub mod toml_lite;
 pub mod torpedo;
 pub mod weather;
@@ -23,7 +24,10 @@ pub use campaign::{
     CampaignValidationError,
 };
 pub use combat::{FireZone, HullZone, ZoneAppearance};
-pub use data::{DataRegistry, GunDef, HullDef, ScenarioDef, ScenarioMode, ShipClass, WeatherKind};
+pub use data::{
+    DataRegistry, GunDef, HullDef, ScenarioDef, ScenarioMode, ShipClass, TimeOfDay, WeatherKind,
+};
+pub use terrain::{GunneryLineResult, TerrainKind, TerrainMap};
 pub use engine::{BattleEngine, EngineSnapshot};
 pub use hex::{DepthLayer, Facing, FiringArc, Hex};
 pub use json::ToJson;
@@ -774,7 +778,9 @@ mod tests {
             enhanced_fc: false,
             attacker_radar_fc: false,
             weather: WeatherKind::Clear,
+            time_of_day: TimeOfDay::Day,
             smoke_acc_penalty: 0.0,
+            indirect_island_penalty: 0.0,
             attacker_turning: false,
             attacker_flank: false,
             attacker_fc_damaged: false,
@@ -1675,7 +1681,9 @@ mod tests {
             enhanced_fc: false,
             attacker_radar_fc: false,
             weather: WeatherKind::Clear,
+            time_of_day: TimeOfDay::Day,
             smoke_acc_penalty: 0.0,
+            indirect_island_penalty: 0.0,
             attacker_turning: false,
             attacker_flank: false,
             attacker_fc_damaged: false,
@@ -3902,5 +3910,233 @@ hull_id = "dd_raubtier"
         let mut bad_w_big = base_snap.clone();
         bad_w_big.state.map_width = 9999;
         assert!(BattleEngine::from_snapshot(reg, bad_w_big).is_err());
+    }
+
+    #[test]
+    fn terrain_presets_are_symmetric_and_keep_spawns_and_objectives_clear() {
+        for map_id in crate::terrain::MAP_PRESET_IDS {
+            let width = 48;
+            let height = 36;
+            let obj = Hex::from_offset(width / 2, height / 2);
+            let (resolved, map) = TerrainMap::generate(map_id, width, height, &[obj], 2026);
+            assert_eq!(resolved, map_id);
+            if map_id == "open_ocean" {
+                assert!(map.cells.is_empty());
+                continue;
+            }
+            assert!(!map.cells.is_empty(), "{map_id} should generate terrain");
+            assert_eq!(map.kind_at(obj), TerrainKind::DeepWater);
+            for (&h, &kind) in &map.cells {
+                let (c, r) = h.to_offset();
+                assert!(c > 12 && c < width - 13, "{map_id} leaked terrain into spawn lane col={c}");
+                assert!(obj.distance(h) > 1, "{map_id} leaked terrain into objective radius 1");
+                let sym = Hex::from_offset(width - 1 - c, height - 1 - r);
+                assert_eq!(map.kind_at(sym), kind, "{map_id} must be 180-deg symmetric");
+            }
+        }
+    }
+
+    #[test]
+    fn terrain_los_gunnery_grounding_and_torpedo_stops_work() {
+        let reg = DataRegistry::load_default().unwrap();
+        let blue = vec![
+            ShipBlueprintConfig::stock("BB-Test", "bb_queen_elizabeth"),
+            ShipBlueprintConfig::stock("DD-Test", "dd_v_and_w"),
+        ];
+        let red = vec![ShipBlueprintConfig::stock("Red-CL", "cl_emerald")];
+        let mut eng = BattleEngine::new_with_options(
+            reg,
+            "meeting",
+            &blue,
+            &red,
+            1000,
+            1000,
+            7,
+            Some("open_ocean"),
+            Some("all_day"),
+        )
+        .unwrap();
+
+        let bb_id = eng.state.ships[0].id;
+        let dd_id = eng.state.ships[1].id;
+        let red_id = eng.state.ships[2].id;
+
+        // Place BB at (10,18), Red at (16,18) with a LowIsland at (13,18)
+        let bb_pos = Hex::from_offset(10, 18);
+        let mid_pos = Hex::from_offset(13, 18);
+        let red_pos = Hex::from_offset(16, 18);
+        eng.state.ships[0].pos = bb_pos;
+        eng.state.ships[0].facing = Facing::new(2);
+        eng.state.ships[1].pos = Hex::from_offset(10, 16);
+        eng.state.ships[2].pos = red_pos;
+        eng.state.terrain.set(mid_pos, TerrainKind::LowIsland);
+        eng.state.intel[0].insert(red_id, crate::spotting::DetectionTier::Tier2Spotted);
+
+        assert!(eng.state.terrain.blocks_surface_los(bb_pos, red_pos));
+        assert_eq!(
+            eng.state.terrain.gunnery_line(bb_pos, red_pos),
+            GunneryLineResult::LowIslandIndirect
+        );
+
+        // Upgrade mid_pos to HighIsland -> blocks all gunfire
+        eng.state.terrain.set(mid_pos, TerrainKind::HighIsland);
+        assert_eq!(
+            eng.state.terrain.gunnery_line(bb_pos, red_pos),
+            GunneryLineResult::BlockedByHighIsland
+        );
+
+        // Direct island grounding stops BB on previous hex and deals bow damage
+        let next_hex = bb_pos.step(Facing::new(2));
+        eng.state.terrain = TerrainMap::open();
+        eng.state.terrain.set(next_hex, TerrainKind::HighIsland);
+        eng.state.ships[2].pos = Hex::from_offset(42, 4);
+        eng.state.intel[0].clear();
+        eng.state.ships[0].telegraph = Telegraph::Full;
+        eng.state.ships[0].sync_speed();
+        let before_struct = eng.state.ships[0].structure;
+        eng.submit_orders(0, TurnOrders::default()).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        for _ in 0..20 {
+            match eng.state.phase {
+                Phase::Resolving { .. } | Phase::EndOfTurn => {
+                    let _ = eng.step();
+                }
+                Phase::InterruptPause { pending_sides, .. } => {
+                    if pending_sides[0] {
+                        eng.submit_interrupt_orders(0, Vec::new()).unwrap();
+                    }
+                    if pending_sides[1] {
+                        eng.submit_interrupt_orders(1, Vec::new()).unwrap();
+                    }
+                }
+                Phase::Planning | Phase::Finished { .. } => break,
+            }
+        }
+        let bb_after = eng.state.ships.iter().find(|s| s.id == bb_id).unwrap();
+        assert_eq!(bb_after.pos, bb_pos, "BB must stop before island");
+        assert_eq!(bb_after.telegraph, Telegraph::Stop);
+        assert!(bb_after.structure < before_struct);
+
+        // DD passes through shoal without damage; BB slows & scrapes hull
+        let dd_pos = eng.state.ships.iter().find(|s| s.id == dd_id).unwrap().pos;
+        let dd_next = dd_pos.step(eng.state.ships.iter().find(|s| s.id == dd_id).unwrap().facing);
+        eng.state.terrain.set(dd_next, TerrainKind::Shoal);
+        assert!(!eng.state.terrain.is_impassable_for(dd_next, ShipClass::DD));
+        assert!(eng.state.terrain.is_impassable_for(dd_next, ShipClass::BB));
+
+        // Torpedo entering a shoal deactivates immediately
+        let mut t = crate::torpedo::TorpedoSpread {
+            id: 900,
+            salvo_id: 900,
+            owner_side: 0,
+            source_ship_id: dd_id,
+            pos: dd_pos,
+            dir: crate::hex::Dir12::new(2),
+            step_parity: 0,
+            mode: crate::torpedo::TorpedoSpreadMode::Narrow,
+            speed_setting: crate::torpedo::TorpedoSpeedSetting::Standard,
+            range_remaining: 10,
+            distance_traveled: 0,
+            armed: false,
+            speed_hex_per_turn: 6,
+            count: 3,
+            depth_layer: DepthLayer::Shallow,
+            damage_structure: 100.0,
+            damage_buoyancy: 80.0,
+            crit_chance: 0.3,
+            is_wall: false,
+            spotted_by: [false; 2],
+            trail: vec![dd_pos],
+            tested_ships: Vec::new(),
+            active: true,
+        };
+        let t_next = t.dir.step_hex(t.pos, t.step_parity);
+        t.pos = dd_pos;
+        eng.state.terrain.set(t_next, TerrainKind::Shoal);
+        eng.state.torpedoes.push(t);
+        let mut eng2 = eng;
+        eng2.state.phase = Phase::Planning;
+        eng2.submit_orders(0, TurnOrders::default()).unwrap();
+        eng2.submit_orders(1, TurnOrders::default()).unwrap();
+        for _ in 0..10 {
+            match eng2.state.phase {
+                Phase::Resolving { .. } | Phase::EndOfTurn => {
+                    let _ = eng2.step();
+                }
+                Phase::InterruptPause { pending_sides, .. } => {
+                    if pending_sides[0] {
+                        eng2.submit_interrupt_orders(0, Vec::new()).unwrap();
+                    }
+                    if pending_sides[1] {
+                        eng2.submit_interrupt_orders(1, Vec::new()).unwrap();
+                    }
+                }
+                Phase::Planning | Phase::Finished { .. } => break,
+            }
+        }
+        let t_after = eng2.state.torpedoes.iter().find(|x| x.id == 900);
+        assert!(t_after.map(|x| !x.active).unwrap_or(true));
+    }
+
+    #[test]
+    fn dual_dimension_weather_squalls_and_tiered_forecast_work() {
+        let reg = DataRegistry::load_default().unwrap();
+        let sc = reg.scenario("meeting").unwrap();
+        let timeline = crate::weather::generate_weather_timeline(sc, "dusk_to_night", 12345, false);
+        assert_eq!(timeline.len(), sc.turn_limit as usize);
+        assert_eq!(timeline.first().unwrap().time_of_day, TimeOfDay::Day);
+        assert!(timeline.iter().any(|p| p.time_of_day == TimeOfDay::Twilight));
+        assert_eq!(timeline.last().unwrap().time_of_day, TimeOfDay::Night);
+
+        // Twilight allows recon floatplanes but blocks torpedo bombers
+        assert!(crate::aviation::AirFlight::can_operate_in(
+            WeatherKind::Clear,
+            TimeOfDay::Twilight,
+            crate::aviation::AirKind::Recon,
+            true
+        ));
+        assert!(!crate::aviation::AirFlight::can_operate_in(
+            WeatherKind::Clear,
+            TimeOfDay::Twilight,
+            crate::aviation::AirKind::Torpedo,
+            false
+        ));
+        // Night grounds all aircraft
+        assert!(!crate::aviation::AirFlight::can_operate_in(
+            WeatherKind::Clear,
+            TimeOfDay::Night,
+            crate::aviation::AirKind::Recon,
+            true
+        ));
+
+        // Squall gunnery penalty mitigated by radar_fc
+        let mut mist = crate::weather::MistField::default();
+        let a = Hex::from_offset(10, 10);
+        let b = Hex::from_offset(15, 10);
+        let mid = Hex::from_offset(12, 10);
+        mist.spawn_squall(&[mid], 4);
+        assert!((mist.squall_gunnery_penalty(a, b, false) - 0.15).abs() < 1e-6);
+        assert!((mist.squall_gunnery_penalty(a, b, true) - 0.06).abs() < 1e-6);
+
+        // Forecast tiers: 0 stations vs 1 station vs 1 station + recon synergy
+        let (_l0, trend0, det0, sum0, warn0) =
+            crate::weather::build_detailed_forecast(&timeline, 1, sc.turn_limit, 0, 1, false, 7);
+        assert_eq!(sum0.tier, 0);
+        assert!(trend0.is_some());
+        assert!(det0.iter().all(|f| f.weather.is_none() && f.confidence_pct == 0));
+        assert!(warn0.is_empty());
+
+        let (_l1, _t1, det1, sum1, _warn1) =
+            crate::weather::build_detailed_forecast(&timeline, 1, sc.turn_limit, 1, 1, false, 7);
+        assert_eq!(sum1.tier, 1);
+        assert_eq!(det1[0].confidence_pct, 100);
+        assert_eq!(det1[2].confidence_pct, 70);
+        assert!(det1[2].alt_weather.is_some());
+
+        let (_l2, _t2, det2, sum2, _warn2) =
+            crate::weather::build_detailed_forecast(&timeline, 1, sc.turn_limit, 1, 1, true, 7);
+        assert_eq!(sum2.tier, 2);
+        assert!(sum2.air_recon_synergy);
+        assert_eq!(det2[3].confidence_pct, 90);
     }
 }

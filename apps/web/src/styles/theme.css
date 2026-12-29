@@ -198,7 +198,7 @@ canvas {
   color: var(--cream);
 }
 
-/* Buttons */
+/* Buttons — Pixel-Art Beveled Naval Controls */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -207,55 +207,117 @@ canvas {
   padding: 7px 13px;
   font-size: 13px;
   font-weight: 700;
-  border: 2px solid var(--navy);
-  border-radius: 2px;
+  letter-spacing: 0.02em;
+  border: 2px solid #0c1a27;
+  border-radius: 0;
   cursor: pointer;
   background: var(--tint);
   color: var(--ink);
-  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.28);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.72),
+    inset -2px -2px 0 rgba(12, 26, 39, 0.24),
+    2px 2px 0 rgba(12, 26, 39, 0.52);
+  transition: transform 0.05s steps(2), filter 0.08s;
+  image-rendering: pixelated;
 }
 
 .btn:hover:not(:disabled) {
-  filter: brightness(1.04);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.85),
+    inset -2px -2px 0 rgba(12, 26, 39, 0.28),
+    2px 2px 0 rgba(12, 26, 39, 0.64);
 }
 
 .btn:active:not(:disabled) {
-  transform: translateY(1px);
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.28);
+  transform: translate(1px, 2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(12, 26, 39, 0.28),
+    inset -1px -1px 0 rgba(255, 255, 255, 0.35),
+    1px 0 0 rgba(12, 26, 39, 0.5);
 }
 
 .btn:disabled {
-  opacity: 0.52;
+  opacity: 0.5;
   cursor: not-allowed;
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 .btn-primary {
   background: var(--brass);
-  border-color: #6b4f1b;
+  border-color: #2f2008;
   color: var(--cream);
+  box-shadow:
+    inset 2px 2px 0 #e6c675,
+    inset -2px -2px 0 #6b4f1b,
+    2px 2px 0 rgba(12, 26, 39, 0.62);
 }
 
 .btn-navy {
   background: var(--navy);
-  border-color: var(--ink);
+  border-color: #09131c;
   color: var(--cream);
+  box-shadow:
+    inset 2px 2px 0 #355e82,
+    inset -2px -2px 0 #0c1a27,
+    2px 2px 0 rgba(12, 26, 39, 0.65);
 }
 
 .btn-green {
   background: var(--green);
-  border-color: #1b402e;
+  border-color: #102a1d;
   color: var(--cream);
+  box-shadow:
+    inset 2px 2px 0 #56aa81,
+    inset -2px -2px 0 #183a29,
+    2px 2px 0 rgba(12, 26, 39, 0.62);
 }
 
 .btn-danger {
   background: var(--crimson);
-  border-color: #5c1a1a;
+  border-color: #3a0f0f;
   color: var(--cream);
+  box-shadow:
+    inset 2px 2px 0 #d96464,
+    inset -2px -2px 0 #5c1a1a,
+    2px 2px 0 rgba(12, 26, 39, 0.62);
 }
 
 .btn-sm {
   padding: 4px 9px;
   font-size: 12px;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.58),
+    inset -1px -1px 0 rgba(12, 26, 39, 0.28),
+    2px 2px 0 rgba(12, 26, 39, 0.48);
+}
+
+.btn-primary.btn-sm {
+  box-shadow:
+    inset 1px 1px 0 #e6c675,
+    inset -1px -1px 0 #6b4f1b,
+    2px 2px 0 rgba(12, 26, 39, 0.58);
+}
+
+.btn-navy.btn-sm {
+  box-shadow:
+    inset 1px 1px 0 #355e82,
+    inset -1px -1px 0 #0c1a27,
+    2px 2px 0 rgba(12, 26, 39, 0.58);
+}
+
+.btn-green.btn-sm {
+  box-shadow:
+    inset 1px 1px 0 #56aa81,
+    inset -1px -1px 0 #183a29,
+    2px 2px 0 rgba(12, 26, 39, 0.58);
+}
+
+.btn-danger.btn-sm {
+  box-shadow:
+    inset 1px 1px 0 #d96464,
+    inset -1px -1px 0 #5c1a1a,
+    2px 2px 0 rgba(12, 26, 39, 0.58);
 }
 
 /* Form Elements */
@@ -1416,5 +1478,219 @@ canvas {
   gap: 4px;
   margin-bottom: 6px;
 }
+
+/* Pixel-Art Nav & Popover Buttons */
+.nav-btn {
+  border-radius: 0;
+  border: 2px solid transparent;
+  letter-spacing: 0.02em;
+  transition: transform 0.05s steps(2), background 0.08s;
+}
+.nav-btn:hover {
+  border-color: #0c1a27;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.2),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.35),
+    2px 2px 0 rgba(0, 0, 0, 0.35);
+}
+.nav-btn.active {
+  border-color: var(--brass-light);
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.18),
+    inset -2px -2px 0 rgba(12, 26, 39, 0.45),
+    2px 2px 0 rgba(0, 0, 0, 0.45);
+}
+.dock-action-btn,
+.popover-btn,
+.ship-quick-btn,
+.canvas-zoom-btn {
+  border-radius: 0 !important;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.25),
+    inset -1px -1px 0 rgba(12, 26, 39, 0.38),
+    2px 2px 0 rgba(12, 26, 39, 0.5);
+}
+.dock-action-btn:active:not(:disabled),
+.popover-btn:active:not(:disabled),
+.canvas-zoom-btn:active:not(:disabled) {
+  transform: translate(1px, 1px);
+}
+
+/* Interactive Weather HUD Pill */
+.weather-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  background: var(--navy);
+  color: var(--cream);
+  border: 2px solid var(--brass);
+  border-radius: 0;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow:
+    inset 1px 1px 0 #355e82,
+    inset -1px -1px 0 #0c1a27,
+    2px 2px 0 rgba(12, 26, 39, 0.55);
+}
+.weather-hud-pill:hover {
+  filter: brightness(1.08);
+}
+.weather-hud-pill.active {
+  border-color: var(--brass-light);
+  background: var(--steel);
+}
+.weather-hud-mini-seq {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 6px;
+  border-left: 1px solid rgba(201, 161, 74, 0.45);
+}
+.weather-hud-mini-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 3px;
+  font-size: 10px;
+  background: rgba(12, 26, 39, 0.55);
+  border: 1px solid rgba(183, 203, 216, 0.3);
+}
+
+/* Draggable Meteorological Chart Panel */
+.met-chart-panel {
+  position: fixed;
+  top: 72px;
+  right: 18px;
+  width: 390px;
+  max-width: calc(100vw - 24px);
+  z-index: 42;
+  background: var(--cream);
+  color: var(--ink);
+  border: 2px solid var(--navy);
+  border-radius: 0;
+  box-shadow:
+    inset 2px 2px 0 rgba(255, 255, 255, 0.6),
+    inset -2px -2px 0 rgba(24, 48, 70, 0.16),
+    4px 4px 0 rgba(12, 26, 39, 0.55);
+  overflow: hidden;
+}
+.met-chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--navy);
+  color: var(--cream);
+  border-bottom: 2px solid var(--brass);
+  cursor: grab;
+  font-size: 12px;
+  font-weight: 700;
+  user-select: none;
+}
+.met-chart-body {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 70vh;
+  overflow-y: auto;
+}
+.met-intel-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+}
+.met-forecast-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.met-forecast-card {
+  border: 2px solid #9ab0be;
+  background: #f5f9fb;
+  padding: 6px 8px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.met-forecast-card.exact {
+  border-color: var(--steel);
+  background: #ffffff;
+}
+.met-forecast-card.blurred {
+  border-style: dashed;
+  background: #edf2f5;
+}
+.met-air-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border: 1px solid rgba(12, 26, 39, 0.45);
+}
+.met-air-dot.ok { background: #2b8a57; }
+.met-air-dot.limited { background: #c9942a; }
+.met-air-dot.grounded { background: #b93c3c; }
+.met-warning-box {
+  border: 2px solid #a6691d;
+  background: #fff4df;
+  padding: 6px 8px;
+  font-size: 11px;
+  color: #5c3708;
+}
+
+/* Collapsible Tactical Minimap */
+.tactical-minimap-box {
+  position: absolute;
+  right: 10px;
+  bottom: 48px;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  pointer-events: auto;
+}
+.tactical-minimap-frame {
+  background: rgba(13, 28, 43, 0.92);
+  border: 2px solid var(--brass);
+  padding: 3px;
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.45);
+}
+.tactical-minimap-canvas {
+  display: block;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+.tactical-minimap-toggle {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  padding: 2px 7px;
+}
+
+/* Map selector badge row */
+.map-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 1px solid var(--slate);
+  background: #e9f1f5;
+  color: var(--navy);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
 
 

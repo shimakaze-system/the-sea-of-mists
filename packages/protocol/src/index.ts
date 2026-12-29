@@ -377,6 +377,45 @@ export interface PresetFleet {
   ships: ShipBlueprintConfig[];
 }
 
+export type TerrainKind = "DeepWater" | "Shoal" | "LowIsland" | "HighIsland";
+export type TimeOfDay = "Day" | "Twilight" | "Night";
+export type LocalClusterKind = "FogBank" | "Squall";
+export type AirOpsForecast = "open" | "restricted" | "grounded";
+
+export interface MapPresetDef {
+  id: string;
+  ranked_pool: boolean;
+}
+
+export interface TimeScheduleDef {
+  id: string;
+}
+
+export interface ForecastTurnView {
+  turn: number;
+  time_of_day: TimeOfDay;
+  weather: WeatherKind | null;
+  alt_weather: WeatherKind | null;
+  confidence_pct: number;
+  wind_dir: number | null;
+  wind_strength: number | null;
+  air_ops: AirOpsForecast | null;
+}
+
+export interface IncomingWeatherWarning {
+  arrival_turn: number;
+  kind: LocalClusterKind;
+  hexes: Hex[];
+}
+
+export interface MetIntelSummary {
+  tier: number;
+  surviving_stations: number;
+  total_stations: number;
+  air_recon_synergy: boolean;
+  degraded: boolean;
+}
+
 export interface CatalogData {
   guns: GunDef[];
   torpedoes: TorpedoDef[];
@@ -387,6 +426,8 @@ export interface CatalogData {
   campaigns?: CampaignDef[];
   campaign_stages?: CampaignStageDef[];
   presets: PresetFleet[];
+  map_presets?: MapPresetDef[];
+  time_schedules?: TimeScheduleDef[];
 }
 
 export interface BallisticRow {
@@ -645,6 +686,19 @@ export type LogEventPayload =
   | {
       type: "torpedo_wall_ship_canceled";
       ship_id: number;
+    }
+  | {
+      type: "grounding";
+      ship_id: number;
+      terrain: TerrainKind;
+      damage: number;
+    }
+  | {
+      type: "weather_shift";
+      weather: WeatherKind;
+      time_of_day: TimeOfDay;
+      wind_dir: number;
+      wind_strength: number;
     };
 
 export type CpChangeReason =
@@ -731,6 +785,9 @@ export interface PlayerView {
   side: number;
   turn: number;
   turn_limit: number;
+  scenario_mode?: ScenarioMode;
+  map_id?: string;
+  time_schedule_id?: string;
   map_width: number;
   map_height: number;
   phase_label: string;
@@ -741,11 +798,18 @@ export interface PlayerView {
   vp: number;
   enemy_vp: number;
   weather: WeatherKind;
+  time_of_day?: TimeOfDay;
   wind_dir: number;
+  wind_strength?: number;
   objective_hex: Hex;
   objective_hexes: Hex[];
   forecast: [number, WeatherKind][];
   forecast_trend: string | null;
+  detailed_forecast?: ForecastTurnView[];
+  met_intel?: MetIntelSummary;
+  incoming_weather_warnings?: IncomingWeatherWarning[];
+  terrain_cells?: [Hex, TerrainKind][];
+  squall_cells?: Hex[];
   friendly_ships: ShipState[];
   friendly_flights: AirFlight[];
   friendly_torpedoes?: TorpedoSpread[];
@@ -763,15 +827,22 @@ export interface PlayerView {
 
 export interface GodView {
   scenario_id: string;
+  scenario_mode?: ScenarioMode;
+  map_id?: string;
+  time_schedule_id?: string;
   turn: number;
   turn_limit: number;
   map_width: number;
   map_height: number;
   phase: PhaseValue;
   weather: WeatherKind;
+  time_of_day?: TimeOfDay;
   wind_dir: number;
+  wind_strength?: number;
   objective_hex: Hex;
   objective_hexes: Hex[];
+  terrain_cells?: [Hex, TerrainKind][];
+  squall_cells?: Hex[];
   cp: [number, number];
   cp_cap?: [number, number];
   vp: [number, number];
@@ -875,6 +946,8 @@ export interface RoomSummary {
   room_id: string;
   title: string;
   scenario_id: string;
+  map_id?: string;
+  time_schedule_id?: string;
   tp_budget: number;
   is_ranked: boolean;
   has_password: boolean;
@@ -922,6 +995,8 @@ export interface ReplayArchive {
   version: number;
   match_id?: string;
   scenario_id: string;
+  map_id?: string;
+  time_schedule_id?: string;
   tp_budget: number;
   seed: string;
   blue_name: string;
@@ -965,6 +1040,8 @@ export type RoomToClientMsg =
       room_id: string;
       title: string;
       scenario_id: string;
+      map_id?: string;
+      time_schedule_id?: string;
       tp_budget: number;
       is_ranked: boolean;
       invite_code: string;
@@ -1032,6 +1109,13 @@ export type MatchmakerServerMsg =
     }
   | { type: "timed_out"; waited_ms: number }
   | { type: "cancelled" }
-  | { type: "match_found"; room_id: string; scenario_id: string; tp_budget: number; is_ranked: boolean }
+  | {
+      type: "match_found";
+      room_id: string;
+      scenario_id: string;
+      map_id?: string;
+      tp_budget: number;
+      is_ranked: boolean;
+    }
   | { type: "error"; message: string }
   | { type: "pong" };
