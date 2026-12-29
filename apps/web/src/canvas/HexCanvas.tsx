@@ -3852,10 +3852,20 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     onClickHex?.(hex);
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    setZoom((z) => Math.max(0.55, Math.min(2.2, +(z + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
-  };
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((z) =>
+        Math.max(0.55, Math.min(2.2, +(z + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))),
+      );
+    };
+    el.addEventListener("wheel", onNativeWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onNativeWheel);
+    };
+  }, []);
 
   const tooltipCtx: CursorTooltipContext | null =
     interactionMode === "star_shell" && hoveredStarShellAim
@@ -3926,7 +3936,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           dragRef.current.dragging = false;
           setCursorPos(null);
         }}
-        onWheel={handleWheel}
         style={{ display: "block", width: "100%", height: "100%", cursor: "crosshair" }}
       />
 
