@@ -1463,9 +1463,11 @@ export function drawShipSidePortrait(
     floodingSeverity?: number;
     destroyedTurretIndices?: ReadonlySet<number>;
     compact?: boolean;
+    bandHeight?: number;
   },
 ): void {
-  const { width, height } = surface;
+  const { width } = surface;
+  const height = opts.bandHeight ?? surface.height;
   const spec = getHullPixelSpec(opts.hullId, opts.shipClass);
   const compact = Boolean(opts.compact) || width <= 60;
   const scaleX = width / 96;

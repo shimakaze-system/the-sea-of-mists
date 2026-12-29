@@ -86,11 +86,8 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
       floodingSeverity: ship.flooding_severity,
       destroyedTurretIndices: destroyedSet,
       compact: false,
+      bandHeight: 24,
     });
-
-    // Brass-accented recognition divider line between profile and plan views
-    surface.px(0, 24, GRID_W, 1, "#244660");
-    for (let x = 8; x < GRID_W; x += 16) surface.px(x, 24, 2, 1, "#A67C2E");
 
     // Fault badges
     const faults: Array<{ tag: string; color: string; label: string }> = [];
@@ -140,6 +137,10 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
       faults,
       dict,
     });
+
+    // Brass-accented recognition divider line between profile and plan views
+    surface.px(0, 24, GRID_W, 1, "#244660");
+    for (let x = 8; x < GRID_W; x += 16) surface.px(x, 24, 2, 1, "#A67C2E");
 
     hitboxesRef.current = boxes;
     ctx.imageSmoothingEnabled = false;
