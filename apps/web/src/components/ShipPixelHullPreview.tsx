@@ -243,7 +243,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
           style={{
             fontSize: 10,
             fontWeight: 700,
-            color: "#E9D295",
+            color: "var(--eu-accent)",
             whiteSpace: "nowrap",
             overflow: "hidden",
             textOverflow: "ellipsis",
@@ -262,7 +262,7 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
               {dict.speedCapTag} {effMaxSpd}
             </span>
           )}
-          <span style={{ fontSize: 9.5, color: "#9FB3C2" }}>
+          <span style={{ fontSize: 9.5, color: "var(--eu-muted)" }}>
             {effCeaseFire ? dict.ceaseFireLabel : dict.salvoModes[effSalvo]}
           </span>
         </div>
@@ -308,7 +308,11 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
           const fireIdx = zIdx === 0 || zIdx === 1 ? 0 : zIdx === 2 ? 1 : zIdx === 3 ? 2 : 3;
           const burning = Boolean(fireZones[fireIdx]);
           const bg =
-            app === "Charred" ? "#262121" : app === "Damaged" ? "#92400E" : "#1B3B54";
+            app === "Charred"
+              ? "var(--eu-alert-lift)"
+              : app === "Damaged"
+                ? "var(--eu-accent-soft)"
+                : "var(--eu-surface-2)";
           const detailParts = [
             `${hp}%`,
             `${dict.saturationLabel}: ${passPct}`,
@@ -333,8 +337,8 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
                 padding: "2px 1px",
                 textAlign: "center",
                 background: bg,
-                color: burning ? "#FFE28A" : "#DCE6EE",
-                border: burning ? "1px solid #FF6B2B" : "1px solid #2A4C66",
+                color: burning ? "var(--eu-warn-ink)" : "var(--eu-ink)",
+                border: burning ? "1px solid var(--eu-alert)" : "1px solid var(--eu-border-soft)",
                 cursor: "help",
               }}
             >
@@ -347,23 +351,23 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
 
       {/* Dual-State Structure & Sealed Buoyancy Mini-Bars */}
       <div style={{ marginTop: 4, display: "flex", flexDirection: "column", gap: 3 }}>
-        <div style={{ position: "relative", height: 5, background: "#142736" }}>
-          <div style={{ width: `${structPct}%`, height: "100%", background: "#36E2C0" }} />
+        <div style={{ position: "relative", height: 5, background: "var(--eu-bg)" }}>
+          <div style={{ width: `${structPct}%`, height: "100%", background: "var(--eu-mint)" }} />
         </div>
         <div
-          style={{ position: "relative", height: 5, background: "#142736", display: "flex" }}
+          style={{ position: "relative", height: 5, background: "var(--eu-bg)", display: "flex" }}
           data-hint-title={dict.buoyancyLabel}
           data-hint={`${Math.round(ship.buoyancy)} / ${Math.round(effMaxBuoy)} (${dict.sealedLossLabel}: ${Math.round(sealedLoss)})`}
           data-hint-pos="top"
         >
-          <div style={{ width: `${buoyPct}%`, height: "100%", background: "#38BDF8" }} />
+          <div style={{ width: `${buoyPct}%`, height: "100%", background: "var(--eu-blue)" }} />
           {sealedPct > 0 && (
             <div
               style={{
                 marginLeft: "auto",
                 width: `${sealedPct}%`,
                 height: "100%",
-                background: "#6B7280",
+                background: "var(--eu-muted)",
               }}
             />
           )}
@@ -485,10 +489,10 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
   return (
     <div
       className="pixel-hull-card"
-      style={{ borderColor: "#9E2A2B", background: "#1D1315", marginBottom: 10 }}
+      style={{ borderColor: "var(--eu-alert)", background: "var(--eu-surface)", marginBottom: 10 }}
     >
       <div className="between" style={{ marginBottom: 4, gap: 4 }}>
-        <span style={{ fontSize: 10.5, fontWeight: 700, color: "#FCA5A5" }}>
+        <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--eu-alert-ink)" }}>
           {dict.opticalReconTitle} · {hullName} #{enemy.id}
         </span>
         {onClose && (
@@ -513,7 +517,11 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
           const zKey = ZONE_KEYS[zIdx];
           const app = zoneAppearances[zIdx] ?? "Intact";
           const bg =
-            app === "Charred" ? "#291818" : app === "Damaged" ? "#7C2D12" : "#2D1E21";
+            app === "Charred"
+              ? "var(--eu-alert-lift)"
+              : app === "Damaged"
+                ? "var(--eu-accent-soft)"
+                : "var(--eu-surface-2)";
           return (
             <div
               key={zKey}
@@ -523,8 +531,8 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
                 padding: "2px 1px",
                 textAlign: "center",
                 background: bg,
-                color: app === "Intact" ? "#E5D2D2" : "#FDE68A",
-                border: "1px solid #5C2626",
+                color: app === "Intact" ? "var(--eu-ink)" : "var(--eu-warn-ink)",
+                border: "1px solid var(--eu-alert)",
               }}
             >
               <div>{dict.hullZonesShort[zKey]}</div>
@@ -552,10 +560,10 @@ export const EnemyOpticalRecognitionCard: React.FC<EnemyOpticalRecognitionCardPr
           </span>
         )}
         {!enemy.heavy_draft && !fireZones.some(Boolean) && destroyedLabels.length === 0 && (
-          <span style={{ fontSize: 9.5, color: "#D1BABA" }}>{dict.opticalNoExtraSigns}</span>
+          <span style={{ fontSize: 9.5, color: "var(--eu-muted)" }}>{dict.opticalNoExtraSigns}</span>
         )}
       </div>
-      <div style={{ fontSize: 9, color: "#A99393", marginTop: 3 }}>{dict.opticalFowNotice}</div>
+      <div style={{ fontSize: 9, color: "var(--eu-muted)", marginTop: 3 }}>{dict.opticalFowNotice}</div>
     </div>
   );
 };

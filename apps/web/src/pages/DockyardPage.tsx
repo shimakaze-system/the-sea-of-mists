@@ -413,7 +413,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
           </div>
         </div>
         {!fleetValidation.ok && fleetValidation.message && (
-          <div style={{ color: "#8E2A2A", fontSize: 12, marginTop: 8 }}>
+          <div style={{ color: "var(--eu-alert-ink)", fontSize: 12, marginTop: 8 }}>
             {translateError(dict, fleetValidation.message)}
           </div>
         )}
@@ -441,8 +441,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   className="between"
                   style={{
                     padding: "6px 10px",
-                    border: `2px solid ${idx === selectedIdx ? "#A67C2E" : "#CBD7DF"}`,
-                    background: idx === selectedIdx ? "#FFF9EA" : "#FFFFFF",
+                    border: `1px solid ${idx === selectedIdx ? "var(--eu-accent)" : "var(--eu-border-soft)"}`,
+                    background: idx === selectedIdx ? "var(--eu-accent-soft)" : "var(--eu-surface-2)",
+                    boxShadow: idx === selectedIdx ? "var(--eu-glow)" : undefined,
+                    color: "var(--eu-ink)",
                     cursor: "pointer",
                   }}
                 >
@@ -484,7 +486,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
           </div>
 
           {selectedShip && selectedHull && selectedRedline && (
-            <div style={{ borderTop: "2px solid #E5EDF2", paddingTop: 12 }}>
+            <div style={{ borderTop: "1px solid var(--eu-border-soft)", paddingTop: 12 }}>
               <ShipPixelPortrait
                 hull={selectedHull}
                 variant="plate"
@@ -495,8 +497,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               {/* Dual Budget Bars: Displacement + Ship TP */}
               <div
                 style={{
-                  background: "#F4F7FA",
-                  border: "1px solid #CBD7DF",
+                  background: "var(--eu-surface-2)",
+                  border: "1px solid var(--eu-border-soft)",
                   padding: "8px 10px",
                   marginTop: 8,
                   marginBottom: 10,
@@ -533,7 +535,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   style={{
                     position: "relative",
                     height: 10,
-                    background: "#DCE5EC",
+                    background: "var(--eu-bg)",
+                    border: "1px solid var(--eu-border-soft)",
                     overflow: "hidden",
                     marginBottom: 6,
                   }}
@@ -544,10 +547,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       height: "100%",
                       background:
                         dispBand === "exceeded"
-                          ? "#9E2A2B"
+                          ? "var(--eu-alert)"
                           : dispBand === "overweight"
-                            ? "#D48C28"
-                            : "#2B6247",
+                            ? "var(--eu-accent)"
+                            : "var(--eu-mint)",
                       transition: "width 120ms ease",
                     }}
                   />
@@ -558,11 +561,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       bottom: 0,
                       left: `${owMarkerPct}%`,
                       width: 2,
-                      background: "#1B2E3E",
+                      background: "var(--eu-ink)",
                     }}
                   />
                 </div>
-                <div className="between" style={{ fontSize: 11, color: "#4A6572" }}>
+                <div className="between" style={{ fontSize: 11, color: "var(--eu-muted)" }}>
                   <span>
                     {dict.stdTonnageLabel}: {stdTons.toLocaleString()}t · {dict.owThresholdLabel}:{" "}
                     {owTons.toLocaleString()}t
@@ -770,8 +773,8 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 return (
                   <div
                     style={{
-                      border: "1px solid #CBD7DF",
-                      background: "#F4F7FA",
+                      border: "1px solid var(--eu-border-soft)",
+                      background: "var(--eu-surface-2)",
                       padding: "8px 10px",
                       marginBottom: 10,
                     }}
@@ -1064,15 +1067,21 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       height: 18,
                       background:
                         r.zone === "immune"
-                          ? "#2B6247"
+                          ? "var(--eu-mint-soft)"
                           : r.zone === "deck_pen"
-                            ? "#A67C2E"
-                            : "#8E2A2A",
-                      color: "#FBF6EC",
+                            ? "var(--eu-accent-soft)"
+                            : "var(--eu-alert-soft)",
+                      border:
+                        r.zone === "immune"
+                          ? "1px solid var(--eu-mint)"
+                          : r.zone === "deck_pen"
+                            ? "1px solid var(--eu-accent)"
+                            : "1px solid var(--eu-alert)",
+                      color: "var(--eu-ink)",
                       fontSize: 9,
                       display: "grid",
                       placeItems: "center",
-                      fontFamily: "monospace",
+                      fontFamily: "var(--eva-mono)",
                     }}
                   >
                     {r.range_hex}
@@ -1209,7 +1218,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               <div
                 key={bp.id}
                 className="between"
-                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}
+                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid var(--eu-border-soft)", background: "var(--eu-surface-2)" }}
               >
                 <span>
                   <strong>{bp.name}</strong> ({bp.tp_budget} TP)
@@ -1259,7 +1268,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             </button>
           </div>
           {(!user || user.is_guest) && (
-            <div style={{ fontSize: 12, color: "#4A6572", marginBottom: 8 }}>
+            <div style={{ fontSize: 12, color: "var(--eu-muted)", marginBottom: 8 }}>
               {dict.cloudPasskeyHint}
             </div>
           )}
@@ -1276,12 +1285,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
               <div
                 key={bp.id}
                 className="between"
-                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid #CBD7DF" }}
+                style={{ fontSize: 12, padding: "4px 6px", border: "1px solid var(--eu-border-soft)", background: "var(--eu-surface-2)" }}
               >
                 <span>
                   <strong>{bp.name}</strong>{" "}
                   <span className="mono badge badge-fog">{bp.share_code}</span>{" "}
-                  <span style={{ color: "#4A6572" }}>
+                  <span style={{ color: "var(--eu-muted)" }}>
                     {bp.total_tp}/{bp.tp_budget} TP · {bp.owner_name}
                   </span>
                 </span>

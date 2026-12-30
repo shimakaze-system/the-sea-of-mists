@@ -391,6 +391,30 @@ export interface TimeScheduleDef {
   id: string;
 }
 
+export type TurnTimerId = "fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited";
+
+export interface TurnTimerPreset {
+  id: TurnTimerId;
+  planning_ms: number | null;
+  interrupt_ms: number | null;
+}
+
+export const TURN_TIMER_IDS: readonly TurnTimerId[] = [
+  "fast_45",
+  "standard_90",
+  "relaxed_180",
+  "long_300",
+  "unlimited",
+] as const;
+
+export const TURN_TIMER_PRESETS: Record<TurnTimerId, TurnTimerPreset> = {
+  fast_45: { id: "fast_45", planning_ms: 45_000, interrupt_ms: 15_000 },
+  standard_90: { id: "standard_90", planning_ms: 90_000, interrupt_ms: 20_000 },
+  relaxed_180: { id: "relaxed_180", planning_ms: 180_000, interrupt_ms: 35_000 },
+  long_300: { id: "long_300", planning_ms: 300_000, interrupt_ms: 45_000 },
+  unlimited: { id: "unlimited", planning_ms: null, interrupt_ms: null },
+};
+
 export interface ForecastTurnView {
   turn: number;
   time_of_day: TimeOfDay;
@@ -1012,6 +1036,7 @@ export interface RoomSummary {
   scenario_id: string;
   map_id?: string;
   time_schedule_id?: string;
+  turn_timer_id?: TurnTimerId;
   tp_budget: number;
   is_ranked: boolean;
   has_password: boolean;
@@ -1106,6 +1131,7 @@ export type RoomToClientMsg =
       scenario_id: string;
       map_id?: string;
       time_schedule_id?: string;
+      turn_timer_id?: TurnTimerId;
       tp_budget: number;
       is_ranked: boolean;
       invite_code: string;
@@ -1132,7 +1158,7 @@ export type RoomToClientMsg =
       type: "planning_ready";
       turn: number;
       view: PlayerView;
-      deadline_ms: number;
+      deadline_ms: number | null;
     }
   | {
       type: "match_finished";

@@ -37,6 +37,7 @@ import {
 } from "./hexMath";
 import { PALETTE } from "./palette";
 import { defaultPixelAtlas, type SpriteAtlasProvider } from "./pixelAtlas";
+import { EVA_CANVAS_SKINS, type EvaTheme } from "../lib/evaTheme";
 import { useDraggable } from "../lib/useDraggable";
 import {
   canMountFireDir12,
@@ -268,6 +269,7 @@ export interface HexCanvasProps {
   zoomInHint?: string;
   zoomOutHint?: string;
   zoomFitHint?: string;
+  evaTheme?: EvaTheme;
   atlas?: SpriteAtlasProvider;
   interactionMode?: CanvasInteractionMode;
   reachableMoves?: ReachableMoveOption[];
@@ -468,6 +470,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   zoomInHint,
   zoomOutHint,
   zoomFitHint,
+  evaTheme = "original",
   atlas = defaultPixelAtlas,
   interactionMode = "view",
   reachableMoves = [],
@@ -504,6 +507,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   onCancelAimMode,
   onClickHex,
 }) => {
+  const skin = EVA_CANVAS_SKINS[evaTheme];
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapDragRef = useRef(false);
@@ -1063,12 +1067,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     const isNightView = weather === "Night" || timeOfDay === "Night";
     const isTwilightView = !isNightView && timeOfDay === "Twilight";
     ctx.fillStyle = isNightView
-      ? "#0A1522"
+      ? skin.seaNight
       : isTwilightView
-        ? "#162A3E"
+        ? skin.seaTwilight
         : weather === "DenseFog"
-          ? "#263F52"
-          : PALETTE.seaDeep;
+          ? skin.seaFog
+          : skin.seaDay;
     ctx.fillRect(0, 0, size.width, size.height);
 
     const effR = HEX_RADIUS * zoom;
@@ -1117,15 +1121,15 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         (e) => (!isFullShip(e) || (e.alive && !e.disengaged)) && hexDistance(e.pos, obj) <= 4,
       );
       if (hasBlue && !hasRed) {
-        return { fill: "rgba(56, 178, 224, 0.06)", stroke: "rgba(92, 206, 244, 0.58)" };
+        return { fill: "rgba(94, 227, 155, 0.06)", stroke: skin.mint };
       }
       if (hasRed && !hasBlue) {
-        return { fill: "rgba(218, 72, 72, 0.06)", stroke: "rgba(240, 108, 108, 0.58)" };
+        return { fill: "rgba(227, 28, 24, 0.08)", stroke: skin.alert };
       }
       if (hasBlue && hasRed) {
-        return { fill: "rgba(224, 168, 56, 0.07)", stroke: "rgba(244, 202, 102, 0.72)" };
+        return { fill: "rgba(240, 135, 36, 0.08)", stroke: skin.accentBright };
       }
-      return { fill: "rgba(201, 161, 74, 0.03)", stroke: "rgba(201, 161, 74, 0.44)" };
+      return { fill: "rgba(240, 135, 36, 0.03)", stroke: skin.accent };
     };
 
     const isExtractionMode =
@@ -1149,10 +1153,10 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.closePath();
 
         if (terrainKind === "DeepWater") {
-          ctx.fillStyle = (col + row) % 2 === 0 ? "rgba(27,52,75,0.45)" : "rgba(20,39,56,0.45)";
+          ctx.fillStyle = (col + row) % 2 === 0 ? skin.cellEven : skin.cellOdd;
           ctx.fill();
           if (shelfSet.has(key)) {
-            ctx.fillStyle = "rgba(56, 134, 148, 0.24)";
+            ctx.fillStyle = skin.shelfFill;
             ctx.fill();
           }
         } else {
@@ -1177,9 +1181,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
 
         if (objectiveSet.has(key)) {
-          ctx.fillStyle = "rgba(166, 124, 46, 0.25)";
+          ctx.fillStyle = "rgba(240, 135, 36, 0.18)";
           ctx.fill();
-          ctx.strokeStyle = PALETTE.brassLight;
+          ctx.strokeStyle = skin.accent;
           ctx.lineWidth = 2;
           ctx.stroke();
         } else if (terrainKind === "Shoal") {
@@ -1208,7 +1212,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ctx.lineWidth = 1.2;
           ctx.stroke();
         } else {
-          ctx.strokeStyle = "rgba(74, 101, 114, 0.36)";
+          ctx.strokeStyle = skin.gridStroke;
           ctx.lineWidth = 1;
           ctx.stroke();
         }
@@ -1255,9 +1259,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
         if (interactionMode === "move" && reachableDestSet.has(key)) {
           const isHot = key === hoveredDestKey;
-          ctx.fillStyle = isHot ? "rgba(201, 161, 74, 0.42)" : "rgba(63, 180, 145, 0.26)";
+          ctx.fillStyle = isHot ? "rgba(240, 135, 36, 0.34)" : "rgba(94, 227, 155, 0.22)";
           ctx.fill();
-          ctx.strokeStyle = isHot ? "#FFE28A" : "#62E0B6";
+          ctx.strokeStyle = isHot ? skin.accentBright : skin.mint;
           ctx.lineWidth = isHot ? 2.5 : 1.6;
           ctx.stroke();
         }
@@ -1305,7 +1309,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
 
       // Center crosshair
-      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.strokeStyle = skin.accent;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(cx - 8, cy);
@@ -1387,8 +1391,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     // 4-edge naval chart coordinate axes (A.. across top/bottom, 01.. along left/right)
     if (effR >= 8) {
       ctx.save();
-      ctx.font = `${effR >= 16 ? 10 : 8}px monospace`;
-      ctx.fillStyle = "rgba(214, 224, 210, 0.68)";
+      ctx.font = `bold ${effR >= 16 ? 10 : 8}px "Share Tech Mono", monospace`;
+      ctx.fillStyle = skin.axisText;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const colStep = effR < 12 ? 2 : 1;
@@ -2833,11 +2837,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       if (isSelected) {
-        ctx.strokeStyle = PALETTE.brassLight;
+        ctx.strokeStyle = skin.accent;
         ctx.lineWidth = 2;
         ctx.strokeRect(sx - spriteSize / 2 - 2, sy - spriteSize / 2 - 2, spriteSize + 4, spriteSize + 4);
       } else if (isTarget) {
-        ctx.strokeStyle = PALETTE.crimsonLight;
+        ctx.strokeStyle = skin.alert;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(sx, sy, spriteSize / 2 + 2, 0, Math.PI * 2);
@@ -2855,7 +2859,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       }
 
       if (isFlagship) {
-        ctx.fillStyle = PALETTE.brassLight;
+        ctx.fillStyle = skin.accentBright;
         ctx.fillRect(sx - 2, sy - spriteSize / 2 - 7, 4, 4);
       }
 
@@ -2868,18 +2872,21 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       if (hpFrac !== null) {
         const bw = 26;
-        ctx.fillStyle = PALETTE.ink;
+        ctx.fillStyle = "#060405";
         ctx.fillRect(sx - bw / 2, sy + spriteSize / 2 - 1, bw, 4);
-        ctx.fillStyle = hpFrac > 0.5 ? PALETTE.greenLight : hpFrac > 0.25 ? PALETTE.brassLight : PALETTE.crimsonLight;
+        ctx.fillStyle = hpFrac > 0.5 ? skin.mint : hpFrac > 0.25 ? skin.accent : skin.alert;
         ctx.fillRect(sx - bw / 2 + 1, sy + spriteSize / 2, Math.max(0, Math.round((bw - 2) * hpFrac)), 2);
       }
 
-      ctx.font = "bold 10px monospace";
+      ctx.font = 'bold 10px "Share Tech Mono", monospace';
       ctx.textAlign = "center";
-      ctx.fillStyle = "rgba(17,35,51,0.85)";
-      const tw = ctx.measureText(label).width + 4;
+      ctx.fillStyle = skin.panelBg;
+      const tw = ctx.measureText(label).width + 6;
       ctx.fillRect(sx - tw / 2, sy + spriteSize / 2 + 5, tw, 12);
-      ctx.fillStyle = faction === "blue" ? PALETTE.fog : faction === "red" ? "#FFD6D6" : PALETTE.cream;
+      ctx.strokeStyle = faction === "blue" ? skin.blue : faction === "red" ? skin.alert : skin.accent;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx - tw / 2, sy + spriteSize / 2 + 5, tw, 12);
+      ctx.fillStyle = faction === "blue" ? skin.ink : faction === "red" ? "#ffd6d6" : skin.accentBright;
       ctx.fillText(label, sx, sy + spriteSize / 2 + 14);
       void id;
     };
@@ -3411,21 +3418,21 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
     }
 
-    // Top-right corner Wind Compass Rose (pixel-styled brass bezel + 3-bar strength gauge)
+    // Top-right corner Wind Compass Rose (EVA-UI instrument bezel + 3-bar strength gauge)
     if (size.width >= 260 && size.height >= 200) {
       const rcx = size.width - 44;
       const rcy = 48;
       const rad = 24;
       ctx.save();
-      ctx.fillStyle = "rgba(12, 26, 39, 0.84)";
-      ctx.strokeStyle = PALETTE.brassLight;
+      ctx.fillStyle = skin.panelBg;
+      ctx.strokeStyle = skin.accent;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(rcx, rcy, rad, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(201, 161, 74, 0.35)";
+      ctx.strokeStyle = skin.gridStroke;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(rcx - rad + 5, rcy);
@@ -3434,8 +3441,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.lineTo(rcx, rcy + rad - 5);
       ctx.stroke();
 
-      ctx.font = "bold 9px monospace";
-      ctx.fillStyle = PALETTE.cream;
+      ctx.font = 'bold 9px "Share Tech Mono", monospace';
+      ctx.fillStyle = skin.ink;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText("N", rcx, rcy - rad + 8);
@@ -3445,25 +3452,25 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       const ay = rcy + Math.sin(wa) * (rad - 8);
       const bx = rcx - Math.cos(wa) * 10;
       const by = rcy - Math.sin(wa) * 10;
-      ctx.strokeStyle = "#7CE8FF";
+      ctx.strokeStyle = skin.mint;
       ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.moveTo(bx, by);
       ctx.lineTo(ax, ay);
       ctx.stroke();
-      drawArrowHead(ctx, ax, ay, wa, 7, "#FFE28A");
+      drawArrowHead(ctx, ax, ay, wa, 7, skin.accentBright);
 
       // Strength bars (1..3) below compass
       const clampedStr = Math.max(1, Math.min(3, Math.round(windStrength)));
       const barY = rcy + rad + 6;
-      ctx.fillStyle = "rgba(12, 26, 39, 0.82)";
+      ctx.fillStyle = skin.panelBg;
       ctx.fillRect(rcx - 24, barY - 2, 48, 12);
       for (let b = 0; b < 3; b++) {
-        ctx.fillStyle = b < clampedStr ? PALETTE.brassLight : "rgba(183, 203, 216, 0.25)";
+        ctx.fillStyle = b < clampedStr ? skin.accent : "rgba(255, 255, 255, 0.14)";
         ctx.fillRect(rcx - 19 + b * 14, barY + 1, 10, 6);
       }
-      ctx.font = "bold 8px monospace";
-      ctx.fillStyle = "#B7CBD8";
+      ctx.font = 'bold 8px "Share Tech Mono", monospace';
+      ctx.fillStyle = skin.axisText;
       ctx.fillText(windCompassLabel, rcx, barY + 17);
       ctx.restore();
     }
@@ -3518,6 +3525,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     selectedShipSecondaryRangeHex,
     weather,
     atlas,
+    evaTheme,
+    skin,
     mapBounds.cx,
     mapBounds.cy,
     interactionMode,
@@ -3561,7 +3570,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     mc.width = MINIMAP_W;
     mc.height = MINIMAP_H;
     mctx.imageSmoothingEnabled = false;
-    mctx.fillStyle = timeOfDay === "Night" || weather === "Night" ? "#08121d" : "#11283b";
+    mctx.fillStyle = timeOfDay === "Night" || weather === "Night" ? skin.minimapNight : skin.minimapDay;
     mctx.fillRect(0, 0, MINIMAP_W, MINIMAP_H);
 
     const toMini = (h: Hex): [number, number] => {
@@ -3594,7 +3603,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     // Objectives
     for (const obj of objectiveHexes) {
       const [mx, my] = toMini(obj);
-      mctx.fillStyle = PALETTE.brassLight;
+      mctx.fillStyle = skin.accent;
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 5, 5);
     }
 
@@ -3602,13 +3611,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     for (const s of friendlyShips) {
       if (!s.alive || s.disengaged) continue;
       const [mx, my] = toMini(s.pos);
-      mctx.fillStyle = s.id === selectedShipId ? "#ffe28a" : "#5ce1ff";
+      mctx.fillStyle = s.id === selectedShipId ? skin.accentBright : skin.mint;
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
     }
     for (const e of enemyShips) {
       if (isFullShip(e) && (!e.alive || e.disengaged)) continue;
       const [mx, my] = toMini(e.pos);
-      mctx.fillStyle = "#ff5a52";
+      mctx.fillStyle = skin.alert;
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
     }
 
@@ -3619,7 +3628,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     const vy1 = ((tl.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
     const vx2 = ((br.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
     const vy2 = ((br.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
-    mctx.strokeStyle = "#fbf6ec";
+    mctx.strokeStyle = skin.accent;
     mctx.lineWidth = 1;
     mctx.strokeRect(
       Math.max(1, vx1),
@@ -3642,6 +3651,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     selectedShipId,
     timeOfDay,
     weather,
+    evaTheme,
+    skin,
     zoom,
     pan,
     size,

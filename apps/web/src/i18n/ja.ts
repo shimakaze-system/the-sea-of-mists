@@ -875,6 +875,7 @@ export const ja: TranslationDict = {
     createRoom: "オンライン対戦ルームを作成します。",
     joinByCode: "招待コードを入力してルームに参加します。",
     tutorialStart: "全10章のインタラクティブチュートリアルを開始します。",
+    evaThemeSwitch: "EVA 戦術コンソール配色を切替（ORIG 1995 琥珀／MOD 現代戦術／MONO 単色）。",
   },
   mapPresetHints: {
     random: "5種類の180°対称海図からランダム選出（ランク戦はフィヨルド除外）。",
@@ -1287,4 +1288,27 @@ export const ja: TranslationDict = {
   illumAimOutOfRange: "照明弾の射程外（{dist}/{range}）",
   stickyFooterReady: "指示済み艦艇：{ordered}/{total}",
   stickyFooterInterrupt: "緊急対応中 · 残 {cp} CP",
+  turnTimerLabel: "ターン制限時間",
+  turnTimers: {
+    fast_45: "高速（計画 45秒／割込 15秒）",
+    standard_90: "標準（計画 90秒／割込 20秒）",
+    relaxed_180: "余裕（計画 180秒／割込 35秒）",
+    long_300: "長考（計画 300秒／割込 45秒）",
+    unlimited: "無制限（カジュアル専用）",
+  },
+  turnTimerShort: {
+    fast_45: "45s/15s",
+    standard_90: "90s/20s",
+    relaxed_180: "180s/35s",
+    long_300: "300s/45s",
+    unlimited: "∞ 無制限",
+  },
+  turnTimerHints: {
+    fast_45: "高速戦：計画フェーズ45秒、緊急割込15秒。",
+    standard_90: "標準制限：計画フェーズ90秒、緊急割込20秒（ランク戦固定）。",
+    relaxed_180: "余裕設定：計画フェーズ180秒、緊急割込35秒。",
+    long_300: "長考設定：計画フェーズ300秒、緊急割込45秒。",
+    unlimited: "ターン・緊急割込の時間切れ自動提出を無効化（切断猶予は有効）。",
+  },
+  turnTimerUnlimitedHud: "∞ 無制限",
 };

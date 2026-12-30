@@ -1,15 +1,17 @@
 import { DurableObject } from "cloudflare:workers";
-import type {
-  ClientToRoomMsg,
-  EmergencyOrder,
-  PlayerView,
-  ReplayArchive,
-  ReplayCommandEntry,
-  RoomMemberState,
-  RoomSummary,
-  RoomToClientMsg,
-  ShipBlueprintConfig,
-  TurnOrders,
+import {
+  TURN_TIMER_PRESETS,
+  type ClientToRoomMsg,
+  type EmergencyOrder,
+  type PlayerView,
+  type ReplayArchive,
+  type ReplayCommandEntry,
+  type RoomMemberState,
+  type RoomSummary,
+  type RoomToClientMsg,
+  type ShipBlueprintConfig,
+  type TurnOrders,
+  type TurnTimerId,
 } from "@som/protocol";
 import type { Env } from "../env";
 import { hashRoomPassword, verifyRoomPassword } from "../security";
@@ -22,6 +24,7 @@ import {
   randomCode,
   randomId,
   randomSeedString,
+  resolveRoomTurnTimerId,
   safeDecodeURIComponent,
 } from "../util";
 import { ensureWasm, validateFleet, WasmBattleEngine } from "../wasm";
@@ -33,8 +36,6 @@ import {
   isExpired,
 } from "../timeouts";
 
-const PLANNING_TIMEOUT_MS = 90_000;
-const INTERRUPT_TIMEOUT_MS = 20_000;
 const DISCONNECT_GRACE_MS = 60_000;
 
 interface MemberMeta {
@@ -56,6 +57,7 @@ interface RoomMeta {
   scenario_id: string;
   map_id?: string;
   time_schedule_id?: string;
+  turn_timer_id?: TurnTimerId;
   tp_budget: number;
   is_ranked: boolean;
   is_public: boolean;
@@ -236,6 +238,12 @@ export class BattleRoomDO extends DurableObject<Env> {
     }
   }
 
+  private getPhaseTimeouts(): { planningMs: number | null; interruptMs: number | null } {
+    const timerId = resolveRoomTurnTimerId(this.meta?.turn_timer_id, Boolean(this.meta?.is_ranked));
+    const preset = TURN_TIMER_PRESETS[timerId];
+    return { planningMs: preset.planning_ms, interruptMs: preset.interrupt_ms };
+  }
+
   private async notifyLobby(): Promise<void> {
     if (!this.meta || (!this.meta.is_public && !this.meta.host_user_id)) return;
     const lobby = this.env.LOBBY.get(this.env.LOBBY.idFromName("global"));
@@ -253,6 +261,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       scenario_id: this.meta.scenario_id,
       map_id: this.meta.map_id ?? "random",
       time_schedule_id: this.meta.time_schedule_id ?? "default",
+      turn_timer_id: resolveRoomTurnTimerId(this.meta.turn_timer_id, this.meta.is_ranked),
       tp_budget: this.meta.tp_budget,
       is_ranked: this.meta.is_ranked,
       has_password: Boolean(this.meta.password_hash),
@@ -320,6 +329,8 @@ export class BattleRoomDO extends DurableObject<Env> {
     if (deadlines.length > 0) {
       const earliest = Math.min(...deadlines);
       await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, earliest));
+    } else {
+      await this.ctx.storage.deleteAlarm().catch(() => {});
     }
   }
 
@@ -364,6 +375,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       scenario_id: meta.scenario_id,
       map_id: meta.map_id ?? "random",
       time_schedule_id: meta.time_schedule_id ?? "default",
+      turn_timer_id: resolveRoomTurnTimerId(meta.turn_timer_id, meta.is_ranked),
       tp_budget: meta.tp_budget,
       is_ranked: meta.is_ranked,
       invite_code: meta.invite_code,
@@ -426,7 +438,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         type: "planning_ready",
         turn,
         view: views[side],
-        deadline_ms: this.meta.phase_deadline_ms ?? Date.now() + PLANNING_TIMEOUT_MS,
+        deadline_ms: this.meta.phase_deadline_ms,
       });
     }
   }
@@ -453,9 +465,10 @@ export class BattleRoomDO extends DurableObject<Env> {
       this.meta.map_id ?? "random",
       this.meta.time_schedule_id ?? "default",
     );
+    const { planningMs } = this.getPhaseTimeouts();
     this.meta.status = "active";
     this.meta.phase_kind = "planning";
-    this.meta.phase_deadline_ms = Date.now() + PLANNING_TIMEOUT_MS;
+    this.meta.phase_deadline_ms = planningMs !== null ? Date.now() + planningMs : null;
     this.meta.pending_turn_sides = [true, true];
     this.meta.pending_interrupt_sides = [false, false];
     this.meta.current_pulse = 0;
@@ -675,10 +688,11 @@ export class BattleRoomDO extends DurableObject<Env> {
 
       if (typeof info.phase === "object" && "InterruptPause" in info.phase) {
         const pending = info.phase.InterruptPause.pending_sides;
+        const { interruptMs } = this.getPhaseTimeouts();
         this.meta.phase_kind = "interrupt";
         this.meta.pending_interrupt_sides = [pending[0], pending[1]];
         this.meta.current_pulse = info.phase.InterruptPause.pulse;
-        this.meta.phase_deadline_ms = Date.now() + INTERRUPT_TIMEOUT_MS;
+        this.meta.phase_deadline_ms = interruptMs !== null ? Date.now() + interruptMs : null;
         this.saveSnapshot(info.turn);
         this.saveMeta();
         // Ch.02 anti-leak: mask the side that did NOT trigger an interrupt!
@@ -703,11 +717,12 @@ export class BattleRoomDO extends DurableObject<Env> {
       }
 
       if (info.phase === "Planning") {
+        const { planningMs } = this.getPhaseTimeouts();
         this.meta.phase_kind = "planning";
         this.meta.pending_turn_sides = [true, true];
         this.meta.pending_interrupt_sides = [false, false];
         this.meta.current_pulse = 0;
-        this.meta.phase_deadline_ms = Date.now() + PLANNING_TIMEOUT_MS;
+        this.meta.phase_deadline_ms = planningMs !== null ? Date.now() + planningMs : null;
         this.saveSnapshot(info.turn);
         this.saveMeta();
         this.broadcastPlanningReady(info.turn);
@@ -799,6 +814,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         scenario_id?: string;
         map_id?: string;
         time_schedule_id?: string;
+        turn_timer_id?: string;
         tp_budget?: number;
         is_ranked?: boolean;
         invite_code?: string;
@@ -850,6 +866,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         scenario_id: body.scenario_id ?? "meeting",
         map_id: body.map_id ?? "random",
         time_schedule_id: body.time_schedule_id ?? "default",
+        turn_timer_id: resolveRoomTurnTimerId(body.turn_timer_id, Boolean(body.is_ranked)),
         tp_budget: body.tp_budget ?? 1000,
         is_ranked: Boolean(body.is_ranked),
         is_public: body.is_public !== false && !body.preassigned,
@@ -898,6 +915,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         room_id: this.meta.room_id,
         title: this.meta.title,
         scenario_id: this.meta.scenario_id,
+        turn_timer_id: resolveRoomTurnTimerId(this.meta.turn_timer_id, this.meta.is_ranked),
         tp_budget: this.meta.tp_budget,
         is_ranked: this.meta.is_ranked,
         has_password: Boolean(this.meta.password_hash),

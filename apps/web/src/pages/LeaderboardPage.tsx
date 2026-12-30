@@ -67,7 +67,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
               ))}
               {players.length === 0 && (
                 <tr>
-                  <td colSpan={4} style={{ textAlign: "center", color: "#4A6572" }}>
+                  <td colSpan={4} style={{ textAlign: "center", color: "var(--eu-muted)" }}>
                     —
                   </td>
                 </tr>
@@ -144,7 +144,7 @@ export const LeaderboardPage: React.FC<LeaderboardPageProps> = ({
                 ))}
                 {matches.length === 0 && (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: "center", color: "#4A6572" }}>
+                    <td colSpan={5} style={{ textAlign: "center", color: "var(--eu-muted)" }}>
                       —
                     </td>
                   </tr>

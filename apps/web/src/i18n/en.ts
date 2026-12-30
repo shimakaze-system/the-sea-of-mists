@@ -875,6 +875,7 @@ export const en: TranslationDict = {
     createRoom: "Create an online match room (public/private, password, or ranked).",
     joinByCode: "Enter an invite code to join a friend's room.",
     tutorialStart: "Start the 10-chapter interactive tutorial.",
+    evaThemeSwitch: "Switch EVA tactical console theme (ORIG 1995 Amber / MOD Modern / MONO Monochrome).",
   },
   mapPresetHints: {
     random: "Picks randomly from the 5 symmetric maps (ranked excludes Coastal Fjord).",
@@ -1287,4 +1288,27 @@ export const en: TranslationDict = {
   illumAimOutOfRange: "Out of star shell range ({dist}/{range})",
   stickyFooterReady: "Ordered ships: {ordered}/{total}",
   stickyFooterInterrupt: "Emergency ready · {cp} CP",
+  turnTimerLabel: "Turn Time Limit",
+  turnTimers: {
+    fast_45: "Fast (45s Plan / 15s Interrupt)",
+    standard_90: "Standard (90s Plan / 20s Interrupt)",
+    relaxed_180: "Relaxed (180s Plan / 35s Interrupt)",
+    long_300: "Long (300s Plan / 45s Interrupt)",
+    unlimited: "Unlimited (Casual only)",
+  },
+  turnTimerShort: {
+    fast_45: "45s/15s",
+    standard_90: "90s/20s",
+    relaxed_180: "180s/35s",
+    long_300: "300s/45s",
+    unlimited: "∞ Unlimited",
+  },
+  turnTimerHints: {
+    fast_45: "Fast pace: 45s planning and 15s emergency interrupt.",
+    standard_90: "Standard competitive clock: 90s planning and 20s interrupt (locked for Ranked).",
+    relaxed_180: "Relaxed clock: 180s planning and 35s emergency interrupt.",
+    long_300: "Deep-think clock: 300s planning and 45s emergency interrupt.",
+    unlimited: "Disables turn and interrupt auto-submit timers (disconnect grace still applies; casual only).",
+  },
+  turnTimerUnlimitedHud: "∞ Unlimited",
 };

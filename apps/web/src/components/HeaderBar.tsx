@@ -1,6 +1,7 @@
 import React from "react";
 import type { UserProfile } from "@som/protocol";
 import { LANG_OPTIONS, type LangCode, type TranslationDict } from "../i18n";
+import { EVA_THEMES, type EvaTheme } from "../lib/evaTheme";
 
 export type RouteView =
   | "lobby"
@@ -15,6 +16,8 @@ interface HeaderBarProps {
   dict: TranslationDict;
   lang: LangCode;
   onChangeLang: (lang: LangCode) => void;
+  evaTheme: EvaTheme;
+  onChangeEvaTheme: (theme: EvaTheme) => void;
   route: RouteView;
   onNavigate: (path: string) => void;
   user: UserProfile | null;
@@ -25,6 +28,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   dict,
   lang,
   onChangeLang,
+  evaTheme,
+  onChangeEvaTheme,
   route,
   onNavigate,
   user,
@@ -98,6 +103,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
       </nav>
 
       <div className="topbar-right">
+        <div
+          className="eva-theme-seg"
+          role="group"
+          aria-label="EVA-UI Theme"
+          data-hint-title="EVA-UI"
+          data-hint={dict.uiHints.evaThemeSwitch}
+          data-hint-pos="bottom"
+        >
+          {EVA_THEMES.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`eva-theme-btn${evaTheme === t.id ? " active" : ""}`}
+              aria-pressed={evaTheme === t.id}
+              onClick={() => onChangeEvaTheme(t.id)}
+            >
+              {t.shortLabel}
+            </button>
+          ))}
+        </div>
+
         <select
           aria-label="Language"
           className="select-inline"

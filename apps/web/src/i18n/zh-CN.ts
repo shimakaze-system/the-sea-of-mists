@@ -875,6 +875,7 @@ export const zhCN: TranslationDict = {
     createRoom: "创建联机对战房间（可设密码、公开／私人与排位模式）。",
     joinByCode: "输入好友分享的邀请码快速加入私人或公开房间。",
     tutorialStart: "立即进入 10 章互动教学关卡。",
+    evaThemeSwitch: "切换 EVA 战术控制台主题（ORIG 1995 琥珀原色／MOD 现代战术／MONO 单色磷光）。",
   },
   mapPresetHints: {
     random: "随机从 5 张 180° 对称海图中抽取（排位赛排除峡湾海域）。",
@@ -1287,4 +1288,27 @@ export const zhCN: TranslationDict = {
   illumAimOutOfRange: "超出照明弹最大射程（{dist}/{range} 格）",
   stickyFooterReady: "已下令舰艇：{ordered}/{total}",
   stickyFooterInterrupt: "紧急待命 · 剩余 {cp} CP",
+  turnTimerLabel: "回合思考限时",
+  turnTimers: {
+    fast_45: "快速（下令 45 秒／中断 15 秒）",
+    standard_90: "标准（下令 90 秒／中断 20 秒）",
+    relaxed_180: "充裕（下令 180 秒／中断 35 秒）",
+    long_300: "长考（下令 300 秒／中断 45 秒）",
+    unlimited: "不限时（仅休闲房）",
+  },
+  turnTimerShort: {
+    fast_45: "45s/15s",
+    standard_90: "90s/20s",
+    relaxed_180: "180s/35s",
+    long_300: "300s/45s",
+    unlimited: "∞ 不限时",
+  },
+  turnTimerHints: {
+    fast_45: "快节奏对抗：每回合下令 45 秒、紧急中断 15 秒。",
+    standard_90: "标准竞技时限：每回合下令 90 秒、紧急中断 20 秒（排位赛固定使用）。",
+    relaxed_180: "充裕推演时限：每回合下令 180 秒、紧急中断 35 秒。",
+    long_300: "深度长考时限：每回合下令 300 秒、紧急中断 45 秒。",
+    unlimited: "取消回合与紧急中断倒计时自动提交（断线保护仍生效；仅限休闲房）。",
+  },
+  turnTimerUnlimitedHud: "∞ 不限时",
 };

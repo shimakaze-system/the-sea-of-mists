@@ -349,7 +349,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
       <div className="page-container">
         <div className="card">
           <h2 className="card-title">{dict.campaignTitle}</h2>
-          <p style={{ color: "#4A6572" }}>{dict.campaignNoStage}</p>
+          <p style={{ color: "var(--eu-muted)" }}>{dict.campaignNoStage}</p>
         </div>
       </div>
     );
@@ -370,7 +370,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                 {dict.campaignSeriesProgressLabel}: {clearedCount} / {seriesStages.length}
               </span>
             </div>
-            <div style={{ fontSize: 12, color: "#4A6572", marginTop: 4 }}>
+            <div style={{ fontSize: 12, color: "var(--eu-muted)", marginTop: 4 }}>
               {dict.campaignSubtitle}
             </div>
           </div>
@@ -425,7 +425,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
               ))}
             </select>
             {selectedCampaign && (
-              <div style={{ fontSize: 12, color: "#4A6572", marginTop: 6 }}>
+              <div style={{ fontSize: 12, color: "var(--eu-muted)", marginTop: 6 }}>
                 {dict.campaigns[selectedCampaign.id]?.description ?? selectedCampaign.description}
               </div>
             )}
@@ -452,12 +452,13 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                   style={{
                     textAlign: "left",
                     padding: "10px 12px",
-                    borderRadius: 4,
+                    borderRadius: 0,
                     cursor: unlocked ? "pointer" : "not-allowed",
                     opacity: unlocked ? 1 : 0.62,
-                    border: isSelected ? "2px solid #C59B3B" : "1px solid #CBD7DF",
-                    background: isSelected ? "#FFF9EA" : unlocked ? "#FFFFFF" : "#EEF2F5",
-                    color: "#1B2E3E",
+                    border: isSelected ? "1px solid var(--eu-accent)" : "1px solid var(--eu-border-soft)",
+                    background: isSelected ? "var(--eu-accent-soft)" : unlocked ? "var(--eu-surface-2)" : "var(--eu-bg)",
+                    boxShadow: isSelected ? "var(--eu-glow)" : undefined,
+                    color: "var(--eu-ink)",
                   }}
                 >
                   <div className="between" style={{ gap: 6, marginBottom: 4 }}>
@@ -470,7 +471,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                       <span className="badge badge-fog">{dict.campaignLockedBadge}</span>
                     )}
                   </div>
-                  <div className="mono" style={{ fontSize: 11, color: "#4A6572" }}>
+                  <div className="mono" style={{ fontSize: 11, color: "var(--eu-muted)" }}>
                     {stage.blue_tp_budget} TP · {stage.initial_blue_fleet.length}{" "}
                     {dict.campaignShipsUnit}
                     {stage.rules.allow_add_ships
@@ -478,14 +479,14 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                       : ""}
                   </div>
                   {entry?.completed && (
-                    <div className="mono" style={{ fontSize: 11, color: "#2B6247", marginTop: 3 }}>
+                    <div className="mono" style={{ fontSize: 11, color: "var(--eu-mint)", marginTop: 3 }}>
                       {dict.campaignBestRecordLabel
                         .replace("{turns}", String(entry.best_turns))
                         .replace("{vp}", String(entry.best_vp))}
                     </div>
                   )}
                   {!unlocked && prereqNames && (
-                    <div style={{ fontSize: 11, color: "#8E2A2A", marginTop: 3 }}>
+                    <div style={{ fontSize: 11, color: "var(--eu-alert-ink)", marginTop: 3 }}>
                       {dict.campaignRequiresPrereq.replace("{stages}", prereqNames)}
                     </div>
                   )}
@@ -504,7 +505,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                 <h3 className="card-title" style={{ margin: 0, fontSize: 17 }}>
                   {dict.campaignStages[selectedStage.id]?.name ?? selectedStage.name}
                 </h3>
-                <div className="mono" style={{ fontSize: 11.5, color: "#4A6572", marginTop: 3 }}>
+                <div className="mono" style={{ fontSize: 11.5, color: "var(--eu-muted)", marginTop: 3 }}>
                   {scenarioDef
                     ? `${scenarioDef.map_width}×${scenarioDef.map_height} · ${scenarioDef.turn_limit} ${dict.turnLabel}`
                     : selectedStage.scenario_id}
@@ -550,20 +551,20 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
               </div>
             </div>
 
-            <p style={{ fontSize: 13, color: "#2D4250", margin: "0 0 10px 0", lineHeight: 1.55 }}>
+            <p style={{ fontSize: 13, color: "var(--eu-ink)", margin: "0 0 10px 0", lineHeight: 1.55 }}>
               {dict.campaignStages[selectedStage.id]?.briefing ?? selectedStage.briefing}
             </p>
 
             {/* Restrictions Summary Chips */}
             <div
               style={{
-                background: "#F4F7FA",
-                border: "1px solid #CBD7DF",
+                background: "var(--eu-surface-2)",
+                border: "1px solid var(--eu-border-soft)",
                 padding: "8px 10px",
-                borderRadius: 4,
+                borderRadius: 0,
               }}
             >
-              <div style={{ fontSize: 11.5, fontWeight: 700, color: "#1B2E3E", marginBottom: 6 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--eu-accent)", marginBottom: 6 }}>
                 {dict.campaignRulesTitle}
               </div>
               <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -691,10 +692,12 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     className="between"
                     style={{
                       padding: "7px 10px",
-                      borderRadius: 4,
+                      borderRadius: 0,
                       cursor: "pointer",
-                      border: idx === selectedIdx ? "2px solid #C59B3B" : "1px solid #CBD7DF",
-                      background: idx === selectedIdx ? "#FFF9EA" : "#FFFFFF",
+                      border: idx === selectedIdx ? "1px solid var(--eu-accent)" : "1px solid var(--eu-border-soft)",
+                      background: idx === selectedIdx ? "var(--eu-accent-soft)" : "var(--eu-surface-2)",
+                      boxShadow: idx === selectedIdx ? "var(--eu-glow)" : undefined,
+                      color: "var(--eu-ink)",
                     }}
                   >
                     <div className="row" style={{ gap: 8 }}>
@@ -714,7 +717,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                             <span className="badge badge-fog">{dict.campaignLockedFittingBadge}</span>
                           )}
                         </div>
-                        <div style={{ fontSize: 11, color: "#4A6572" }}>
+                        <div style={{ fontSize: 11, color: "var(--eu-muted)" }}>
                           {hull ? `${dict.hulls[hull.id] ?? hull.name} (${dict.shipClasses[hull.ship_class] ?? hull.ship_class})` : s.hull_id}
                         </div>
                       </div>
@@ -741,7 +744,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
             </div>
 
             {selectedShip && selectedHull && selectedRedline && (
-              <div style={{ borderTop: "2px solid #E5EDF2", paddingTop: 12 }}>
+              <div style={{ borderTop: "1px solid var(--eu-border-soft)", paddingTop: 12 }}>
                 <ShipPixelPortrait
                   hull={selectedHull}
                   variant="plate"
@@ -1053,15 +1056,20 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                             justifyContent: "space-between",
                             gap: 6,
                             padding: "6px 8px",
-                            borderRadius: 4,
-                            border: checked ? "1.5px solid #2B6247" : "1px solid #CBD7DF",
-                            background: checked
-                              ? "#EEF7F2"
+                            borderRadius: 0,
+                            border: checked
+                              ? "1px solid var(--eu-mint)"
                               : !perm.allowed
-                                ? "#FBECEC"
+                                ? "1px solid var(--eu-alert)"
+                                : "1px solid var(--eu-border-soft)",
+                            background: checked
+                              ? "var(--eu-mint-soft)"
+                              : !perm.allowed
+                                ? "var(--eu-alert-soft)"
                                 : disabled
-                                  ? "#F1F4F7"
-                                  : "#FFFFFF",
+                                  ? "var(--eu-bg)"
+                                  : "var(--eu-surface-2)",
+                            color: "var(--eu-ink)",
                             opacity: disabled && !checked ? 0.68 : 1,
                             fontSize: 12,
                             cursor: disabled ? "not-allowed" : "pointer",
@@ -1092,7 +1100,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                             {perm.allowed && !classOk && (
                               <span className="badge badge-fog">{dict.campaignClassMismatchBadge}</span>
                             )}
-                            <span className="mono" style={{ fontSize: 11, color: "#4A6572" }}>
+                            <span className="mono" style={{ fontSize: 11, color: "var(--eu-muted)" }}>
                               +{eq.tp_cost}TP
                             </span>
                           </span>

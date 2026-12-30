@@ -1,3 +1,4 @@
+import { TURN_TIMER_PRESETS } from "@som/protocol";
 import { describe, expect, it } from "vitest";
 import {
   MAX_WS_MESSAGE_BYTES,
@@ -10,7 +11,9 @@ import {
   isValidPvpScenario,
   isValidTimeScheduleId,
   isValidTpBudget,
+  isValidTurnTimerId,
   randomCode,
+  resolveRoomTurnTimerId,
   sha256Hex,
 } from "./util";
 
@@ -71,6 +74,47 @@ describe("worker utilities", () => {
     expect(isValidTimeScheduleId("dusk_to_night")).toBe(true);
     expect(isValidTimeScheduleId("midnight")).toBe(true);
     expect(isValidTimeScheduleId("noon_forever")).toBe(false);
+
+    expect(isValidTurnTimerId("fast_45")).toBe(true);
+    expect(isValidTurnTimerId("standard_90")).toBe(true);
+    expect(isValidTurnTimerId("relaxed_180")).toBe(true);
+    expect(isValidTurnTimerId("long_300")).toBe(true);
+    expect(isValidTurnTimerId("unlimited")).toBe(true);
+    expect(isValidTurnTimerId("blitz_1")).toBe(false);
+    expect(isValidTurnTimerId(45)).toBe(false);
+
+    expect(resolveRoomTurnTimerId("fast_45", false)).toBe("fast_45");
+    expect(resolveRoomTurnTimerId("unlimited", false)).toBe("unlimited");
+    expect(resolveRoomTurnTimerId("unlimited", true)).toBe("standard_90");
+    expect(resolveRoomTurnTimerId("fast_45", true)).toBe("standard_90");
+    expect(resolveRoomTurnTimerId("invalid", false)).toBe("standard_90");
+    expect(resolveRoomTurnTimerId(undefined, false)).toBe("standard_90");
+
+    expect(TURN_TIMER_PRESETS.fast_45).toEqual({
+      id: "fast_45",
+      planning_ms: 45_000,
+      interrupt_ms: 15_000,
+    });
+    expect(TURN_TIMER_PRESETS.standard_90).toEqual({
+      id: "standard_90",
+      planning_ms: 90_000,
+      interrupt_ms: 20_000,
+    });
+    expect(TURN_TIMER_PRESETS.relaxed_180).toEqual({
+      id: "relaxed_180",
+      planning_ms: 180_000,
+      interrupt_ms: 35_000,
+    });
+    expect(TURN_TIMER_PRESETS.long_300).toEqual({
+      id: "long_300",
+      planning_ms: 300_000,
+      interrupt_ms: 45_000,
+    });
+    expect(TURN_TIMER_PRESETS.unlimited).toEqual({
+      id: "unlimited",
+      planning_ms: null,
+      interrupt_ms: null,
+    });
 
     expect(isRecordObject({ type: "ping" })).toBe(true);
     expect(isRecordObject(null)).toBe(false);

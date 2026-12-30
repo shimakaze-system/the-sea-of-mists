@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { LobbyServerMsg, RoomSummary } from "@som/protocol";
+import type { LobbyServerMsg, RoomSummary, TurnTimerId } from "@som/protocol";
 import type { Env } from "../env";
 
 export class LobbyDO extends DurableObject<Env> {
@@ -23,6 +23,7 @@ export class LobbyDO extends DurableObject<Env> {
           is_public INTEGER NOT NULL DEFAULT 1,
           map_id TEXT NOT NULL DEFAULT 'random',
           time_schedule_id TEXT NOT NULL DEFAULT 'default',
+          turn_timer_id TEXT NOT NULL DEFAULT 'standard_90',
           players_count INTEGER NOT NULL DEFAULT 0,
           status TEXT NOT NULL DEFAULT 'waiting',
           created_at INTEGER NOT NULL,
@@ -55,6 +56,11 @@ export class LobbyDO extends DurableObject<Env> {
       } catch {
         // column already exists on live DO
       }
+      try {
+        this.sql.exec("ALTER TABLE rooms ADD COLUMN turn_timer_id TEXT NOT NULL DEFAULT 'standard_90'");
+      } catch {
+        // column already exists on live DO
+      }
     });
   }
 
@@ -74,7 +80,7 @@ export class LobbyDO extends DurableObject<Env> {
       .exec(
         `SELECT room_id, title, scenario_id, tp_budget, is_ranked, has_password,
                 invite_code, host_name, host_user_id, is_public, map_id, time_schedule_id,
-                players_count, status, created_at, expires_at
+                turn_timer_id, players_count, status, created_at, expires_at
          FROM rooms
          WHERE status != 'finished'
          ORDER BY created_at DESC
@@ -94,6 +100,7 @@ export class LobbyDO extends DurableObject<Env> {
       is_public: Number(r.is_public ?? 1) !== 0,
       map_id: String(r.map_id || "random"),
       time_schedule_id: String(r.time_schedule_id || "default"),
+      turn_timer_id: String(r.turn_timer_id || "standard_90") as TurnTimerId,
       players_count: Number(r.players_count),
       status: String(r.status) as RoomSummary["status"],
       created_at: Number(r.created_at),
@@ -222,14 +229,15 @@ export class LobbyDO extends DurableObject<Env> {
         `INSERT INTO rooms (
           room_id, title, scenario_id, tp_budget, is_ranked, has_password,
           invite_code, host_name, host_user_id, is_public, map_id, time_schedule_id,
-          players_count, status, created_at, updated_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          turn_timer_id, players_count, status, created_at, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(room_id) DO UPDATE SET
           title = excluded.title,
           host_user_id = excluded.host_user_id,
           is_public = excluded.is_public,
           map_id = excluded.map_id,
           time_schedule_id = excluded.time_schedule_id,
+          turn_timer_id = excluded.turn_timer_id,
           players_count = excluded.players_count,
           status = excluded.status,
           updated_at = excluded.updated_at,
@@ -246,6 +254,7 @@ export class LobbyDO extends DurableObject<Env> {
         room.is_public === false ? 0 : 1,
         room.map_id ?? "random",
         room.time_schedule_id ?? "default",
+        room.turn_timer_id ?? "standard_90",
         room.players_count,
         room.status,
         room.created_at,
@@ -263,14 +272,15 @@ export class LobbyDO extends DurableObject<Env> {
         `INSERT INTO rooms (
           room_id, title, scenario_id, tp_budget, is_ranked, has_password,
           invite_code, host_name, host_user_id, is_public, map_id, time_schedule_id,
-          players_count, status, created_at, updated_at, expires_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          turn_timer_id, players_count, status, created_at, updated_at, expires_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(room_id) DO UPDATE SET
           title = excluded.title,
           host_user_id = excluded.host_user_id,
           is_public = excluded.is_public,
           map_id = excluded.map_id,
           time_schedule_id = excluded.time_schedule_id,
+          turn_timer_id = excluded.turn_timer_id,
           players_count = excluded.players_count,
           status = excluded.status,
           updated_at = excluded.updated_at,
@@ -287,6 +297,7 @@ export class LobbyDO extends DurableObject<Env> {
         room.is_public === false ? 0 : 1,
         room.map_id ?? "random",
         room.time_schedule_id ?? "default",
+        room.turn_timer_id ?? "standard_90",
         room.players_count,
         room.status,
         room.created_at,
