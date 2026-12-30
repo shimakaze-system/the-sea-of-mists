@@ -2,6 +2,7 @@ import React from "react";
 import type { UserProfile } from "@som/protocol";
 import { LANG_OPTIONS, type LangCode, type TranslationDict } from "../i18n";
 import { EVA_THEMES, type EvaTheme } from "../lib/evaTheme";
+import { PixelIcon } from "./PixelIcon";
 
 export type RouteView =
   | "lobby"
@@ -38,7 +39,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   return (
     <header className="topbar">
       <div className="brand" onClick={() => onNavigate("/")}>
-        <div className="brand-mark">SM</div>
+        <div className="brand-mark" aria-hidden="true">
+          <PixelIcon name="shipMark" size={16} />
+        </div>
         <div>
           <div className="brand-title">{dict.appTitle}</div>
           <div className="brand-sub">{dict.appSubtitle}</div>

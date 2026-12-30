@@ -875,7 +875,7 @@ export const ja: TranslationDict = {
     createRoom: "オンライン対戦ルームを作成します。",
     joinByCode: "招待コードを入力してルームに参加します。",
     tutorialStart: "全10章のインタラクティブチュートリアルを開始します。",
-    evaThemeSwitch: "EVA 戦術コンソール配色を切替（ORIG 1995 琥珀／MOD 現代戦術／MONO 単色）。",
+    evaThemeSwitch: "ピクセル端末配色を切替（MOD 黒曜アンバー／MONO 純白黒 1-bit 高コントラスト）。",
   },
   mapPresetHints: {
     random: "5種類の180°対称海図からランダム選出（ランク戦はフィヨルド除外）。",

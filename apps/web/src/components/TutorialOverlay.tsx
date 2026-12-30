@@ -1,5 +1,6 @@
 import React from "react";
 import type { TranslationDict } from "../i18n";
+import { PixelIcon } from "./PixelIcon";
 import { TUTORIAL_STEPS, type TutorialStepId } from "../lib/tutorial";
 import { useDraggable } from "../lib/useDraggable";
 
@@ -93,7 +94,7 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
                   onClick={() => onSelectStep(idx)}
                   title={dict.tutorialSteps[s.id].title}
                 >
-                  {done ? "✓" : idx + 1}
+                  {done ? <PixelIcon name="check" size={10} /> : idx + 1}
                 </button>
               );
             })}
@@ -120,7 +121,16 @@ export const TutorialOverlay: React.FC<TutorialOverlayProps> = ({
           </div>
 
           <div className={`tutorial-step-task${isStepDone ? " done" : ""}`}>
-            <strong>{isStepDone ? `✓ ${dict.tutorialCompleted}: ` : "• "}</strong>
+            <strong style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              {isStepDone ? (
+                <>
+                  <PixelIcon name="check" size={10} />
+                  <span>{dict.tutorialCompleted}: </span>
+                </>
+              ) : (
+                "• "
+              )}
+            </strong>
             {stepCopy.task}
           </div>
 

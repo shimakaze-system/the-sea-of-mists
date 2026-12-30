@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import type { GodView, PlayerView, ReplayArchive } from "@som/protocol";
 import { HexCanvas, type CursorTooltipContext, type GunSalvoVfx } from "../canvas/HexCanvas";
 import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tacticalPreview";
+import { PixelIcon } from "../components/PixelIcon";
 import { translateError, type TranslationDict } from "../i18n";
 import { interpolate } from "../i18n/format";
 import { api } from "../lib/api";
@@ -14,7 +15,7 @@ interface ReplayPageProps {
   initialMatchId?: string;
 }
 
-export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "original", initialMatchId }) => {
+export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "modern", initialMatchId }) => {
   const [archive, setArchive] = useState<ReplayArchive | null>(null);
   const [frames, setFrames] = useState<ReplayFrame[]>([]);
   const [frameIdx, setFrameIdx] = useState(0);
@@ -132,8 +133,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "origin
       return (
         <div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 3 }}>
-            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC" }}>
-              ✈ {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
+            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC", display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <PixelIcon name="plane" size={11} /> {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
             </span>
             <span style={{ fontSize: 9.5, fontWeight: 700, color: ctx.isEnemy ? "#FECACA" : "#BAE6FD" }}>
               {ctx.isEnemy ? dict.aircraftTooltipMeta.enemySide : dict.aircraftTooltipMeta.friendlySide}
@@ -173,8 +174,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "origin
     if (ctx.kind === "illumination_zone") {
       return (
         <div>
-          <div style={{ fontWeight: 800, color: "#FFE27A", marginBottom: 2 }}>
-            ☀ {dict.illumZoneTooltipTitle}
+          <div style={{ fontWeight: 800, color: "#FFE27A", marginBottom: 2, display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <PixelIcon name="sun" size={11} /> {dict.illumZoneTooltipTitle}
           </div>
           <div style={{ fontSize: 10.5, color: "#E2E8F0" }}>
             {interpolate(dict.illumZoneTooltipBody, {

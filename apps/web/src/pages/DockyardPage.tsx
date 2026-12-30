@@ -13,6 +13,7 @@ import {
   type UserProfile,
 } from "@som/protocol";
 import { translateError, type TranslationDict } from "../i18n";
+import { PixelIcon } from "../components/PixelIcon";
 import { api } from "../lib/api";
 import {
   deleteLocalBlueprint,
@@ -457,7 +458,11 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                         flagship={s.flagship}
                       />
                     )}
-                    {s.flagship && <span className="badge badge-brass">★</span>}
+                    {s.flagship && (
+                      <span className="badge badge-brass">
+                        <PixelIcon name="star" size={10} />
+                      </span>
+                    )}
                     <strong>{s.name}</strong>
                     {hullMeta?.nation && <span className="badge badge-navy">{hullMeta.nation}</span>}
                     <span className="badge badge-fog">{hullMeta?.ship_class ?? s.hull_id}</span>

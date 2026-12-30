@@ -875,7 +875,7 @@ export const zhTW: TranslationDict = {
     createRoom: "建立線上對戰房間（可設密碼、公開／私人與排位模式）。",
     joinByCode: "輸入好友分享的邀請碼快速加入私人或公開房間。",
     tutorialStart: "立即進入 10 章互動教學關卡。",
-    evaThemeSwitch: "切換 EVA 戰術控制台主題（ORIG 1995 琥珀原色／MOD 現代戰術／MONO 單色磷光）。",
+    evaThemeSwitch: "切換像素終端配色（MOD 黑曜琥珀橘／MONO 純黑白 1-bit 高對比）。",
   },
   mapPresetHints: {
     random: "隨機從 5 張 180° 對稱海圖中抽選（排位賽排除峽灣海域）。",

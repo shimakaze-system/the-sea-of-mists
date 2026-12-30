@@ -1,9 +1,8 @@
-export type EvaTheme = "original" | "modern" | "mono";
+export type EvaTheme = "modern" | "mono";
 
 export const EVA_THEME_STORAGE_KEY = "som_eva_theme";
 
 export const EVA_THEMES: readonly { id: EvaTheme; shortLabel: string }[] = [
-  { id: "original", shortLabel: "ORIG" },
   { id: "modern", shortLabel: "MOD" },
   { id: "mono", shortLabel: "MONO" },
 ] as const;
@@ -27,73 +26,56 @@ export interface EvaCanvasSkin {
   panelBg: string;
   minimapDay: string;
   minimapNight: string;
+  isMono1Bit?: boolean;
 }
 
 export const EVA_CANVAS_SKINS: Record<EvaTheme, EvaCanvasSkin> = {
-  original: {
-    seaDay: "#090709",
-    seaTwilight: "#0e0910",
-    seaNight: "#050406",
-    seaFog: "#171315",
-    cellEven: "rgba(240, 135, 36, 0.045)",
-    cellOdd: "rgba(12, 8, 9, 0.55)",
-    shelfFill: "rgba(94, 227, 155, 0.14)",
-    gridStroke: "rgba(240, 135, 36, 0.24)",
-    axisText: "rgba(240, 135, 36, 0.74)",
-    accent: "#f08724",
-    accentBright: "#ffb35c",
-    mint: "#5ee39b",
-    alert: "#e31c18",
-    blue: "#4c96ff",
-    ink: "#f4e8dc",
-    panelBg: "rgba(8, 5, 6, 0.92)",
-    minimapDay: "#0a0708",
-    minimapNight: "#050304",
-  },
   modern: {
     seaDay: "#09090b",
-    seaTwilight: "#0d0c12",
+    seaTwilight: "#0e0c14",
     seaNight: "#050507",
-    seaFog: "#16161a",
-    cellEven: "rgba(255, 255, 255, 0.025)",
-    cellOdd: "rgba(12, 12, 15, 0.55)",
-    shelfFill: "rgba(90, 105, 196, 0.16)",
-    gridStroke: "rgba(255, 255, 255, 0.12)",
-    axisText: "rgba(213, 180, 101, 0.78)",
-    accent: "#d5b465",
-    accentBright: "#ebd28e",
+    seaFog: "#16161b",
+    cellEven: "rgba(240, 135, 36, 0.04)",
+    cellOdd: "rgba(14, 14, 18, 0.55)",
+    shelfFill: "rgba(94, 227, 155, 0.14)",
+    gridStroke: "rgba(240, 135, 36, 0.24)",
+    axisText: "rgba(240, 135, 36, 0.85)",
+    accent: "#f08724",
+    accentBright: "#ffb35c",
     mint: "#5ee39b",
     alert: "#e0361c",
     blue: "#5a69c4",
     ink: "#fafafa",
-    panelBg: "rgba(15, 15, 18, 0.92)",
-    minimapDay: "#0c0c0f",
-    minimapNight: "#060608",
+    panelBg: "rgba(9, 9, 11, 0.94)",
+    minimapDay: "#0b0b0e",
+    minimapNight: "#050507",
+    isMono1Bit: false,
   },
   mono: {
-    seaDay: "#080808",
-    seaTwilight: "#0b0b0b",
-    seaNight: "#040404",
-    seaFog: "#161616",
-    cellEven: "rgba(255, 255, 255, 0.03)",
-    cellOdd: "rgba(10, 10, 10, 0.6)",
-    shelfFill: "rgba(255, 255, 255, 0.09)",
-    gridStroke: "rgba(255, 255, 255, 0.15)",
-    axisText: "rgba(228, 228, 231, 0.72)",
-    accent: "#e4e4e7",
+    seaDay: "#000000",
+    seaTwilight: "#000000",
+    seaNight: "#000000",
+    seaFog: "#121212",
+    cellEven: "rgba(255, 255, 255, 0.05)",
+    cellOdd: "#000000",
+    shelfFill: "rgba(255, 255, 255, 0.16)",
+    gridStroke: "rgba(255, 255, 255, 0.28)",
+    axisText: "#ffffff",
+    accent: "#ffffff",
     accentBright: "#ffffff",
-    mint: "#d4d4d8",
-    alert: "#ffffff",
-    blue: "#a1a1aa",
-    ink: "#fafafa",
-    panelBg: "rgba(12, 12, 12, 0.94)",
-    minimapDay: "#0a0a0a",
-    minimapNight: "#050505",
+    mint: "#ffffff",
+    alert: "#ff2a2a",
+    blue: "#ffffff",
+    ink: "#ffffff",
+    panelBg: "#000000",
+    minimapDay: "#000000",
+    minimapNight: "#000000",
+    isMono1Bit: true,
   },
 };
 
 export function isValidEvaTheme(value: unknown): value is EvaTheme {
-  return value === "original" || value === "modern" || value === "mono";
+  return value === "modern" || value === "mono";
 }
 
 export function detectEvaTheme(
@@ -111,7 +93,7 @@ export function detectEvaTheme(
   } catch {
     // ignore storage access errors
   }
-  return "original";
+  return "modern";
 }
 
 export function persistEvaTheme(

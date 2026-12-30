@@ -875,7 +875,7 @@ export const en: TranslationDict = {
     createRoom: "Create an online match room (public/private, password, or ranked).",
     joinByCode: "Enter an invite code to join a friend's room.",
     tutorialStart: "Start the 10-chapter interactive tutorial.",
-    evaThemeSwitch: "Switch EVA tactical console theme (ORIG 1995 Amber / MOD Modern / MONO Monochrome).",
+    evaThemeSwitch: "Switch pixel console theme (MOD Obsidian Amber / MONO 1-bit High-Contrast).",
   },
   mapPresetHints: {
     random: "Picks randomly from the 5 symmetric maps (ranked excludes Coastal Fjord).",
