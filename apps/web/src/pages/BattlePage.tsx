@@ -2580,6 +2580,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       view.map_height,
       12,
       mySide,
+      view.terrain_cells,
     );
   }, [view, selectedTorpedo, visibleTorpedoes, pulseNum, mySide]);
 

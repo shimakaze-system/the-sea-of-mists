@@ -532,6 +532,7 @@ export const en: TranslationDict = {
     flight_launch_aborted: "{ship} deferred launch aborted ({reason}); squadron kept in hangar",
     flight_lost_heavy_fire: "Aircraft #{flight} ditched due to heavy fire on {ship}",
     flight_lost_weather: "Aircraft #{flight} crashed in severe weather",
+    flight_lost_out_of_fuel: "Aircraft #{flight} ran out of fuel before recovery and ditched",
     fighter_shot_down_flight: "Fighter flight #{fighter} shot down enemy flight #{targetFlight}",
     fighter_drove_off_flight: "Fighter flight #{fighter} drove off enemy flight #{targetFlight}",
     magazine_detonation: "{ship} suffered catastrophic MAGAZINE DETONATION and sank!",

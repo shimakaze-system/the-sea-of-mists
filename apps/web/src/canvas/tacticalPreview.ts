@@ -138,14 +138,14 @@ export function movementPulses(speedHex: number): ReadonlyArray<number> {
 
 // Exact match to ShipState::effective_turn_interval in crates/som-core/src/model.rs.
 export function effectiveTurnInterval(ship: ShipState, telegraph: Telegraph = ship.telegraph): number {
-  let interval = ship.design.hull.turn_interval_pulses;
-  const sevPen = ship.design.severe_turn_penalty_pulses;
-  const buoyRatio = ship.buoyancy / Math.max(1, ship.max_buoyancy);
+  let interval = ship.design.hull.turn_interval_pulses ?? 0;
+  const sevPen = ship.design.severe_turn_penalty_pulses ?? 0;
+  const buoyRatio = (ship.buoyancy ?? 100) / Math.max(1, ship.max_buoyancy ?? 100);
   const flankPen = telegraph === "Flank" && ship.design.hull.ship_class !== "DD";
   if (buoyRatio < 0.35 || flankPen) {
     interval += sevPen;
   }
-  if (ship.rudder_damaged_turns > 0) {
+  if ((ship.rudder_damaged_turns ?? 0) > 0) {
     interval += sevPen;
   }
   if (ship.bow_trim_penalty) {
@@ -160,26 +160,28 @@ export function canTurnNow(
   speedHex: number = ship.speed_hex,
 ): boolean {
   return (
-    ship.alive &&
+    ship.alive !== false &&
     !ship.disengaged &&
     ship.fire_stacks < 4 &&
     telegraph !== "Stop" &&
     speedHex > 0 &&
-    ship.rudder_jam_turns === 0 &&
+    (ship.rudder_jam_turns ?? 0) === 0 &&
+    (ship.collision_stun_pulses ?? 0) === 0 &&
     ship.pending_turn == null &&
-    ship.pulses_since_turn >= effectiveTurnInterval(ship, telegraph)
+    (ship.pulses_since_turn ?? 6) >= effectiveTurnInterval(ship, telegraph)
   );
 }
 
 export function canEmergencyTurnNow(ship: ShipState): boolean {
   return (
-    ship.alive &&
+    ship.alive !== false &&
     !ship.disengaged &&
     ship.fire_stacks < 4 &&
     ship.telegraph !== "Stop" &&
     ship.speed_hex > 0 &&
-    ship.rudder_jam_turns === 0 &&
-    ship.pulses_since_turn >= effectiveTurnInterval(ship, ship.telegraph)
+    (ship.rudder_jam_turns ?? 0) === 0 &&
+    (ship.collision_stun_pulses ?? 0) === 0 &&
+    (ship.pulses_since_turn ?? 6) >= effectiveTurnInterval(ship, ship.telegraph)
   );
 }
 
@@ -1603,6 +1605,7 @@ export interface CanvasTorpedo {
   speedSetting: TorpedoSpeedSetting;
   speedHexPerTurn: number;
   armed: boolean;
+  isAerial?: boolean;
   distanceTraveled: number;
   isWall: boolean;
   count: number;
@@ -1631,7 +1634,8 @@ export function normalizeGodTorpedoes(
       mode: t.mode,
       speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
-      armed: t.armed ?? (t.distance_traveled ?? 0) >= 2,
+      armed: Boolean(t.armed ?? (t.is_aerial || (t.distance_traveled ?? 0) >= 2)),
+      isAerial: Boolean(t.is_aerial),
       distanceTraveled: t.distance_traveled ?? 0,
       isWall: t.is_wall ?? false,
       count: t.count,
@@ -1658,7 +1662,8 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       mode: t.mode,
       speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
-      armed: t.armed ?? (t.distance_traveled ?? 0) >= 2,
+      armed: Boolean(t.armed ?? (t.is_aerial || (t.distance_traveled ?? 0) >= 2)),
+      isAerial: Boolean(t.is_aerial),
       distanceTraveled: t.distance_traveled ?? 0,
       isWall: t.is_wall ?? false,
       count: t.count,
@@ -1681,7 +1686,8 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       mode: t.mode,
       speedSetting: t.speed_setting ?? "Standard",
       speedHexPerTurn: t.speed_hex_per_turn,
-      armed: t.armed ?? true,
+      armed: Boolean(t.armed ?? true),
+      isAerial: Boolean(t.is_aerial),
       distanceTraveled: t.armed === false ? 1 : 2,
       isWall: false,
       count: t.count,
@@ -1706,6 +1712,7 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       speedSetting: "Standard",
       speedHexPerTurn: 4,
       armed: true,
+      isAerial: false,
       distanceTraveled: 2,
       isWall: false,
       count: 1,
@@ -1771,9 +1778,11 @@ export function simulateTorpedoInterceptAnimation(
   mapHeight: number,
   maxPulses = 12,
   mySide = 0,
+  terrainCells?: ReadonlyArray<[Hex, TerrainKind]>,
 ): TorpedoPredictionAnim {
   const salvoUnits = Array.isArray(torpedoOrSalvo) ? torpedoOrSalvo : [torpedoOrSalvo];
   const lead = salvoUnits[0];
+  const tLookup = buildTerrainLookup(terrainCells);
   interface SimShip {
     id: number;
     side: number;
@@ -1854,7 +1863,8 @@ export function simulateTorpedoInterceptAnimation(
     parity: t.stepParity ?? 0,
     remRange: t.rangeRemaining,
     dist: t.distanceTraveled ?? (t.armed ? 2 : 1),
-    armed: t.armed,
+    isAerial: Boolean(t.isAerial),
+    armed: Boolean(t.armed || t.isAerial),
     active: true,
     moveSet: new Set(movementPulses(t.speedHexPerTurn)),
   }));
@@ -1886,6 +1896,24 @@ export function simulateTorpedoInterceptAnimation(
     };
   };
 
+  const findImpact = (frameIndex: number, step: number): TorpedoPredictionAnim["impact"] => {
+    for (const u of simTorps) {
+      if (!u.active || !u.armed) continue;
+      const hitShip = ships.find((s) => s.pos.q === u.pos.q && s.pos.r === u.pos.r);
+      if (hitShip) {
+        return {
+          frameIndex,
+          hex: { q: hitShip.pos.q, r: hitShip.pos.r },
+          targetShipId: hitShip.id,
+          targetLabel: hitShip.label,
+          pulsesAhead: step,
+          friendlyFire: hitShip.side === u.ownerSide,
+        };
+      }
+    }
+    return null;
+  };
+
   const frames: TorpedoPredictionFrame[] = [snapshot(currentPulse, 0)];
   let impact: TorpedoPredictionAnim["impact"] = null;
   let pulse = Math.max(0, Math.min(6, Math.trunc(currentPulse)));
@@ -1911,13 +1939,24 @@ export function simulateTorpedoInterceptAnimation(
       }
       if (s.speedHex > 0 && movementPulses(s.speedHex).includes(pulse)) {
         const next = stepHex(s.pos, s.facing);
-        if (inMapBounds(next, mapWidth, mapHeight)) {
+        if (
+          inMapBounds(next, mapWidth, mapHeight) &&
+          !isTerrainBlockedForShip(s.shipClass, terrainAt(tLookup, next))
+        ) {
           s.pos = next;
         }
       }
     }
 
-    // 2. All torpedoes in the salvo advance on their pulse schedule.
+    // 2. Step 2b collision check (matches engine): catch head-on ship/torpedo swaps before torpedoes move.
+    const midImpact = findImpact(frames.length, step);
+    if (midImpact) {
+      frames.push(snapshot(pulse, step));
+      impact = midImpact;
+      break;
+    }
+
+    // 3. All torpedoes in the salvo advance on their pulse schedule.
     for (const u of simTorps) {
       if (!u.active || !u.moveSet.has(pulse)) continue;
       if (u.remRange !== null && u.remRange <= 0) {
@@ -1927,9 +1966,12 @@ export function simulateTorpedoInterceptAnimation(
       const nextTorp = stepHexDir12(u.pos, u.dir, u.parity);
       u.parity ^= 1;
       u.dist += 1;
-      u.armed = u.dist >= 2;
+      u.armed = u.isAerial || u.dist >= 2;
       if (u.remRange !== null) u.remRange -= 1;
-      if (!inMapBounds(nextTorp, mapWidth, mapHeight)) {
+      if (
+        !inMapBounds(nextTorp, mapWidth, mapHeight) ||
+        terrainAt(tLookup, nextTorp) !== "DeepWater"
+      ) {
         u.active = false;
         continue;
       }
@@ -1939,22 +1981,8 @@ export function simulateTorpedoInterceptAnimation(
     const frame = snapshot(pulse, step);
     frames.push(frame);
 
-    // 3. Check guaranteed overlap with any armed torpedo (both enemy and friendly ships!).
-    for (const u of simTorps) {
-      if (!u.active || !u.armed) continue;
-      const hitShip = ships.find((s) => s.pos.q === u.pos.q && s.pos.r === u.pos.r);
-      if (hitShip) {
-        impact = {
-          frameIndex: frames.length - 1,
-          hex: { q: hitShip.pos.q, r: hitShip.pos.r },
-          targetShipId: hitShip.id,
-          targetLabel: hitShip.label,
-          pulsesAhead: step,
-          friendlyFire: hitShip.side === u.ownerSide,
-        };
-        break;
-      }
-    }
+    // 4. Step 4 collision check after torpedo movement.
+    impact = findImpact(frames.length - 1, step);
     if (impact || simTorps.every((u) => !u.active)) {
       break;
     }
@@ -2158,13 +2186,22 @@ export function evaluateCarrierFlightDeck(
   weather: WeatherKind,
   timeOfDay: TimeOfDay = "Day",
 ): CarrierFlightDeckStatus {
-  const effTel = order?.telegraph ?? ship.telegraph;
+  const effTel = order?.telegraph
+    ? stepTelegraph(ship.telegraph, order.telegraph, planningMaxDelta(ship))
+    : ship.telegraph;
+  const effMax =
+    ship.design.max_speed_hex != null
+      ? effectiveMaxSpeed(ship)
+      : Math.max(2, ship.speed_hex ?? 2);
+  const effSpeed = telegraphSpeedHex(effTel, effMax);
   const deckIntact = ship.flight_deck_damaged_turns === 0;
   const speedOk = effTel === "Half" || effTel === "Full";
 
   const willTurn = Boolean(order?.turn && order.turn !== "None");
+  const turnAccepted = willTurn && canTurnNow(ship, effTel, effSpeed);
   const isFollowing = Boolean(
-    order?.follow_leader_id || (ship.follow_leader_id != null && !willTurn),
+    order?.follow_leader_id ||
+      (ship.follow_leader_id != null && order?.follow_leader_id !== null && !turnAccepted),
   );
   let launchPulse: number | null = 1;
   if (isFollowing) {
@@ -2172,7 +2209,7 @@ export function evaluateCarrierFlightDeck(
   } else if (ship.pending_turn) {
     const rem = Math.max(1, ship.pending_turn[1]);
     launchPulse = rem + 1 <= 6 ? rem + 1 : null;
-  } else if (willTurn) {
+  } else if (turnAccepted) {
     const lag = ship.design.hull.rudder_lag_pulses ?? 0;
     launchPulse = lag === 0 ? 1 : lag + 1 <= 6 ? lag + 1 : null;
   }

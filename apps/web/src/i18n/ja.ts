@@ -532,6 +532,7 @@ export const ja: TranslationDict = {
     flight_launch_aborted: "{ship} の遅延発艦は中止（{reason}）。編隊は格納庫に保持",
     flight_lost_heavy_fire: "航空機 #{flight} は {ship} の大火により収容できず不時着水",
     flight_lost_weather: "航空機 #{flight} は悪天候により墜落",
+    flight_lost_out_of_fuel: "航空機 #{flight} は燃料切れにより帰艦できず不時着水",
     fighter_shot_down_flight: "戦闘機隊 #{fighter} が敵編隊 #{targetFlight} を撃墜",
     fighter_drove_off_flight: "戦闘機隊 #{fighter} が敵編隊 #{targetFlight} を撃退",
     magazine_detonation: "{ship} が弾薬庫誘爆を起こし轟沈！",

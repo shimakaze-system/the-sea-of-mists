@@ -43,6 +43,8 @@ pub struct AirFlight {
     pub is_floatplane: bool,
     pub kind: AirKind,
     pub pos: Hex,
+    #[serde(default)]
+    pub prev_pos: Option<Hex>,
     pub last_known_dest: Hex,
     pub speed_hex_per_turn: u8,
     pub recon_radius: u32,
@@ -136,6 +138,7 @@ impl AirFlight {
                 break;
             }
             let dir = self.pos.bearing_to(dest);
+            self.prev_pos = Some(self.pos);
             self.pos = self.pos.step(dir);
         }
     }

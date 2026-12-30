@@ -70,6 +70,7 @@ const ALL_PAYLOADS: LogEventPayload[] = [
   { type: "flight_lost", ship_id: 1, flight_id: 23, is_floatplane: true, reason: "no_home" },
   { type: "flight_lost", ship_id: 1, flight_id: 23, is_floatplane: true, reason: "heavy_fire" },
   { type: "flight_lost", ship_id: 1, flight_id: 24, is_floatplane: false, reason: "weather" },
+  { type: "flight_lost", ship_id: 1, flight_id: 25, is_floatplane: false, reason: "out_of_fuel" },
   { type: "fighter_shot_down_flight", fighter_id: 30, target_flight_id: 21 },
   { type: "fighter_drove_off_flight", fighter_id: 30, target_flight_id: 21 },
   { type: "magazine_detonation", ship_id: 12, ship_name: "IJN Sendai", attacker_id: 1, from_fire: false },

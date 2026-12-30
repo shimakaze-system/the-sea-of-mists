@@ -491,6 +491,7 @@ export interface AirFlight {
   is_floatplane: boolean;
   kind: AirKind;
   pos: Hex;
+  prev_pos?: Hex | null;
   last_known_dest: Hex;
   speed_hex_per_turn: number;
   recon_radius: number;
@@ -523,6 +524,7 @@ export interface TorpedoSpread {
   damage_buoyancy: number;
   crit_chance: number;
   is_wall?: boolean;
+  is_aerial?: boolean;
   spotted_by: [boolean, boolean];
   active: boolean;
   trail?: Hex[];
@@ -568,6 +570,7 @@ export interface ShipState {
   pulses_since_turn: number;
   pending_turn: [TurnCmd, number] | null;
   turning_cooldown_pulses: number;
+  collision_stun_pulses?: number;
   primary_target: number | null;
   secondary_target: number | null;
   straddle_target: number | null;
@@ -814,6 +817,7 @@ export interface SpottedTorpedoView {
   speed_setting?: TorpedoSpeedSetting;
   speed_hex_per_turn: number;
   armed?: boolean;
+  is_aerial?: boolean;
   count: number;
   trail?: Hex[];
 }

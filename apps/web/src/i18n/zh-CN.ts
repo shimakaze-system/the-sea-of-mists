@@ -532,6 +532,7 @@ export const zhCN: TranslationDict = {
     flight_launch_aborted: "{ship} 延迟起飞中止（{reason}），编队已保留于机库",
     flight_lost_heavy_fire: "航空机 #{flight} 因 {ship} 严重火灾无法回收，迫降损失",
     flight_lost_weather: "航空机 #{flight} 因恶劣天候迫降失事",
+    flight_lost_out_of_fuel: "航空机 #{flight} 因燃油耗尽未能及时返舰而迫降损失",
     fighter_shot_down_flight: "战斗机编队 #{fighter} 击落敌机编队 #{targetFlight}",
     fighter_drove_off_flight: "战斗机编队 #{fighter} 驱离敌机编队 #{targetFlight}",
     magazine_detonation: "{ship} 发生灾难性弹药库殉爆并沉没！",
