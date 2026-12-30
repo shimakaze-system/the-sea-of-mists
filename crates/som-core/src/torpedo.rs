@@ -289,6 +289,33 @@ impl TorpedoSpread {
     pub fn footprint(&self) -> Vec<Hex> {
         vec![self.pos]
     }
+
+    /// Returns a natural partial wake (up to 2 trailing hexes + head) while excluding the unspotted launch origin.
+    pub fn initial_foamed_wake_slice(&self) -> Vec<Hex> {
+        if self.trail.is_empty() {
+            return vec![self.pos];
+        }
+        let non_launch = if (self.distance_traveled as usize) + 1 == self.trail.len() && self.trail.len() > 1 {
+            &self.trail[1..]
+        } else {
+            &self.trail[..]
+        };
+        let start = non_launch.len().saturating_sub(3);
+        non_launch[start..].to_vec()
+    }
+
+    /// Seeds or appends to `spotted_trail[obs_side]` when an enemy torpedo is observed.
+    pub fn seed_spotted_trail(&mut self, obs_side: usize) {
+        if self.spotted_trail[obs_side].is_empty() {
+            self.spotted_trail[obs_side] = self.initial_foamed_wake_slice();
+        } else if self.spotted_trail[obs_side].last() != Some(&self.pos) {
+            self.spotted_trail[obs_side].push(self.pos);
+            if self.spotted_trail[obs_side].len() > 6 {
+                let overflow = self.spotted_trail[obs_side].len() - 6;
+                self.spotted_trail[obs_side].drain(0..overflow);
+            }
+        }
+    }
 }
 
 /// Uniform sub-pulse movement schedule for speeds 1..=6 hexes/turn (`docs/rules` Ch. 4).
