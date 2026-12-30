@@ -1312,4 +1312,9 @@ export const en: TranslationDict = {
     unlimited: "Disables turn and interrupt auto-submit timers (disconnect grace still applies; casual only).",
   },
   turnTimerUnlimitedHud: "∞ Unlimited",
+  pulsePlaybackTitle: "PULSE RESOLUTION",
+  pulseSkipBtn: "SKIP",
+  pulseSpeedHint: "Toggle sub-pulse playback speed (1× standard / 2× fast).",
+  pulseSkipHint: "Fast-forward immediately to the next emergency interrupt or planning phase.",
+  stickyFooterResolving: "Resolving · Pulse P{pulse}/6",
 };

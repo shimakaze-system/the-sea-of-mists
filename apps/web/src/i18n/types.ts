@@ -797,4 +797,9 @@ export interface TranslationDict {
   turnTimerShort: Record<"fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited", string>;
   turnTimerHints: Record<"fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited", string>;
   turnTimerUnlimitedHud: string;
+  pulsePlaybackTitle: string;
+  pulseSkipBtn: string;
+  pulseSpeedHint: string;
+  pulseSkipHint: string;
+  stickyFooterResolving: string;
 }

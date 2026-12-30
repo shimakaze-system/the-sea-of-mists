@@ -1312,4 +1312,9 @@ export const ja: TranslationDict = {
     unlimited: "ターン・緊急割込の時間切れ自動提出を無効化（切断猶予は有効）。",
   },
   turnTimerUnlimitedHud: "∞ 無制限",
+  pulsePlaybackTitle: "パルス進行",
+  pulseSkipBtn: "演出スキップ",
+  pulseSpeedHint: "パルス演出の再生速度を切り替えます（1× 標準／2× 倍速）。",
+  pulseSkipHint: "次の緊急割込または次ターンの命令フェーズまでスキップします。",
+  stickyFooterResolving: "同時解決中 · パルス P{pulse}/6",
 };

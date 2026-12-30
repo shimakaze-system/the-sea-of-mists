@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   EMPTY_WAITING_ROOM_GRACE_MS,
+  PULSE_PLAYBACK_BUFFER_MS,
   QUEUE_TIMEOUT_MS,
   WAITING_JOIN_MIN_REMAINING_MS,
   WAITING_ROOM_TIMEOUT_MS,
+  computePhaseDeadlineWithPlayback,
   computeWaitingDeadlineExtension,
   isExpired,
   isTicketExpired,
@@ -36,5 +38,15 @@ describe("queue and waiting room timeouts", () => {
     expect(computeWaitingDeadlineExtension(null, now)).toBe(now + WAITING_JOIN_MIN_REMAINING_MS);
     expect(WAITING_ROOM_TIMEOUT_MS).toBe(900_000);
     expect(EMPTY_WAITING_ROOM_GRACE_MS).toBe(900_000);
+  });
+
+  it("buffers phase deadlines for sequential pulse playback", () => {
+    const now = 1_000_000;
+    expect(PULSE_PLAYBACK_BUFFER_MS).toBe(600);
+    expect(computePhaseDeadlineWithPlayback(null, 6, now)).toBeNull();
+    expect(computePhaseDeadlineWithPlayback(90_000, 0, now)).toBe(now + 90_000);
+    expect(computePhaseDeadlineWithPlayback(90_000, -2, now)).toBe(now + 90_000);
+    expect(computePhaseDeadlineWithPlayback(20_000, 1, now)).toBe(now + 20_600);
+    expect(computePhaseDeadlineWithPlayback(90_000, 6, now)).toBe(now + 93_600);
   });
 });
