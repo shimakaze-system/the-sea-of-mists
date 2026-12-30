@@ -822,7 +822,6 @@ export interface SpottedEnemyFlightView {
   pos: Hex;
   is_floatplane: boolean;
   kind: AirKind;
-  mission_tag: string;
   strength: number;
   max_strength: number;
   heading_to?: Hex | null;

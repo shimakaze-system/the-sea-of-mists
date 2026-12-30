@@ -274,6 +274,8 @@ pub struct TorpedoSpread {
     #[serde(default)]
     pub trail: Vec<Hex>,
     #[serde(default)]
+    pub spotted_trail: [Vec<Hex>; 2],
+    #[serde(default)]
     pub tested_ships: Vec<u32>,
 }
 

@@ -548,6 +548,7 @@ export const ja: TranslationDict = {
     grounding: "{ship} が坐礁（{terrain}）、{damage} ダメージ",
     weather_shift: "気象変化：{time}・{weather}、風向 {wind}（風力 {strength}）",
     unknown_ship: "艦艇 #{id}",
+    unknown_contact: "不明艦",
   },
   hulls: {
     bb_queen_elizabeth: "クイーン・エリザベス級戦艦 (RN)",

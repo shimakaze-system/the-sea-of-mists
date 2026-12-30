@@ -1892,8 +1892,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       return (
         <div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 3 }}>
-            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC" }}>
-              ✈ {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
+            <span style={{ fontWeight: 800, color: ctx.isEnemy ? "#FCA5A5" : "#7DD3FC", display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <PixelIcon name="plane" size={11} /> {dict.aircraftTypeNames[typeKey]} #{ctx.flightId}
             </span>
             <span
               style={{
@@ -1908,7 +1908,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             </span>
           </div>
           <div style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "#E2E8F0", marginBottom: 3 }}>
-            {dict.aircraftTooltipMeta.missionLabel}: {ctx.missionTag} · {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
+            {ctx.missionTag ? `${dict.aircraftTooltipMeta.missionLabel}: ${ctx.missionTag} · ` : ""}
+            {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
             {ctx.enduranceTurns !== undefined ? ` · ${dict.aircraftTooltipMeta.enduranceLabel}: ${ctx.enduranceTurns}T` : ""}
             {ctx.reconRadius !== undefined && ctx.reconRadius > 0 ? ` · ${dict.aircraftTooltipMeta.radiusLabel}: ${ctx.reconRadius}${dict.hexUnit}` : ""}
           </div>
@@ -2490,7 +2491,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <tr key={m.user_id}>
                   <td>{m.side === 0 ? dict.blueSide : dict.redSide}</td>
                   <td><strong>{m.display_name}</strong></td>
-                  <td className="mono">{m.fleet_valid ? `${m.fleet_tp} ${dict.tpUnit} ✓` : "—"}</td>
+                  <td className="mono">
+                    {m.fleet_valid ? (m.fleet_tp > 0 ? `${m.fleet_tp} ${dict.tpUnit} ✓` : "✓") : "—"}
+                  </td>
                   <td>
                     <span className={`badge ${m.ready ? "badge-green" : "badge-fog"}`}>
                       {m.ready ? dict.readyBtn : dict.waitingBadge}

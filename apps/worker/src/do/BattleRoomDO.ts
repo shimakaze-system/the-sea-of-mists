@@ -93,16 +93,10 @@ interface PhaseInfo {
   pending_sides: [boolean, boolean] | null;
 }
 
+import { buildMaskedMemberStates, maskViewForWaitingSide } from "../antiLeak";
+
 function emptyTurnOrders(): TurnOrders {
   return { ship_orders: [], coordinated_actions: [] };
-}
-
-function maskViewForWaitingSide(view: PlayerView): PlayerView {
-  return {
-    ...view,
-    interrupt_pending_for_me: false,
-    my_interrupt_triggers: [],
-  };
 }
 
 export class BattleRoomDO extends DurableObject<Env> {
@@ -340,21 +334,25 @@ export class BattleRoomDO extends DurableObject<Env> {
     const myMember = meta.members.find((m) => m.user_id === userId) ?? null;
     const mySide = myMember ? myMember.side : null;
 
-    const members: RoomMemberState[] = meta.members.map((m) => ({
-      user_id: m.user_id,
-      display_name: m.display_name,
-      side: m.side,
-      ready: m.ready,
-      connected: connectedIds.has(m.user_id),
-      fleet_valid: m.fleet_valid,
-      fleet_tp: m.fleet_tp,
-      submitted_this_phase:
-        meta.phase_kind === "planning"
-          ? !meta.pending_turn_sides[m.side]
-          : meta.phase_kind === "interrupt"
-            ? !meta.pending_interrupt_sides[m.side]
-            : false,
-    }));
+    const members: RoomMemberState[] = buildMaskedMemberStates(
+      meta.members.map((m) => ({
+        user_id: m.user_id,
+        display_name: m.display_name,
+        side: m.side,
+        ready: m.ready,
+        connected: connectedIds.has(m.user_id),
+        fleet_valid: m.fleet_valid,
+        fleet_tp: m.fleet_tp,
+        submitted_this_phase:
+          meta.phase_kind === "planning"
+            ? !meta.pending_turn_sides[m.side]
+            : meta.phase_kind === "interrupt"
+              ? !meta.pending_interrupt_sides[m.side]
+              : false,
+      })),
+      userId,
+      meta.status,
+    );
 
     let view: PlayerView | null = null;
     let syncMask = false;
@@ -389,6 +387,16 @@ export class BattleRoomDO extends DurableObject<Env> {
       sync_mask: syncMask,
       opponent_connected: opp ? connectedIds.has(opp.user_id) : false,
     };
+  }
+
+  private sendRoomStateToUser(userId: string): void {
+    if (!this.meta) return;
+    const msg = this.buildRoomStateFor(userId);
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as { userId?: string } | null;
+      if (att?.userId !== userId) continue;
+      this.sendToSocket(ws, msg);
+    }
   }
 
   private broadcastRoomState(): void {
@@ -1262,7 +1270,7 @@ export class BattleRoomDO extends DurableObject<Env> {
           await this.advanceEngine();
         } else {
           this.saveSnapshot(info.turn);
-          this.broadcastRoomState();
+          this.sendRoomStateToUser(att.userId);
         }
       } catch (err) {
         this.sendToSocket(ws, {
@@ -1297,7 +1305,7 @@ export class BattleRoomDO extends DurableObject<Env> {
           await this.advanceEngine();
         } else {
           this.saveSnapshot(info.turn);
-          this.broadcastRoomState();
+          this.sendRoomStateToUser(att.userId);
         }
       } catch (err) {
         this.sendToSocket(ws, {

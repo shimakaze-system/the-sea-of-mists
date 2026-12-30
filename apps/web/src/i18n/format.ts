@@ -24,6 +24,7 @@ function resolveShipLabel(
   spottedEnemies?: ReadonlyArray<SpottedEnemyView>,
   knownName?: string,
 ): string {
+  if (id <= 0) return dict.logEvents.unknown_contact;
   const friendly = friendlyShips?.find((s) => s.id === id);
   if (friendly) return friendly.design.name;
   const enemy = spottedEnemies?.find((e) => e.id === id);
@@ -31,7 +32,9 @@ function resolveShipLabel(
     const cls = dict.shipClasses[enemy.ship_class] ?? enemy.ship_class;
     return `${cls} #${enemy.id}`;
   }
-  if (knownName && knownName.trim().length > 0) return knownName;
+  if (knownName && knownName.trim().length > 0 && knownName !== "Unknown Contact") {
+    return knownName;
+  }
   return interpolate(dict.logEvents.unknown_ship, { id });
 }
 
@@ -343,7 +346,9 @@ export function formatPulseEvent(
       const friendly = friendlyShips?.find((s) => s.id === p.ship_id);
       const enemy = spottedEnemies?.find((e) => e.id === p.ship_id);
       let shipLabel: string;
-      if (friendly) {
+      if (p.ship_id <= 0) {
+        shipLabel = dict.logEvents.unknown_contact;
+      } else if (friendly) {
         shipLabel = friendly.design.name;
       } else if (enemy) {
         const cls = dict.shipClasses[enemy.ship_class] ?? enemy.ship_class;

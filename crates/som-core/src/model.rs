@@ -1366,7 +1366,6 @@ pub struct SpottedEnemyFlightView {
     pub is_floatplane: bool,
     pub kind: AirKind,
     pub pos: Hex,
-    pub mission_tag: String,
     pub strength: u8,
     pub max_strength: u8,
 }

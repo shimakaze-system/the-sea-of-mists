@@ -548,6 +548,7 @@ export const zhTW: TranslationDict = {
     grounding: "{ship} 觸礁／擱淺（{terrain}），造成 {damage} 點損傷",
     weather_shift: "氣象轉變：{time} · {weather}，風向 {wind}（風力 {strength}）",
     unknown_ship: "艦艇 #{id}",
+    unknown_contact: "不明艦艇",
   },
   hulls: {
     bb_queen_elizabeth: "伊莉莎白女王級戰艦 (RN)",
