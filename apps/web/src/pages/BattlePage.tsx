@@ -90,6 +90,7 @@ import {
   type TurnWeatherTransitionState,
 } from "../canvas/tacticalPreview";
 import { buildSelectHint } from "../components/ActionHintTooltip";
+import { PixelIcon, weatherToPixelIcon } from "../components/PixelIcon";
 import { EnemyOpticalRecognitionCard, ShipPixelHullPreview } from "../components/ShipPixelHullPreview";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { TurnWeatherOverlay } from "../components/TurnWeatherOverlay";
@@ -148,7 +149,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   localConfig,
   roomId,
   roomPassword,
-  evaTheme = "original",
+  evaTheme = "modern",
   onExit,
   onLaunchCampaignNext,
   onOpenReplay,
@@ -165,7 +166,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [syncMask, setSyncMask] = useState(false);
   const [deadlineMs, setDeadlineMs] = useState<number | null>(null);
   const [phaseTotalMs, setPhaseTotalMs] = useState<number | null>(null);
-  const [roomTurnTimerId, setRoomTurnTimerId] = useState<TurnTimerId>("standard_90");
+  const [roomTurnTimerId, setRoomTurnTimerId] = useState<TurnTimerId | null>(null);
   const syncPhaseTimer = (
     nextDeadline: number | null,
     nextPhase: "waiting" | "planning" | "resolving" | "interrupt" | "finished",
@@ -173,7 +174,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   ) => {
     setDeadlineMs(nextDeadline);
     if (nextDeadline !== null && (nextPhase === "planning" || nextPhase === "interrupt")) {
-      const preset = TURN_TIMER_PRESETS[timerOverride ?? roomTurnTimerId];
+      const preset = TURN_TIMER_PRESETS[timerOverride ?? roomTurnTimerId ?? "standard_90"];
       const defaultMs = nextPhase === "interrupt" ? preset.interrupt_ms : preset.planning_ms;
       const observedMs = Math.max(1_000, nextDeadline - Date.now());
       setPhaseTotalMs(defaultMs !== null ? Math.max(defaultMs, observedMs) : null);
@@ -2454,7 +2455,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <div className="row">
               <span className="badge badge-navy">{dict.scenarios[roomScenario] ?? roomScenario}</span>
               <span className="badge badge-brass">{roomTp} {dict.tpUnit}</span>
-              <span className="badge badge-brass mono">⏱ {dict.turnTimerShort[roomTurnTimerId]}</span>
+              {roomTurnTimerId !== null && (
+                <span className="badge badge-brass mono">
+                  <PixelIcon name="timer" size={10} /> {dict.turnTimerShort[roomTurnTimerId]}
+                </span>
+              )}
               <span className="badge badge-fog mono">
                 {dict.inviteCodeLabel}: {inviteCode}
               </span>
@@ -3035,7 +3040,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 data-hint={dict.turnTimerHints.unlimited}
                 data-hint-pos="bottom"
               >
-                ⏱ {dict.turnTimerUnlimitedHud}
+                <PixelIcon name="timer" size={10} /> {dict.turnTimerUnlimitedHud}
               </span>
             )
           )}
@@ -3361,8 +3366,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       </strong>
                     </div>
                     {fx.torpedoRoughDeviation && (
-                      <div className="weather-hud-popover-warn">
-                        ⚠ {dict.weatherEffectsLabels.torpRoughWarn}
+                      <div className="weather-hud-popover-warn" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <PixelIcon name="warn" size={11} /> <span>{dict.weatherEffectsLabels.torpRoughWarn}</span>
                       </div>
                     )}
                     <div className="weather-hud-popover-foot">
@@ -4377,18 +4382,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   )}
                 </div>
                 {!chainOk && (
-                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
-                    ⚠ {dict.coordPlannerChainWarn}
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <PixelIcon name="warn" size={10} /> {dict.coordPlannerChainWarn}
                   </span>
                 )}
                 {outOfRangeNames.length > 0 && (
-                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
-                    ⚠ {outOfRangeNames.join(", ")}
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <PixelIcon name="warn" size={10} /> {outOfRangeNames.join(", ")}
                   </span>
                 )}
                 {hasOutOfArc && (
-                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700 }}>
-                    ⚠ {dict.coordPlannerOutOfArc}
+                  <span style={{ fontSize: 10, color: "#FF8A7A", fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    <PixelIcon name="warn" size={10} /> {dict.coordPlannerOutOfArc}
                   </span>
                 )}
                 <div className="torp-tactical-group" style={{ gap: 4 }}>
@@ -4639,7 +4644,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             <span className="badge badge-crimson" style={{ fontSize: 9 }}>!</span>
                           )}
                           {phaseKind === "planning" && hasMoveOrder && (
-                            <span className="badge badge-green" style={{ fontSize: 9 }}>✓</span>
+                            <span className="badge badge-green" style={{ fontSize: 9 }}>
+                              <PixelIcon name="check" size={9} />
+                            </span>
                           )}
                           <span className="mono">{s.design.hull.ship_class}</span>
                         </div>
@@ -5450,7 +5457,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               data-hint-pos="left"
                               style={{ fontSize: 10, color: "var(--eu-muted)", cursor: "help" }}
                             >
-                              ✈ {availFp}/{selectedShip.design.floatplanes}
+                              <PixelIcon name="plane" size={10} /> {availFp}/{selectedShip.design.floatplanes}
                             </span>
                           </div>
                         </div>
@@ -5547,7 +5554,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                         {fpOpBlocks.length > 0 && (
                           <div className="air-block-banner" role="status">
-                            ⚠ {dict.airBlockedPrefix}
+                            <PixelIcon name="warn" size={10} /> {dict.airBlockedPrefix}
                             {fpOpBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
                           </div>
                         )}
@@ -5838,7 +5845,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               border: `1px solid ${item.ok ? "var(--eu-mint)" : "var(--eu-alert)"}`,
                             }}
                           >
-                            {item.ok ? "✓" : "✕"} {item.label}
+                            <PixelIcon name={item.ok ? "check" : "cross"} size={9} /> {item.label}
                           </span>
                         ))}
                       </div>
@@ -5958,13 +5965,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                       {cvOpBlocks.length > 0 ? (
                         <div className="air-block-banner" role="status">
-                          ⚠ {dict.airBlockedPrefix}
+                          <PixelIcon name="warn" size={10} /> {dict.airBlockedPrefix}
                           {cvOpBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
                         </div>
                       ) : (
                         cvTorpOnlyBlocks.length > 0 && (
                           <div className="air-block-banner warn" role="status">
-                            ⚠ {cvTorpOnlyBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
+                            <PixelIcon name="warn" size={10} /> {cvTorpOnlyBlocks.map((r) => formatAirReason(r, selectedShip)).join(" · ")}
                           </div>
                         )
                       )}
@@ -6203,7 +6210,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           </div>
                         )}
                         {slEffectiveOn && illumEval.illumOpsAllowed && (
-                          <div className="illum-beacon-warn">⚠ {dict.illumBeaconWarning}</div>
+                          <div className="illum-beacon-warn" style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <PixelIcon name="warn" size={10} /> <span>{dict.illumBeaconWarning}</span>
+                          </div>
                         )}
                       </div>
                     );

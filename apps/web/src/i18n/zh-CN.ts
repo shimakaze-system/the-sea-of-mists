@@ -875,7 +875,7 @@ export const zhCN: TranslationDict = {
     createRoom: "创建联机对战房间（可设密码、公开／私人与排位模式）。",
     joinByCode: "输入好友分享的邀请码快速加入私人或公开房间。",
     tutorialStart: "立即进入 10 章互动教学关卡。",
-    evaThemeSwitch: "切换 EVA 战术控制台主题（ORIG 1995 琥珀原色／MOD 现代战术／MONO 单色磷光）。",
+    evaThemeSwitch: "切换像素终端配色（MOD 黑曜琥珀橘／MONO 纯黑白 1-bit 高对比）。",
   },
   mapPresetHints: {
     random: "随机从 5 张 180° 对称海图中抽取（排位赛排除峡湾海域）。",

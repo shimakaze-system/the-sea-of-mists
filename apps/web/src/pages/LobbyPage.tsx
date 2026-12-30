@@ -10,6 +10,7 @@ import type {
 } from "@som/protocol";
 import { TURN_TIMER_IDS } from "@som/protocol";
 import { buildSelectHint } from "../components/ActionHintTooltip";
+import { PixelIcon } from "../components/PixelIcon";
 import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
 import { formatCountdown, loadLocalBlueprints } from "../lib/storage";
@@ -683,7 +684,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                         {r.status === "waiting" ? dict.waitingBadge : dict.activeBadge}
                       </span>{" "}
                       <span className="badge badge-brass mono">
-                        ⏱ {dict.turnTimerShort[r.turn_timer_id ?? "standard_90"]}
+                        <PixelIcon name="timer" size={10} /> {dict.turnTimerShort[r.turn_timer_id ?? "standard_90"]}
                       </span>{" "}
                       {r.status === "waiting" && r.expires_at != null && (
                         <>

@@ -5,28 +5,19 @@ import {
   type TurnWeatherTransitionState,
 } from "../canvas/tacticalPreview";
 import type { TranslationDict } from "../i18n";
+import { PixelIcon, weatherToPixelIcon } from "./PixelIcon";
 
 interface TurnWeatherOverlayProps {
   transition: TurnWeatherTransitionState;
   dict: TranslationDict;
 }
 
-function weatherGlyph(weather: WeatherKind, timeOfDay: "Day" | "Twilight" | "Night"): string {
-  if (timeOfDay === "Night" || weather === "Night") return "☾";
-  switch (weather) {
-    case "Clear":
-      return timeOfDay === "Twilight" ? "◐" : "☀";
-    case "LightMist":
-      return "≡";
-    case "DenseFog":
-      return "▓";
-    case "Rain":
-      return "⛆";
-    case "Rough":
-      return "≈";
-    default:
-      return "☀";
-  }
+function renderWeatherIcon(
+  weather: WeatherKind,
+  timeOfDay: "Day" | "Twilight" | "Night",
+  size: number,
+) {
+  return <PixelIcon name={weatherToPixelIcon(weather, timeOfDay)} size={size} />;
 }
 
 function formatSignedPct(mod: number): string {
@@ -139,7 +130,7 @@ export const TurnWeatherOverlay: React.FC<TurnWeatherOverlayProps> = ({
                   <div className="turn-wx-state-cap">{dict.turnWeatherBanner.prevLabel}</div>
                   <div className="turn-wx-state-main">
                     <span className="turn-wx-glyph">
-                      {weatherGlyph(prevFx.effectiveWeather, prevFx.effectiveTime)}
+                      {renderWeatherIcon(prevFx.effectiveWeather, prevFx.effectiveTime, 16)}
                     </span>
                     <span>
                       {dict.timeOfDay[prevFx.effectiveTime] ?? prevFx.effectiveTime} ·{" "}
@@ -148,12 +139,12 @@ export const TurnWeatherOverlay: React.FC<TurnWeatherOverlayProps> = ({
                   </div>
                   <div className="turn-wx-state-wind">{fmtWind(prev.windDir, prev.windStrength)}</div>
                 </div>
-                <span className="turn-wx-arrow" aria-hidden="true">➜</span>
+                <span className="turn-wx-arrow" aria-hidden="true">▶</span>
                 <div className="turn-wx-state curr">
                   <div className="turn-wx-state-cap">{dict.turnWeatherBanner.currLabel}</div>
                   <div className="turn-wx-state-main">
                     <span className="turn-wx-glyph">
-                      {weatherGlyph(currFx.effectiveWeather, currFx.effectiveTime)}
+                      {renderWeatherIcon(currFx.effectiveWeather, currFx.effectiveTime, 16)}
                     </span>
                     <span>
                       {dict.timeOfDay[currFx.effectiveTime] ?? currFx.effectiveTime} ·{" "}
@@ -166,7 +157,7 @@ export const TurnWeatherOverlay: React.FC<TurnWeatherOverlayProps> = ({
             ) : (
               <div className="turn-wx-opening-main">
                 <span className="turn-wx-big-glyph">
-                  {weatherGlyph(currFx.effectiveWeather, currFx.effectiveTime)}
+                  {renderWeatherIcon(currFx.effectiveWeather, currFx.effectiveTime, 28)}
                 </span>
                 <div>
                   <div className="turn-wx-opening-title">

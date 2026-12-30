@@ -470,7 +470,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   zoomInHint,
   zoomOutHint,
   zoomFitHint,
-  evaTheme = "original",
+  evaTheme = "modern",
   atlas = defaultPixelAtlas,
   interactionMode = "view",
   reachableMoves = [],
@@ -1308,15 +1308,16 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Center crosshair
-      ctx.strokeStyle = skin.accent;
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(cx - 8, cy);
-      ctx.lineTo(cx + 8, cy);
-      ctx.moveTo(cx, cy - 8);
-      ctx.lineTo(cx, cy + 8);
-      ctx.stroke();
+      // Pixelated objective center crosshair reticle
+      const ix = Math.round(cx);
+      const iy = Math.round(cy);
+      ctx.fillStyle = skin.accent;
+      ctx.fillRect(ix - 8, iy - 1, 5, 2);
+      ctx.fillRect(ix + 3, iy - 1, 5, 2);
+      ctx.fillRect(ix - 1, iy - 8, 2, 5);
+      ctx.fillRect(ix - 1, iy + 3, 2, 5);
+      ctx.fillStyle = skin.accentBright;
+      ctx.fillRect(ix - 1, iy - 1, 2, 2);
     }
 
     // Friendly disengagement dashed boundary line
@@ -2836,58 +2837,118 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         ctx.restore();
       }
 
+      const rsx = Math.round(sx);
+      const rsy = Math.round(sy);
+      const half = Math.round(spriteSize / 2);
+
       if (isSelected) {
-        ctx.strokeStyle = skin.accent;
-        ctx.lineWidth = 2;
-        ctx.strokeRect(sx - spriteSize / 2 - 2, sy - spriteSize / 2 - 2, spriteSize + 4, spriteSize + 4);
+        const bx = rsx - half - 3;
+        const by = rsy - half - 3;
+        const bw = spriteSize + 6;
+        const bh = spriteSize + 6;
+        const arm = 7;
+        ctx.fillStyle = skin.accent;
+        // 4-corner stepped pixel [ ] L-brackets
+        ctx.fillRect(bx, by, arm, 2);
+        ctx.fillRect(bx, by, 2, arm);
+        ctx.fillRect(bx + bw - arm, by, arm, 2);
+        ctx.fillRect(bx + bw - 2, by, 2, arm);
+        ctx.fillRect(bx, by + bh - 2, arm, 2);
+        ctx.fillRect(bx, by + bh - arm, 2, arm);
+        ctx.fillRect(bx + bw - arm, by + bh - 2, arm, 2);
+        ctx.fillRect(bx + bw - 2, by + bh - arm, 2, arm);
       } else if (isTarget) {
-        ctx.strokeStyle = skin.alert;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(sx, sy, spriteSize / 2 + 2, 0, Math.PI * 2);
-        ctx.stroke();
+        const bx = rsx - half - 3;
+        const by = rsy - half - 3;
+        const bw = spriteSize + 6;
+        const bh = spriteSize + 6;
+        ctx.fillStyle = skin.alert;
+        // Stepped target lock reticle (corner ticks + cardinal pips)
+        ctx.fillRect(bx, by, 5, 2);
+        ctx.fillRect(bx, by, 2, 5);
+        ctx.fillRect(bx + bw - 5, by, 5, 2);
+        ctx.fillRect(bx + bw - 2, by, 2, 5);
+        ctx.fillRect(bx, by + bh - 2, 5, 2);
+        ctx.fillRect(bx, by + bh - 5, 2, 5);
+        ctx.fillRect(bx + bw - 5, by + bh - 2, 5, 2);
+        ctx.fillRect(bx + bw - 2, by + bh - 5, 2, 5);
+        ctx.fillRect(rsx - 1, by - 2, 2, 3);
+        ctx.fillRect(rsx - 1, by + bh - 1, 2, 3);
+        ctx.fillRect(bx - 2, rsy - 1, 3, 2);
+        ctx.fillRect(bx + bw - 1, rsy - 1, 3, 2);
       }
 
       ctx.drawImage(sprite, Math.round(sx - spriteSize / 2), Math.round(sy - spriteSize / 2), spriteSize, spriteSize);
 
       if (hasSearchlightOn) {
         ctx.fillStyle = "#FFF4B8";
-        ctx.fillRect(sx - spriteSize / 2 + 1, sy - spriteSize / 2 + 1, 5, 5);
-        ctx.strokeStyle = "#F59E0B";
+        ctx.fillRect(rsx - half + 1, rsy - half + 1, 5, 5);
+        ctx.strokeStyle = skin.isMono1Bit ? "#ffffff" : "#F59E0B";
         ctx.lineWidth = 1;
-        ctx.strokeRect(sx - spriteSize / 2 + 1, sy - spriteSize / 2 + 1, 5, 5);
+        ctx.strokeRect(rsx - half + 1, rsy - half + 1, 5, 5);
       }
 
       if (isFlagship) {
         ctx.fillStyle = skin.accentBright;
-        ctx.fillRect(sx - 2, sy - spriteSize / 2 - 7, 4, 4);
+        ctx.fillRect(rsx - 2, rsy - half - 8, 4, 4);
       }
 
       if (onFire) {
         ctx.fillStyle = "#FF8C42";
-        ctx.fillRect(sx + spriteSize / 2 - 6, sy - spriteSize / 2 + 2, 5, 5);
+        ctx.fillRect(rsx + half - 6, rsy - half + 2, 5, 5);
         ctx.fillStyle = "#FFE066";
-        ctx.fillRect(sx + spriteSize / 2 - 5, sy - spriteSize / 2 + 3, 3, 3);
+        ctx.fillRect(rsx + half - 5, rsy - half + 3, 3, 3);
       }
 
       if (hpFrac !== null) {
-        const bw = 26;
-        ctx.fillStyle = "#060405";
-        ctx.fillRect(sx - bw / 2, sy + spriteSize / 2 - 1, bw, 4);
-        ctx.fillStyle = hpFrac > 0.5 ? skin.mint : hpFrac > 0.25 ? skin.accent : skin.alert;
-        ctx.fillRect(sx - bw / 2 + 1, sy + spriteSize / 2, Math.max(0, Math.round((bw - 2) * hpFrac)), 2);
+        // Discrete 6-segment pixel HP bar
+        const segs = 6;
+        const segW = 3;
+        const gap = 1;
+        const totalW = segs * segW + (segs - 1) * gap + 2;
+        const barX = rsx - Math.round(totalW / 2);
+        const barY = rsy + half - 1;
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(barX, barY, totalW, 4);
+        ctx.fillStyle = skin.isMono1Bit ? "#ffffff" : "rgba(255,255,255,0.22)";
+        ctx.fillRect(barX, barY, totalW, 1);
+        const filled = Math.ceil(Math.max(0, Math.min(1, hpFrac)) * segs);
+        const fillColor = skin.isMono1Bit
+          ? faction === "red"
+            ? skin.alert
+            : "#ffffff"
+          : hpFrac > 0.5
+            ? skin.mint
+            : hpFrac > 0.25
+              ? skin.accent
+              : skin.alert;
+        ctx.fillStyle = fillColor;
+        for (let i = 0; i < filled; i++) {
+          ctx.fillRect(barX + 1 + i * (segW + gap), barY + 1, segW, 2);
+        }
       }
 
-      ctx.font = 'bold 10px "Share Tech Mono", monospace';
+      ctx.font = '400 8px "Silkscreen", "Cubic 11", monospace';
       ctx.textAlign = "center";
-      ctx.fillStyle = skin.panelBg;
-      const tw = ctx.measureText(label).width + 6;
-      ctx.fillRect(sx - tw / 2, sy + spriteSize / 2 + 5, tw, 12);
+      const tw = Math.round(ctx.measureText(label).width) + 8;
+      const lx = rsx - Math.round(tw / 2);
+      const ly = rsy + half + 5;
+      const isInvertedMono = Boolean(skin.isMono1Bit && isSelected && faction !== "red");
+      ctx.fillStyle = isInvertedMono ? "#ffffff" : skin.panelBg;
+      ctx.fillRect(lx, ly, tw, 12);
       ctx.strokeStyle = faction === "blue" ? skin.blue : faction === "red" ? skin.alert : skin.accent;
       ctx.lineWidth = 1;
-      ctx.strokeRect(sx - tw / 2, sy + spriteSize / 2 + 5, tw, 12);
-      ctx.fillStyle = faction === "blue" ? skin.ink : faction === "red" ? "#ffd6d6" : skin.accentBright;
-      ctx.fillText(label, sx, sy + spriteSize / 2 + 14);
+      ctx.strokeRect(lx + 0.5, ly + 0.5, tw - 1, 11);
+      ctx.fillStyle = isInvertedMono
+        ? "#000000"
+        : faction === "blue"
+          ? skin.ink
+          : faction === "red"
+            ? skin.isMono1Bit
+              ? "#ff6b6b"
+              : "#ffd6d6"
+            : skin.accentBright;
+      ctx.fillText(label, rsx, ly + 9);
       void id;
     };
 
@@ -3418,60 +3479,99 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       ctx.restore();
     }
 
-    // Top-right corner Wind Compass Rose (EVA-UI instrument bezel + 3-bar strength gauge)
+    // Top-right corner Wind Compass Rose (pixelated chamfered octagon bezel + 3-block strength gauge)
     if (size.width >= 260 && size.height >= 200) {
-      const rcx = size.width - 44;
+      const rcx = Math.round(size.width - 44);
       const rcy = 48;
       const rad = 24;
       ctx.save();
+      // Chamfered pixel-stepped square/octagon background + border
       ctx.fillStyle = skin.panelBg;
-      ctx.strokeStyle = skin.accent;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(rcx, rcy, rad, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      ctx.fillRect(rcx - rad + 4, rcy - rad, (rad - 4) * 2, rad * 2);
+      ctx.fillRect(rcx - rad, rcy - rad + 4, rad * 2, (rad - 4) * 2);
+      ctx.fillRect(rcx - rad + 2, rcy - rad + 2, (rad - 2) * 2, (rad - 2) * 2);
 
-      ctx.strokeStyle = skin.gridStroke;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(rcx - rad + 5, rcy);
-      ctx.lineTo(rcx + rad - 5, rcy);
-      ctx.moveTo(rcx, rcy - rad + 5);
-      ctx.lineTo(rcx, rcy + rad - 5);
-      ctx.stroke();
+      ctx.fillStyle = skin.accent;
+      // Top & bottom edges
+      ctx.fillRect(rcx - rad + 6, rcy - rad, (rad - 6) * 2, 2);
+      ctx.fillRect(rcx - rad + 6, rcy + rad - 2, (rad - 6) * 2, 2);
+      // Left & right edges
+      ctx.fillRect(rcx - rad, rcy - rad + 6, 2, (rad - 6) * 2);
+      ctx.fillRect(rcx + rad - 2, rcy - rad + 6, 2, (rad - 6) * 2);
+      // Corner steps (45-deg pixel chamfers)
+      const ch = [
+        [-rad + 4, -rad + 2],
+        [-rad + 2, -rad + 4],
+        [rad - 6, -rad + 2],
+        [rad - 4, -rad + 4],
+        [-rad + 4, rad - 4],
+        [-rad + 2, rad - 6],
+        [rad - 6, rad - 4],
+        [rad - 4, rad - 6],
+      ];
+      for (const [dx, dy] of ch) {
+        ctx.fillRect(rcx + dx, rcy + dy, 2, 2);
+      }
 
-      ctx.font = 'bold 9px "Share Tech Mono", monospace';
+      // Stepped pixel crosshair ticks
+      ctx.fillStyle = skin.gridStroke;
+      ctx.fillRect(rcx - rad + 6, rcy - 1, 6, 2);
+      ctx.fillRect(rcx + rad - 12, rcy - 1, 6, 2);
+      ctx.fillRect(rcx - 1, rcy + rad - 12, 2, 6);
+      ctx.fillRect(rcx - 1, rcy - 1, 2, 2);
+
+      ctx.font = '400 8px "Silkscreen", monospace';
       ctx.fillStyle = skin.ink;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("N", rcx, rcy - rad + 8);
+      ctx.fillText("N", rcx, rcy - rad + 9);
 
       const wa = dirToRadians(windDir);
-      const ax = rcx + Math.cos(wa) * (rad - 8);
-      const ay = rcy + Math.sin(wa) * (rad - 8);
-      const bx = rcx - Math.cos(wa) * 10;
-      const by = rcy - Math.sin(wa) * 10;
-      ctx.strokeStyle = skin.mint;
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(bx, by);
-      ctx.lineTo(ax, ay);
-      ctx.stroke();
-      drawArrowHead(ctx, ax, ay, wa, 7, skin.accentBright);
+      const ax = Math.round(rcx + Math.cos(wa) * (rad - 8));
+      const ay = Math.round(rcy + Math.sin(wa) * (rad - 8));
+      const bx = Math.round(rcx - Math.cos(wa) * 10);
+      const by = Math.round(rcy - Math.sin(wa) * 10);
+      // Pixelated line via integer 2x2 steps
+      const steps = Math.max(Math.abs(ax - bx), Math.abs(ay - by), 1);
+      ctx.fillStyle = skin.mint;
+      for (let i = 0; i <= steps; i += 2) {
+        const px = Math.round(bx + ((ax - bx) * i) / steps);
+        const py = Math.round(by + ((ay - by) * i) / steps);
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      }
+      ctx.fillStyle = skin.accentBright;
+      ctx.fillRect(ax - 2, ay - 2, 4, 4);
+      const lx = Math.round(ax - Math.cos(wa - 0.7) * 5);
+      const ly = Math.round(ay - Math.sin(wa - 0.7) * 5);
+      const rx = Math.round(ax - Math.cos(wa + 0.7) * 5);
+      const ry = Math.round(ay - Math.sin(wa + 0.7) * 5);
+      ctx.fillRect(lx - 1, ly - 1, 3, 3);
+      ctx.fillRect(rx - 1, ry - 1, 3, 3);
 
-      // Strength bars (1..3) below compass
+      // Discrete 3-block pixel strength gauge below compass
       const clampedStr = Math.max(1, Math.min(3, Math.round(windStrength)));
-      const barY = rcy + rad + 6;
+      const barY = rcy + rad + 5;
       ctx.fillStyle = skin.panelBg;
       ctx.fillRect(rcx - 24, barY - 2, 48, 12);
+      ctx.strokeStyle = skin.accent;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rcx - 23.5, barY - 1.5, 47, 11);
       for (let b = 0; b < 3; b++) {
-        ctx.fillStyle = b < clampedStr ? skin.accent : "rgba(255, 255, 255, 0.14)";
+        ctx.fillStyle =
+          b < clampedStr
+            ? skin.accent
+            : skin.isMono1Bit
+              ? "#000000"
+              : "rgba(255, 255, 255, 0.14)";
         ctx.fillRect(rcx - 19 + b * 14, barY + 1, 10, 6);
+        if (skin.isMono1Bit && b >= clampedStr) {
+          ctx.strokeStyle = "#ffffff";
+          ctx.strokeRect(rcx - 18.5 + b * 14, barY + 1.5, 9, 5);
+        }
       }
-      ctx.font = 'bold 8px "Share Tech Mono", monospace';
+      ctx.font = '400 8px "Cubic 11", "Silkscreen", monospace';
       ctx.fillStyle = skin.axisText;
-      ctx.fillText(windCompassLabel, rcx, barY + 17);
+      ctx.fillText(windCompassLabel, rcx, barY + 18);
       ctx.restore();
     }
   }, [
@@ -3583,31 +3683,46 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     // Terrain pixels
     for (const [h, k] of terrainCells) {
       const [mx, my] = toMini(h);
-      mctx.fillStyle =
-        k === "Shoal" ? "#4eb5ae" : k === "LowIsland" ? "#9aa87c" : "#676b5e";
+      mctx.fillStyle = skin.isMono1Bit
+        ? k === "Shoal"
+          ? "rgba(255, 255, 255, 0.35)"
+          : "#ffffff"
+        : k === "Shoal"
+          ? "#4eb5ae"
+          : k === "LowIsland"
+            ? "#9aa87c"
+            : "#676b5e";
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
     }
 
     // Smoke / squalls
     for (const [h] of smokeCells) {
       const [mx, my] = toMini(h);
-      mctx.fillStyle = "rgba(220, 234, 240, 0.52)";
+      mctx.fillStyle = skin.isMono1Bit ? "rgba(255, 255, 255, 0.4)" : "rgba(220, 234, 240, 0.52)";
       mctx.fillRect(Math.round(mx - 1), Math.round(my - 1), 3, 3);
     }
     for (const h of squallCells) {
       const [mx, my] = toMini(h);
-      mctx.fillStyle = "rgba(86, 158, 224, 0.55)";
+      mctx.fillStyle = skin.isMono1Bit ? "rgba(255, 255, 255, 0.5)" : "rgba(86, 158, 224, 0.55)";
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
     }
 
-    // Objectives
+    // Objectives (pixelated hollow frame + center pip)
     for (const obj of objectiveHexes) {
       const [mx, my] = toMini(obj);
+      const ix = Math.round(mx - 2);
+      const iy = Math.round(my - 2);
       mctx.fillStyle = skin.accent;
-      mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 5, 5);
+      mctx.fillRect(ix, iy, 5, 5);
+      if (skin.isMono1Bit) {
+        mctx.fillStyle = "#000000";
+        mctx.fillRect(ix + 1, iy + 1, 3, 3);
+        mctx.fillStyle = "#ffffff";
+        mctx.fillRect(ix + 2, iy + 2, 1, 1);
+      }
     }
 
-    // Friendly & spotted enemy ships
+    // Friendly & spotted enemy ships (integer pixel blips)
     for (const s of friendlyShips) {
       if (!s.alive || s.disengaged) continue;
       const [mx, my] = toMini(s.pos);
@@ -3621,21 +3736,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       mctx.fillRect(Math.round(mx - 2), Math.round(my - 2), 4, 4);
     }
 
-    // Current viewport box
+    // Current viewport box (crisp 2px pixel corners)
     const tl = fromScreen(0, 0);
     const br = fromScreen(size.width, size.height);
-    const vx1 = ((tl.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
-    const vy1 = ((tl.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
+    const vx1 = Math.round(Math.max(1, ((tl.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W));
+    const vy1 = Math.round(Math.max(1, ((tl.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H));
     const vx2 = ((br.wx - (mapBounds.cx - mapBounds.width / 2)) / mapBounds.width) * MINIMAP_W;
     const vy2 = ((br.wy - (mapBounds.cy - mapBounds.height / 2)) / mapBounds.height) * MINIMAP_H;
+    const vw = Math.round(Math.min(MINIMAP_W - 2, Math.max(6, vx2 - vx1)));
+    const vh = Math.round(Math.min(MINIMAP_H - 2, Math.max(6, vy2 - vy1)));
     mctx.strokeStyle = skin.accent;
-    mctx.lineWidth = 1;
-    mctx.strokeRect(
-      Math.max(1, vx1),
-      Math.max(1, vy1),
-      Math.min(MINIMAP_W - 2, Math.max(4, vx2 - vx1)),
-      Math.min(MINIMAP_H - 2, Math.max(4, vy2 - vy1)),
-    );
+    mctx.lineWidth = 2;
+    mctx.strokeRect(vx1, vy1, vw, vh);
   }, [
     minimapOpen,
     mapBounds.cx,
