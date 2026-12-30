@@ -73,7 +73,7 @@ mod tests {
         let red_tp: u32 = red.iter().map(|s| s.total_tp).sum();
         let usn_tp: u32 = usn.iter().map(|s| s.total_tp).sum();
         assert_eq!(blue_tp, 1000);
-        assert_eq!(red_tp, 1000);
+        assert_eq!(red_tp, 995);
         assert!(usn_tp <= 1000);
     }
 
@@ -1500,6 +1500,7 @@ mod tests {
                 damage_buoyancy: 300.0,
                 crit_chance: 0.0,
                 is_wall: false,
+            is_aerial: false,
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![target_pos],
@@ -1579,6 +1580,7 @@ mod tests {
                 damage_buoyancy: 100.0,
                 crit_chance: 0.0,
                 is_wall: false,
+            is_aerial: false,
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![obs_pos.step(Facing::new(0))],
@@ -2769,7 +2771,7 @@ mod tests {
                 target_ship_id: enemy_id,
                 spot_for_ship_id: None, // CV defaults to alive flagship bb_rig_id
             },
-            crate::aviation::AirMission::FighterIntercept { center: dest_a }, // capped to 1/turn
+            crate::aviation::AirMission::FighterIntercept { center: dest_a, escort_ship_id: None }, // capped to 1/turn
         ];
 
         eng.submit_orders(
@@ -2882,10 +2884,24 @@ mod tests {
         turn_ord.launch_air_missions = vec![crate::aviation::AirMission::SectorRecon { center: dest_a }];
         eng3.submit_orders(0, TurnOrders { ship_orders: vec![turn_ord], coordinated_actions: vec![] }).unwrap();
         eng3.submit_orders(1, TurnOrders::default()).unwrap();
-        assert!(eng3.state.flights.is_empty(), "turning blocks CV launch");
+        // Deferred to pulse 3 (rudder lag 2 -> turn completes on P2 -> launch on P3)
+        assert!(eng3.state.flights.is_empty(), "turning CV must NOT launch immediately on P1");
+        assert_eq!(
+            eng3.state.ships.iter().find(|s| s.id == cv3_id).unwrap().pending_air_launch.as_ref().map(|(p, _)| *p),
+            Some(3),
+            "turning CV schedules deferred launch on P3"
+        );
+        // Step P1 and P2: still not launched
+        let _ = eng3.step();
+        let _ = eng3.step();
+        assert!(eng3.state.flights.is_empty(), "deferred CV flight must not launch before P3");
+        // Step P3: launched with speed 9
+        let _ = eng3.step();
+        let spawned = eng3.state.flights.iter().find(|f| f.home_ship_id == cv3_id).expect("deferred flight spawns on P3");
+        assert_eq!(spawned.speed_hex_per_turn, 9, "carrier flight speed is 9 hex/turn");
         assert_eq!(
             eng3.state.ships.iter().find(|s| s.id == cv3_id).unwrap().recon_flights_left,
-            recon3_before
+            recon3_before - 1
         );
     }
 
@@ -3355,18 +3371,18 @@ mod tests {
         assert_eq!(reg.hull("bc_kongo").unwrap().secondary_gun_id, "gun_140_ijn");
         assert_eq!(reg.hull("ca_myoko").unwrap().secondary_gun_id, "gun_127_ijn");
 
-        // CV air wing reallocation
+        // CV air wing reallocation (cv_hosho capacity = 4: 1R + 2F + 1T)
         let cv_ok = validate_ship_design(
             &reg,
-            &ShipBlueprintConfig::stock("Strike Hosho", "cv_hosho").with_cv_air_wing(0, 1, 2),
+            &ShipBlueprintConfig::stock("Strike Hosho", "cv_hosho").with_cv_air_wing(1, 1, 2),
         )
         .unwrap();
-        assert_eq!(cv_ok.hull.carrier_recon_flights, 0);
+        assert_eq!(cv_ok.hull.carrier_recon_flights, 1);
         assert_eq!(cv_ok.hull.carrier_fighter_flights, 1);
         assert_eq!(cv_ok.hull.carrier_torpedo_flights, 2);
 
         let cv_bad =
-            ShipBlueprintConfig::stock("Overfill Hosho", "cv_hosho").with_cv_air_wing(2, 2, 2);
+            ShipBlueprintConfig::stock("Overfill Hosho", "cv_hosho").with_cv_air_wing(2, 2, 3);
         assert!(matches!(
             validate_ship_design(&reg, &cv_bad),
             Err(RefitError::InvalidCarrierAirWing { .. })
@@ -4051,6 +4067,7 @@ hull_id = "dd_raubtier"
             damage_buoyancy: 80.0,
             crit_chance: 0.3,
             is_wall: false,
+            is_aerial: false,
             spotted_by: [false; 2],
             trail: vec![dd_pos],
             spotted_trail: Default::default(),
@@ -4644,6 +4661,7 @@ hull_id = "dd_raubtier"
             damage_buoyancy: 100.0,
             crit_chance: 0.1,
             is_wall: false,
+            is_aerial: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![blue_pos, Hex::new(blue_pos.q + 1, blue_pos.r)],
@@ -4678,6 +4696,7 @@ hull_id = "dd_raubtier"
             damage_buoyancy: 100.0,
             crit_chance: 0.1,
             is_wall: false,
+            is_aerial: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![launch_origin, h1, h2, h3, spotted_hex],
@@ -4709,6 +4728,7 @@ hull_id = "dd_raubtier"
             damage_buoyancy: 100.0,
             crit_chance: 0.1,
             is_wall: false,
+            is_aerial: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![short_launch, short_h1, spotted_hex],
@@ -4979,5 +4999,181 @@ hull_id = "dd_raubtier"
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn carrier_rework_hulls_preset_and_deferred_abort() {
+        let reg = DataRegistry::load_default().unwrap();
+        let argus = reg.hull("cv_argus").unwrap();
+        let hosho = reg.hull("cv_hosho").unwrap();
+        let langley = reg.hull("cv_langley").unwrap();
+        assert_eq!(argus.base_tp, 225);
+        assert_eq!(argus.carrier_recon_flights + argus.carrier_fighter_flights + argus.carrier_torpedo_flights, 5);
+        assert_eq!(hosho.base_tp, 205);
+        assert_eq!(hosho.carrier_recon_flights + hosho.carrier_fighter_flights + hosho.carrier_torpedo_flights, 4);
+        assert_eq!(langley.base_tp, 235);
+        assert_eq!(langley.carrier_recon_flights + langley.carrier_fighter_flights + langley.carrier_torpedo_flights, 6);
+
+        let ijn = validate_fleet(&reg, &swift_shadow_sample_fleet(), 1000).unwrap();
+        let ijn_tp: u32 = ijn.iter().map(|s| s.total_tp).sum();
+        assert!(ijn_tp <= 1000, "IJN preset must fit 1000 TP budget, got {ijn_tp}");
+
+        // Deferred launch aborts cleanly without decrementing hangar if deck damaged before P3
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &[
+                ShipBlueprintConfig::stock("Blue CV", "cv_hosho"),
+                ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+            ],
+            &[
+                ShipBlueprintConfig::stock("Red BB", "bb_queen_elizabeth"),
+                ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+            ],
+            2000,
+            2000,
+            77,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Day;
+        let cv_id = eng.state.ships.iter().find(|s| s.design.name == "Blue CV").unwrap().id;
+        let before = eng.state.ships.iter().find(|s| s.id == cv_id).unwrap().recon_flights_left;
+        let mut ord = ShipOrder::hold(cv_id);
+        ord.telegraph = Some(Telegraph::Half);
+        ord.turn = TurnCmd::Right;
+        ord.launch_air_missions = vec![crate::aviation::AirMission::SectorRecon {
+            center: Hex::new(14, 8),
+        }];
+        eng.submit_orders(0, TurnOrders { ship_orders: vec![ord], coordinated_actions: vec![] }).unwrap();
+        eng.submit_orders(1, TurnOrders::default()).unwrap();
+        // Advance past any P1/P2 interrupts until Resolving pulse 3 is reached
+        for _ in 0..12 {
+            match eng.state.phase {
+                Phase::Resolving { pulse: 3 } => break,
+                Phase::InterruptPause { pending_sides, .. } => {
+                    if pending_sides[0] {
+                        eng.submit_interrupt_orders(0, vec![]).unwrap();
+                    }
+                    if pending_sides[1] {
+                        eng.submit_interrupt_orders(1, vec![]).unwrap();
+                    }
+                }
+                _ => {
+                    let _ = eng.step();
+                }
+            }
+        }
+        assert!(
+            matches!(eng.state.phase, Phase::Resolving { pulse: 3 }),
+            "expected to reach P3 before abort check, got {:?}",
+            eng.state.phase
+        );
+        eng.state.ships.iter_mut().find(|s| s.id == cv_id).unwrap().flight_deck_damaged_turns = 2;
+        let _ = eng.step(); // P3 (attempts deferred launch -> aborts)
+        assert!(eng.state.flights.is_empty(), "damaged deck aborts deferred launch");
+        assert_eq!(
+            eng.state.ships.iter().find(|s| s.id == cv_id).unwrap().recon_flights_left,
+            before,
+            "aborted deferred launch preserves hangar count"
+        );
+        assert!(eng.state.events.iter().any(|e| matches!(
+            &e.payload,
+            Some(LogEventPayload::FlightLaunchAborted { ship_id, reason }) if *ship_id == cv_id && reason == "flight_deck_damaged"
+        )));
+    }
+
+    #[test]
+    fn carrier_rework_aerial_torp_zero_arming_and_cap_suppression() {
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &[
+                ShipBlueprintConfig::stock("Blue CV", "cv_langley"),
+                ShipBlueprintConfig::stock("Blue BB", "bb_queen_elizabeth"),
+                ShipBlueprintConfig::stock("Blue DD", "dd_v_and_w"),
+            ],
+            &[
+                ShipBlueprintConfig::stock("Red CV", "cv_hosho"),
+                ShipBlueprintConfig::stock("Red DD", "dd_v_and_w"),
+            ],
+            2000,
+            2000,
+            99,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Day;
+
+        // Aerial torpedo drops armed immediately (zero arming distance)
+        let drop_pos = Hex::new(15, 10);
+        eng.spawn_aerial_torpedo(0, 9001, drop_pos, Facing::new(1), 3, 2, false);
+        assert_eq!(eng.state.torpedoes.len(), 3);
+        assert!(eng.state.torpedoes.iter().all(|t| t.is_aerial && t.armed));
+        eng.state.torpedoes.clear();
+
+        // CAP-suppressed aerial torpedo drops 1 fewer torpedo (3 -> 2)
+        eng.spawn_aerial_torpedo(0, 9002, drop_pos, Facing::new(1), 3, 2, true);
+        assert_eq!(eng.state.torpedoes.len(), 2);
+        assert!(eng.state.torpedoes.iter().all(|t| t.is_aerial && t.armed));
+        eng.state.torpedoes.clear();
+
+        // Carrier flight speed 9 vs floatplane 8; CAP 5-hex escort tracking & active pursuit
+        let blue_bb_id = eng.state.ships.iter().find(|s| s.design.name == "Blue BB").unwrap().id;
+        let blue_cv_id = eng.state.ships.iter().find(|s| s.design.name == "Blue CV").unwrap().id;
+        let red_cv_id = eng.state.ships.iter().find(|s| s.design.name == "Red CV").unwrap().id;
+        let bb_pos = Hex::new(10, 10);
+        eng.state.ships.iter_mut().find(|s| s.id == blue_bb_id).unwrap().pos = bb_pos;
+        eng.state.ships.iter_mut().find(|s| s.id == blue_cv_id).unwrap().pos = Hex::new(8, 10);
+
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 7001,
+            owner_side: 0,
+            home_ship_id: blue_cv_id,
+            is_floatplane: false,
+            kind: crate::aviation::AirKind::Fighter,
+            pos: Hex::new(10, 10),
+            last_known_dest: bb_pos,
+            speed_hex_per_turn: 9,
+            recon_radius: 5,
+            endurance_turns: 5,
+            mission: crate::aviation::AirMission::FighterIntercept {
+                center: Hex::new(1, 1),
+                escort_ship_id: Some(blue_bb_id),
+            },
+            strength: 3,
+            max_strength: 3,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        let enemy_torp_pos = Hex::new(14, 10); // distance 4 from escorted Blue BB (<= 5 CAP zone)
+        eng.state.flights.push(crate::aviation::AirFlight {
+            id: 7002,
+            owner_side: 1,
+            home_ship_id: red_cv_id,
+            is_floatplane: false,
+            kind: crate::aviation::AirKind::Torpedo,
+            pos: enemy_torp_pos,
+            last_known_dest: enemy_torp_pos,
+            speed_hex_per_turn: 9,
+            recon_radius: 2,
+            endurance_turns: 5,
+            mission: crate::aviation::AirMission::SectorRecon { center: enemy_torp_pos },
+            strength: 3,
+            max_strength: 3,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: true,
+            active: true,
+        });
+
+        eng.move_flights_on_pulse(1);
+        let cap = eng.state.flights.iter().find(|f| f.id == 7001).unwrap();
+        assert_eq!(cap.last_known_dest, bb_pos, "CAP anchor follows escorted ship");
+        assert!(
+            cap.pos.distance(enemy_torp_pos) < bb_pos.distance(enemy_torp_pos),
+            "CAP actively pursues enemy torpedo flight inside 5-hex escort zone"
+        );
     }
 }

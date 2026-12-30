@@ -22,7 +22,11 @@ pub enum AirMission {
         #[serde(default)]
         spot_for_ship_id: Option<u32>,
     },
-    FighterIntercept { center: Hex },
+    FighterIntercept {
+        center: Hex,
+        #[serde(default)]
+        escort_ship_id: Option<u32>,
+    },
     TorpedoHarassment { target_ship_id: u32 },
     ReturnToCarrier,
 }

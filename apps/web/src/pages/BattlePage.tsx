@@ -1069,6 +1069,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     : { ship_id: -1 };
 
   const patchOrder = (shipId: number, patch: Partial<ShipOrder>) => {
+    let clearedInvalidCvAir = false;
     setShipOrders((prev) => {
       const existing = prev[shipId];
       const ship = view?.friendly_ships.find((s) => s.id === shipId);
@@ -1076,14 +1077,37 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         ship_id: shipId,
         cease_fire: Boolean(ship?.cease_fire_active),
       };
+      const next: ShipOrder = {
+        ...base,
+        ...patch,
+      };
+      if (ship && view && ship.design.hull.ship_class === "CV") {
+        const queued = getQueuedAirMissions(next);
+        if (queued.length > 0 && !("launch_air_missions" in patch)) {
+          const deck = evaluateCarrierFlightDeck(
+            ship,
+            next,
+            view.weather,
+            view.time_of_day ?? "Day",
+          );
+          const hasStrike = queued.some(
+            (m) => typeof m === "object" && "TorpedoHarassment" in m,
+          );
+          if (!deck.canLaunchAny || (hasStrike && !deck.canLaunchTorpedo)) {
+            next.launch_air_missions = [];
+            next.launch_air = null;
+            clearedInvalidCvAir = true;
+          }
+        }
+      }
       return {
         ...prev,
-        [shipId]: {
-          ...base,
-          ...patch,
-        },
+        [shipId]: next,
       };
     });
+    if (clearedInvalidCvAir && selectedShipId === shipId) {
+      setAirAimKind((k) => (k && k.startsWith("cv_") ? null : k));
+    }
     if (isTutorial) {
       setTutorialFlags((prev) => ({
         ...prev,
@@ -1785,9 +1809,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         mode: "hex",
         missionLabel: dict.airMissionCap,
         tag: dict.airTagCap,
-        radius: 3,
+        radius: 5,
         isStrike: false,
         isSpotting: false,
+        allowFriendlyEscort: true,
       };
     }
     return {
@@ -1830,9 +1855,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             isStrike: false,
           });
         } else if ("FighterIntercept" in m) {
+          const escId = m.FighterIntercept.escort_ship_id ?? null;
+          const escShip =
+            escId != null
+              ? view.friendly_ships.find((s) => s.id === escId && s.alive && !s.disengaged)
+              : undefined;
+          const capDest = escShip?.pos ?? m.FighterIntercept.center;
           const pv = computeAirPreviewPath(
             ship.pos,
-            m.FighterIntercept.center,
+            capDest,
             enemyPositions,
             view.map_width,
             view.map_height,
@@ -1841,11 +1872,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           out.push({
             shipId: ship.id,
             origin: ship.pos,
-            dest: m.FighterIntercept.center,
+            dest: capDest,
             path: pv.path,
             tag: dict.airTagCap,
-            radius: 3,
+            radius: 5,
             isStrike: false,
+            isCap: true,
+            escortShipId: escId,
           });
         } else if ("ArtillerySpotting" in m) {
           const enemy = view.spotted_enemies.find((e) => e.id === m.ArtillerySpotting.target_ship_id);
@@ -1915,12 +1948,17 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     setAirAimKind(null);
   };
 
-  const handleSelectAirHex = (hex: Hex) => {
+  const handleSelectAirHex = (hex: Hex, escortShipId?: number | null) => {
     if (!airAimKind) return;
     if (airAimKind === "fp_recon" || airAimKind === "cv_recon") {
       queueAirMission({ SectorRecon: { center: hex } });
     } else if (airAimKind === "cv_cap") {
-      queueAirMission({ FighterIntercept: { center: hex } });
+      queueAirMission({
+        FighterIntercept: {
+          center: hex,
+          escort_ship_id: escortShipId ?? null,
+        },
+      });
     }
   };
 
@@ -5556,7 +5594,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       const benShip = view.friendly_ships.find((s) => s.id === (m.ArtillerySpotting.spot_for_ship_id ?? selectedShip.id));
                       return `${dict.airMissionSpotting} → ${enLabel}${benShip ? ` (${benShip.design.name})` : ""}`;
                     }
-                    if ("FighterIntercept" in m) return `${dict.airMissionCap} (${m.FighterIntercept.center.q},${m.FighterIntercept.center.r})`;
+                    if ("FighterIntercept" in m) {
+                      const escId = m.FighterIntercept.escort_ship_id;
+                      if (escId != null) {
+                        const escShip = view.friendly_ships.find((s) => s.id === escId);
+                        const escLabel = escShip ? escShip.design.name : `#${escId}`;
+                        return interpolate(dict.airMissionCapEscort, { ship: escLabel });
+                      }
+                      return `${dict.airMissionCap} (${m.FighterIntercept.center.q},${m.FighterIntercept.center.r})`;
+                    }
                     const en = view.spotted_enemies.find((e) => e.id === m.TorpedoHarassment.target_ship_id);
                     const enLabel = en ? `${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}` : `#${m.TorpedoHarassment.target_ship_id}`;
                     return `${dict.airMissionStrike} → ${enLabel}`;
@@ -6016,7 +6062,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             border: `1px solid ${deck.canLaunchAny && !cvDcLocked ? "var(--eu-mint)" : "var(--eu-alert)"}`,
                           }}
                         >
-                          {deck.canLaunchAny && !cvDcLocked ? dict.cvDeckReady : dict.cvDeckBlocked}
+                          {deck.canLaunchAny && !cvDcLocked
+                            ? deck.launchPulse && deck.launchPulse > 1
+                              ? interpolate(dict.cvLaunchDeferred, { pulse: deck.launchPulse })
+                              : dict.cvDeckReady
+                            : dict.cvDeckBlocked}
                         </span>
                       </div>
 
@@ -6176,26 +6226,54 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         <div
                           style={{
                             marginTop: 4,
-                            padding: "3px 6px",
+                            padding: "4px 6px",
                             borderRadius: 0,
-                            background: "var(--eu-blue-soft)",
-                            border: "1px solid var(--eu-blue)",
+                            background: airAimKind === "cv_cap" ? "var(--eu-mint-soft)" : "var(--eu-blue-soft)",
+                            border: `1px solid ${airAimKind === "cv_cap" ? "var(--eu-mint)" : "var(--eu-blue)"}`,
                             fontSize: 10,
-                            color: "var(--eu-blue-ink)",
+                            color: airAimKind === "cv_cap" ? "var(--eu-mint)" : "var(--eu-blue-ink)",
                             display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
+                            flexDirection: "column",
                             gap: 4,
                           }}
                         >
-                          <span>
-                            {airAimKind === "cv_recon" || airAimKind === "cv_cap"
-                              ? dict.airAimPromptHex
-                              : dict.airAimPromptEnemy}
-                          </span>
-                          <button className="btn btn-sm" style={{ padding: "0 5px", fontSize: 9.5 }} onClick={() => setAirAimKind(null)}>
-                            {dict.cancel}
-                          </button>
+                          <div className="between" style={{ gap: 4 }}>
+                            <span>
+                              {airAimKind === "cv_cap"
+                                ? dict.airAimPromptCap
+                                : airAimKind === "cv_recon"
+                                  ? dict.airAimPromptHex
+                                  : dict.airAimPromptEnemy}
+                            </span>
+                            <button className="btn btn-sm" style={{ padding: "0 5px", fontSize: 9.5 }} onClick={() => setAirAimKind(null)}>
+                              {dict.cancel}
+                            </button>
+                          </div>
+                          {airAimKind === "cv_cap" && aliveFriendly.length > 0 && (
+                            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+                              <span style={{ color: "var(--eu-muted)", fontSize: 9.5 }}>
+                                {dict.cvEscortQuickLabel}
+                              </span>
+                              {aliveFriendly.map((fs) => (
+                                <button
+                                  key={fs.id}
+                                  type="button"
+                                  className="btn btn-sm"
+                                  style={{ padding: "1px 5px", fontSize: 9.5 }}
+                                  onClick={() =>
+                                    queueAirMission({
+                                      FighterIntercept: {
+                                        center: fs.pos,
+                                        escort_ship_id: fs.id,
+                                      },
+                                    })
+                                  }
+                                >
+                                  {fs.design.name}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
 

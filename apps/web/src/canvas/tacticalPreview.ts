@@ -2144,12 +2144,14 @@ export interface CarrierFlightDeckStatus {
   fireAndSmokeOk: boolean;
   weatherReconCapOk: boolean;
   weatherTorpedoOk: boolean;
+  launchPulse: number | null;
+  hasLaunchWindow: boolean;
   canLaunchReconCap: boolean;
   canLaunchTorpedo: boolean;
   canLaunchAny: boolean;
 }
 
-/** Early carrier flight deck readiness check (omnidirectional launch: headwind requirement removed). */
+/** Early carrier flight deck readiness check (supports deferred launch on the pulse after a turn completes). */
 export function evaluateCarrierFlightDeck(
   ship: ShipState,
   order: ShipOrder | undefined,
@@ -2159,11 +2161,24 @@ export function evaluateCarrierFlightDeck(
   const effTel = order?.telegraph ?? ship.telegraph;
   const deckIntact = ship.flight_deck_damaged_turns === 0;
   const speedOk = effTel === "Half" || effTel === "Full";
-  const courseStraight =
-    !ship.turned_sharply_this_turn &&
-    !ship.pending_turn &&
-    (!order?.turn || order.turn === "None") &&
-    !order?.follow_leader_id;
+
+  const willTurn = Boolean(order?.turn && order.turn !== "None");
+  const isFollowing = Boolean(
+    order?.follow_leader_id || (ship.follow_leader_id != null && !willTurn),
+  );
+  let launchPulse: number | null = 1;
+  if (isFollowing) {
+    launchPulse = null;
+  } else if (ship.pending_turn) {
+    const rem = Math.max(1, ship.pending_turn[1]);
+    launchPulse = rem + 1 <= 6 ? rem + 1 : null;
+  } else if (willTurn) {
+    const lag = ship.design.hull.rudder_lag_pulses ?? 0;
+    launchPulse = lag === 0 ? 1 : lag + 1 <= 6 ? lag + 1 : null;
+  }
+  const hasLaunchWindow = launchPulse !== null;
+  const courseStraight = hasLaunchWindow;
+
   const fireAndSmokeOk =
     ship.fire_stacks < 2 &&
     !ship.fire_zones?.[1] &&
@@ -2175,7 +2190,7 @@ export function evaluateCarrierFlightDeck(
     tod !== "Night" && (weather === "Clear" || weather === "LightMist" || weather === "Rain");
   const weatherTorpedoOk =
     tod === "Day" && (weather === "Clear" || weather === "LightMist");
-  const deckBaseOk = deckIntact && speedOk && courseStraight && fireAndSmokeOk;
+  const deckBaseOk = deckIntact && speedOk && hasLaunchWindow && fireAndSmokeOk;
   const canLaunchReconCap = deckBaseOk && weatherReconCapOk;
   const canLaunchTorpedo = deckBaseOk && weatherTorpedoOk;
   return {
@@ -2185,6 +2200,8 @@ export function evaluateCarrierFlightDeck(
     fireAndSmokeOk,
     weatherReconCapOk,
     weatherTorpedoOk,
+    launchPulse,
+    hasLaunchWindow,
     canLaunchReconCap,
     canLaunchTorpedo,
     canLaunchAny: canLaunchReconCap || canLaunchTorpedo,

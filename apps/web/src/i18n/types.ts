@@ -428,6 +428,10 @@ export interface TranslationDict {
   cvHangarTorpedo: string;
   cvSpotForLabel: string;
   cvOnePerTurnNote: string;
+  cvLaunchDeferred: string;
+  cvEscortQuickLabel: string;
+  airAimPromptCap: string;
+  airMissionCapEscort: string;
   airQueuedHeader: string;
   airTagRecon: string;
   airTagSpot: string;

@@ -32,6 +32,7 @@ import {
   emergencyActionCpCost,
   estimateGunneryHit,
   evaluateArmorZone,
+  evaluateCarrierFlightDeck,
   evaluateCarrierMissionBlockReasons,
   evaluateCountdownHalfAlert,
   evaluateFloatplaneBlockReasons,
@@ -805,7 +806,7 @@ describe("tacticalPreview rules parity", () => {
     expect(
       evaluateCarrierMissionBlockReasons({
         ship: { ...cvShip, flight_deck_damaged_turns: 2, telegraph: "Stop" },
-        order: { ship_id: cvShip.id, turn: "Left" },
+        order: { ship_id: cvShip.id, follow_leader_id: 99 },
         weather: "Clear",
         timeOfDay: "Day",
         canEdit: true,
@@ -1019,6 +1020,66 @@ describe("tacticalPreview rules parity", () => {
     const dayRain = estimateGunneryHit(cl, gun, target, "Rain", [], [], null, null, undefined, undefined, "Day", false);
     expect(illumRain.hitChance).toBeGreaterThan(darkRain.hitChance);
     expect(illumRain.hitChance).toBeCloseTo(dayRain.hitChance, 6);
+  });
+
+  it("evaluates deferred CV launch windows after turns and predicted telegraph changes", () => {
+    const cv = {
+      id: 1,
+      side: 0,
+      is_flagship: false,
+      is_merchant: false,
+      alive: true,
+      disengaged: false,
+      pos: { q: 5, r: 5 },
+      facing: 0,
+      telegraph: "Slow",
+      speed_hex: 1,
+      flight_deck_damaged_turns: 0,
+      fire_stacks: 0,
+      fire_zones: [false, false, false, false],
+      smoke_active: false,
+      pending_turn: null,
+      follow_leader_id: null,
+      recon_flights_left: 1,
+      fighter_flights_left: 2,
+      torpedo_flights_left: 1,
+      design: {
+        hull: {
+          ship_class: "CV",
+          rudder_lag_pulses: 2,
+        },
+      },
+    } as unknown as ShipState;
+
+    // Switching Slow -> Half + ordering a turn (lag 2) schedules deferred launch on P3
+    const turningDeck = evaluateCarrierFlightDeck(
+      cv,
+      { ship_id: 1, telegraph: "Half", turn: "Right" },
+      "Clear",
+      "Day",
+    );
+    expect(turningDeck.speedOk).toBe(true);
+    expect(turningDeck.launchPulse).toBe(3);
+    expect(turningDeck.hasLaunchWindow).toBe(true);
+    expect(turningDeck.canLaunchAny).toBe(true);
+
+    // Pending turn finishing too late (rem=6 -> pulse 7 > 6) blocks launch with cv_turning
+    const overflowCv = { ...cv, telegraph: "Half", pending_turn: ["Left", 6] } as unknown as ShipState;
+    const overflowDeck = evaluateCarrierFlightDeck(overflowCv, undefined, "Clear", "Day");
+    expect(overflowDeck.launchPulse).toBeNull();
+    expect(overflowDeck.hasLaunchWindow).toBe(false);
+    expect(overflowDeck.canLaunchAny).toBe(false);
+    const reasons = evaluateCarrierMissionBlockReasons({
+      ship: overflowCv,
+      order: undefined,
+      weather: "Clear",
+      timeOfDay: "Day",
+      canEdit: true,
+      dcLocked: false,
+      spottedEnemyCount: 1,
+      mission: "cap",
+    });
+    expect(reasons).toContain("cv_turning");
   });
 });
 

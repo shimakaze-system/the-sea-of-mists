@@ -80,8 +80,10 @@ export interface AirCommittedPreview {
   tag: string;
   radius: number;
   isStrike: boolean;
+  isCap?: boolean;
   targetEnemyId?: number | null;
   spotForShipId?: number | null;
+  escortShipId?: number | null;
 }
 
 export interface AirAimDraft {
@@ -94,6 +96,7 @@ export interface AirAimDraft {
   isStrike: boolean;
   isSpotting: boolean;
   spotForShipId?: number | null;
+  allowFriendlyEscort?: boolean;
 }
 
 export interface AirTagLabels {
@@ -293,7 +296,7 @@ export interface HexCanvasProps {
   onSelectShip?: (shipId: number) => void;
   onSelectEnemy?: (enemyId: number) => void;
   onSelectSecondaryEnemy?: (enemyId: number) => void;
-  onSelectAirHex?: (hex: Hex) => void;
+  onSelectAirHex?: (hex: Hex, escortShipId?: number | null) => void;
   onSelectAirEnemy?: (enemyId: number) => void;
   onSelectStarShellHex?: (hex: Hex) => void;
   onSelectSearchlightDir?: (dir12: number) => void;
@@ -817,6 +820,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
   const hoveredAirPreview = useMemo((): {
     targetHex: Hex;
     validEnemy: boolean;
+    escortShipId: number | null;
     preview: AirPreviewPath;
   } | null => {
     if (
@@ -831,8 +835,18 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     if (!inMapBounds(hex, mapWidth, mapHeight)) return null;
     const activeEnemies = enemyShips.filter((e) => !isFullShip(e) || (e.alive && !e.disengaged));
     const hitEnemy = activeEnemies.find((e) => e.pos.q === hex.q && e.pos.r === hex.r);
+    const hitFriendly = airAimDraft.allowFriendlyEscort
+      ? friendlyShips.find(
+          (s) => s.alive && !s.disengaged && s.pos.q === hex.q && s.pos.r === hex.r,
+        )
+      : undefined;
     const validEnemy = airAimDraft.mode === "hex" ? true : Boolean(hitEnemy);
-    const destHex = airAimDraft.mode === "enemy" && hitEnemy ? hitEnemy.pos : hex;
+    const destHex =
+      airAimDraft.mode === "enemy" && hitEnemy
+        ? hitEnemy.pos
+        : hitFriendly
+          ? hitFriendly.pos
+          : hex;
     const preview = computeAirPreviewPath(
       airAimDraft.origin,
       destHex,
@@ -841,8 +855,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       mapHeight,
       airAimDraft.isStrike ? "strike" : airAimDraft.isSpotting ? "spot3" : "avoid",
     );
-    return { targetHex: destHex, validEnemy, preview };
-  }, [interactionMode, airAimDraft, cursorPos, enemyShips, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
+    return { targetHex: destHex, validEnemy, escortShipId: hitFriendly?.id ?? null, preview };
+  }, [interactionMode, airAimDraft, cursorPos, enemyShips, friendlyShips, zoom, pan, size, mapBounds, mapWidth, mapHeight]);
 
   // Aircraft hover inspection (friendly & spotted enemy flights, matching rendered stacked offsets)
   const hoveredFlight = useMemo((): Extract<CursorTooltipContext, { kind: "flight" }> | null => {
@@ -2632,7 +2646,9 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           ? "#FF9E68"
           : airAimDraft.isSpotting
             ? "#FFE28A"
-            : "#68D8F8";
+            : airAimDraft.allowFriendlyEscort
+              ? "#5EE39B"
+              : "#68D8F8";
         drawAirPath(hoveredAirPreview.preview.path, stroke, 2.2, [5, 4]);
         const endHex = hoveredAirPreview.preview.finalHex;
         drawAirHexRadiusRing(
@@ -2640,7 +2656,11 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           airAimDraft.radius,
           stroke,
           [4, 3],
-          airAimDraft.isStrike ? "rgba(255, 130, 80, 0.08)" : "rgba(104, 216, 248, 0.07)",
+          airAimDraft.isStrike
+            ? "rgba(255, 130, 80, 0.08)"
+            : airAimDraft.allowFriendlyEscort
+              ? "rgba(94, 227, 155, 0.08)"
+              : "rgba(104, 216, 248, 0.07)",
         );
         if (airAimDraft.isSpotting && airAimDraft.spotForShipId != null) {
           const benShip = friendlyShips.find((s) => s.id === airAimDraft.spotForShipId && s.alive && !s.disengaged);
@@ -2650,15 +2670,31 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         }
         const ew = hexToWorld(endHex, HEX_RADIUS);
         const [ex, ey] = toScreen(ew.x, ew.y);
-        drawAirPill(ex, ey - 10, airAimDraft.tag, "rgba(12, 24, 36, 0.90)", stroke, stroke);
+        const pillText =
+          hoveredAirPreview.escortShipId != null
+            ? `${airAimDraft.tag} · #${hoveredAirPreview.escortShipId}`
+            : airAimDraft.tag;
+        drawAirPill(ex, ey - 10, pillText, "rgba(12, 24, 36, 0.90)", stroke, stroke);
       }
     }
 
     // Committed air launch previews during planning
     for (const cp of committedAirPreviews) {
-      const stroke = cp.isStrike ? "#FF9E68" : cp.spotForShipId != null ? "#FFE28A" : "#68D8F8";
+      const stroke = cp.isStrike
+        ? "#FF9E68"
+        : cp.spotForShipId != null
+          ? "#FFE28A"
+          : cp.isCap
+            ? "#5EE39B"
+            : "#68D8F8";
       drawAirPath(cp.path, stroke, 1.8, [5, 4]);
-      drawAirHexRadiusRing(cp.dest, cp.radius, stroke, [4, 4]);
+      drawAirHexRadiusRing(
+        cp.dest,
+        cp.radius,
+        stroke,
+        [4, 4],
+        cp.isCap ? "rgba(94, 227, 155, 0.06)" : undefined,
+      );
       const dw = hexToWorld(cp.dest, HEX_RADIUS);
       const [dx, dy] = toScreen(dw.x, dw.y);
       drawAirPill(dx, dy - 10, `+${cp.tag}`, "rgba(12, 24, 36, 0.88)", stroke, stroke);
@@ -2667,6 +2703,12 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const last = cp.path[cp.path.length - 1] ?? cp.dest;
         if (benShip) {
           drawAirPath([last, benShip.pos], "rgba(255, 226, 138, 0.65)", 1.2, [2, 3]);
+        }
+      }
+      if (cp.isCap && cp.escortShipId != null) {
+        const escShip = friendlyShips.find((s) => s.id === cp.escortShipId && s.alive && !s.disengaged);
+        if (escShip) {
+          drawAirPath([cp.origin, escShip.pos], "rgba(94, 227, 155, 0.68)", 1.3, [2, 3]);
         }
       }
     }
@@ -2711,26 +2753,47 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           : isStrike
             ? "#FF9E68"
             : isCap
-              ? "#98F0B4"
+              ? "#5EE39B"
               : "#68D8F8";
 
       const homeShip = friendlyShips.find((s) => s.id === fl.home_ship_id && s.alive && !s.disengaged);
-      const destHex = isRtb && homeShip ? homeShip.pos : fl.last_known_dest;
+      const capEscortShip =
+        isCap &&
+        typeof fl.mission === "object" &&
+        "FighterIntercept" in fl.mission &&
+        fl.mission.FighterIntercept.escort_ship_id != null
+          ? friendlyShips.find(
+              (s) =>
+                s.id === (fl.mission as { FighterIntercept: { escort_ship_id?: number | null } }).FighterIntercept.escort_ship_id &&
+                s.alive &&
+                !s.disengaged,
+            )
+          : undefined;
+      const capAnchorHex =
+        isCap && typeof fl.mission === "object" && "FighterIntercept" in fl.mission
+          ? capEscortShip?.pos ?? fl.mission.FighterIntercept.center
+          : undefined;
+      const destHex = isRtb && homeShip ? homeShip.pos : capAnchorHex ?? fl.last_known_dest;
       if (!isRtb && fl.recon_radius > 0) {
         drawAirHexRadiusRing(
-          fl.pos,
-          fl.recon_radius,
+          isCap && capAnchorHex ? capAnchorHex : fl.pos,
+          isCap ? Math.max(5, fl.recon_radius) : fl.recon_radius,
           accent,
           [4, 4],
           isSpot
             ? "rgba(255, 226, 138, 0.04)"
             : isStrike
               ? "rgba(255, 158, 104, 0.05)"
-              : "rgba(104, 216, 248, 0.04)",
+              : isCap
+                ? "rgba(94, 227, 155, 0.06)"
+                : "rgba(104, 216, 248, 0.04)",
         );
       }
       if (destHex && (destHex.q !== fl.pos.q || destHex.r !== fl.pos.r)) {
         drawAirPath([fl.pos, destHex], accent, 1.2, isRtb ? [2, 3] : [4, 4]);
+      }
+      if (isCap && capEscortShip) {
+        drawAirPath([fl.pos, capEscortShip.pos], "rgba(94, 227, 155, 0.72)", 1.3, [2, 3]);
       }
       if (isSpot && typeof fl.mission === "object" && "ArtillerySpotting" in fl.mission) {
         const benId = fl.mission.ArtillerySpotting.spot_for_ship_id ?? fl.home_ship_id;
@@ -3868,7 +3931,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
     if (interactionMode === "air_hex") {
       if (inMapBounds(hex, mapWidth, mapHeight)) {
-        onSelectAirHex?.(hex);
+        const escortId = airAimDraft?.allowFriendlyEscort ? (hitFriendly?.id ?? null) : undefined;
+        onSelectAirHex?.(escortId != null && hitFriendly ? hitFriendly.pos : hex, escortId);
       }
       return;
     }

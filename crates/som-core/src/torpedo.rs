@@ -269,6 +269,8 @@ pub struct TorpedoSpread {
     pub crit_chance: f64,
     #[serde(default)]
     pub is_wall: bool,
+    #[serde(default)]
+    pub is_aerial: bool,
     pub spotted_by: [bool; 2],
     pub active: bool,
     #[serde(default)]
