@@ -8,7 +8,6 @@ import type {
   EmergencyOrder,
   Hex,
   InterruptTrigger,
-  PhaseValue,
   PlayerView,
   ReplayArchive,
   ReplayCommandEntry,
@@ -104,6 +103,14 @@ import {
   markCampaignStageCompleted,
 } from "../lib/campaign";
 import type { EvaTheme } from "../lib/evaTheme";
+import {
+  collectLocalEngineSteps,
+  computePulseDurationMs,
+  enqueuePlaybackStep,
+  skipPlaybackToInteractive,
+  type PlaybackSpeed,
+  type PlaybackStep,
+} from "../lib/pulsePlayback";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { evaluateTutorialProgress } from "../lib/tutorial";
 import { useDraggable } from "../lib/useDraggable";
@@ -124,13 +131,6 @@ interface BattlePageProps {
   onLaunchCampaignNext?: (stage: NonNullable<CatalogData["campaign_stages"]>[number]) => void;
   onOpenReplay: (matchId: string) => void;
   onOpenAccount: () => void;
-}
-
-interface PhaseInfo {
-  phase: PhaseValue;
-  turn: number;
-  pulse: number | null;
-  pending_sides: [boolean, boolean] | null;
 }
 
 function coordActionCost(a: CoordinatedAction): number {
@@ -163,6 +163,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [mySide, setMySide] = useState<number>(0);
   const [phaseKind, setPhaseKind] = useState<"waiting" | "planning" | "resolving" | "interrupt" | "finished">("waiting");
   const [pulseNum, setPulseNum] = useState(0);
+  const [isPlayingPulses, setIsPlayingPulses] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<PlaybackSpeed>(() => {
+    try {
+      return window.localStorage.getItem("som_pulse_speed") === "2" ? 2 : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const playbackSpeedRef = useRef<PlaybackSpeed>(playbackSpeed);
+  playbackSpeedRef.current = playbackSpeed;
+  const playbackQueueRef = useRef<PlaybackStep[]>([]);
+  const playbackTimerRef = useRef<number | null>(null);
+  const playbackRunningRef = useRef(false);
+  const lastDisplayedEventCountRef = useRef(0);
   const [syncMask, setSyncMask] = useState(false);
   const [deadlineMs, setDeadlineMs] = useState<number | null>(null);
   const [phaseTotalMs, setPhaseTotalMs] = useState<number | null>(null);
@@ -431,9 +445,24 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
   }, []);
 
-  // Escape key exits aim mode or closes interrupt popover
+  // Escape key exits aim mode or closes interrupt popover; Space skips active pulse playback
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === " " || e.code === "Space") {
+        const tag = (document.activeElement?.tagName ?? "").toUpperCase();
+        if (
+          phaseKind === "resolving" &&
+          isPlayingPulses &&
+          tag !== "INPUT" &&
+          tag !== "TEXTAREA" &&
+          tag !== "SELECT" &&
+          tag !== "BUTTON"
+        ) {
+          e.preventDefault();
+          handleSkipPulsePlayback();
+        }
+        return;
+      }
       if (e.key !== "Escape") return;
       if (planningAimMode === "torpedo" || planningAimMode === "secondary_target") {
         setPlanningAimMode("move");
@@ -463,7 +492,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [planningAimMode, airAimKind, starShellAimShipId, searchlightAim, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
+  }, [phaseKind, isPlayingPulses, planningAimMode, airAimKind, starShellAimShipId, searchlightAim, interruptSubMode, interruptMenuShipId, selectedTorpedoId, highlightedTarget]);
 
   useEffect(() => {
     if (phaseKind !== "planning" || submittedWait) {
@@ -475,112 +504,213 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const secondsLeft = deadlineMs ? Math.max(0, Math.ceil((deadlineMs - nowMs) / 1000)) : null;
 
-  const advanceLocalEngine = (engine: WasmBattleEngine) => {
-    for (let safety = 0; safety < 24; safety++) {
-      let info = JSON.parse(engine.phase_json()) as PhaseInfo;
-      const prevPhase = info.phase;
-      if (info.phase === "EndOfTurn" || (typeof info.phase === "object" && "Resolving" in info.phase)) {
-        info = JSON.parse(engine.step()) as PhaseInfo;
-      }
+  const clearPlaybackQueue = () => {
+    if (playbackTimerRef.current !== null) {
+      window.clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
+    }
+    playbackQueueRef.current = [];
+    playbackRunningRef.current = false;
+    setIsPlayingPulses(false);
+  };
 
-      if (typeof prevPhase === "object" && "Resolving" in prevPhase && !(typeof info.phase === "object" && "InterruptPause" in info.phase)) {
-        setPulseNum(prevPhase.Resolving.pulse);
-        setPhaseKind("resolving");
-        setView(JSON.parse(engine.view_for(0)) as PlayerView);
+  useEffect(() => {
+    return () => {
+      if (playbackTimerRef.current !== null) {
+        window.clearTimeout(playbackTimerRef.current);
+        playbackTimerRef.current = null;
       }
+      playbackQueueRef.current = [];
+      playbackRunningRef.current = false;
+    };
+  }, []);
 
-      if (typeof info.phase === "object" && "Resolving" in info.phase) {
-        continue;
-      }
-
-      if (typeof info.phase === "object" && "InterruptPause" in info.phase) {
-        const pending = info.phase.InterruptPause.pending_sides;
-        if (pending[1]) {
-          const botResp = JSON.parse(engine.respond_bot_interrupt(1)) as EmergencyOrder[];
-          engine.submit_interrupt_orders(1, JSON.stringify(botResp));
-          localCmdsRef.current.push({
-            seq: localSeqRef.current++,
-            turn: info.turn,
-            pulse: info.phase.InterruptPause.pulse,
-            kind: "interrupt_orders",
-            side: 1,
-            payload: botResp,
-          });
-          if (!pending[0]) {
-            continue;
-          }
-        }
-        const refreshed = JSON.parse(engine.phase_json()) as PhaseInfo;
+  const applyPlaybackStep = (step: PlaybackStep) => {
+    if (step.kind === "pulse") {
+      setPulseNum(step.pulse);
+      setPhaseKind("resolving");
+      setSyncMask(false);
+      syncPhaseTimer(step.deadlineMs, "resolving");
+      setView(step.view);
+      lastDisplayedEventCountRef.current = step.view.events.length;
+      return;
+    }
+    if (step.kind === "interrupt") {
+      setPulseNum(step.pulse);
+      setSyncMask(step.syncMask);
+      setPhaseKind("interrupt");
+      syncPhaseTimer(step.deadlineMs, "interrupt");
+      setEmergencyOrders({});
+      setInterruptMenuShipId(null);
+      setInterruptSubMode("menu");
+      setHoveredEmergencyAction(null);
+      setPlanningAimMode("move");
+      setView(step.view);
+      lastDisplayedEventCountRef.current = step.view.events.length;
+      return;
+    }
+    if (step.kind === "planning") {
+      setPhaseKind("planning");
+      setPulseNum(0);
+      setSyncMask(false);
+      syncPhaseTimer(step.deadlineMs, "planning");
+      setSubmittedWait(false);
+      setShipOrders({});
+      setCoordActions([]);
+      setCoordDraft(null);
+      setSelectedTorpMountId(null);
+      setEmergencyOrders({});
+      setInterruptMenuShipId(null);
+      setInterruptSubMode("menu");
+      setHoveredEmergencyAction(null);
+      setPlanningAimMode("move");
+      setView(step.view);
+      lastDisplayedEventCountRef.current = step.view.events.length;
+      setSelectedShipId((prev) => {
         if (
-          typeof refreshed.phase === "object" &&
-          "InterruptPause" in refreshed.phase &&
-          refreshed.phase.InterruptPause.pending_sides[0]
+          prev !== null &&
+          step.view.friendly_ships.some(
+            (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
+          )
         ) {
-          setPhaseKind("interrupt");
-          setPulseNum(refreshed.phase.InterruptPause.pulse);
-          setSyncMask(false);
-          setEmergencyOrders({});
-          setInterruptMenuShipId(null);
-          setInterruptSubMode("menu");
-          setHoveredEmergencyAction(null);
-          setPlanningAimMode("move");
-          setView(JSON.parse(engine.view_for(0)) as PlayerView);
-          return;
+          return prev;
         }
-        continue;
-      }
+        return (
+          step.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
+          step.view.friendly_ships[0]?.id ??
+          null
+        );
+      });
+      return;
+    }
+    // step.kind === "finished"
+    setView(step.view);
+    lastDisplayedEventCountRef.current = step.view.events.length;
+    syncPhaseTimer(null, "finished");
+    setPhaseKind("finished");
+    setSyncMask(false);
+    setInterruptMenuShipId(null);
+    if (step.isLocal && localConfig?.campaignStageId && step.winner === 0) {
+      const nextProg = markCampaignStageCompleted(
+        localConfig.campaignStageId,
+        step.view.turn,
+        step.view.vp,
+      );
+      setCampaignCleared(true);
+      const allStages = catalog.campaign_stages ?? [];
+      const curStage = allStages.find((st) => st.id === localConfig.campaignStageId);
+      setCampaignNextStage(
+        curStage ? getNextCampaignStage(allStages, curStage, nextProg) : null,
+      );
+    }
+    setMatchResult({
+      matchId: step.matchId,
+      winner: step.winner,
+      reason: step.reason,
+      blueVp: step.blueVp,
+      redVp: step.redVp,
+      eloDelta: step.eloDelta,
+    });
+  };
 
-      if (info.phase === "EndOfTurn") {
-        continue;
-      }
+  const stepPlaybackQueue = () => {
+    const next = playbackQueueRef.current.shift();
+    if (!next) {
+      playbackTimerRef.current = null;
+      playbackRunningRef.current = false;
+      setIsPlayingPulses(false);
+      return;
+    }
 
-      if (info.phase === "Planning") {
-        setPhaseKind("planning");
-        setPulseNum(0);
-        setSyncMask(false);
-        setSubmittedWait(false);
-        setShipOrders({});
-        setCoordActions([]);
-        setCoordDraft(null);
-        setSelectedTorpMountId(null);
-        setEmergencyOrders({});
-        setInterruptMenuShipId(null);
-        setInterruptSubMode("menu");
-        setHoveredEmergencyAction(null);
-        setPlanningAimMode("move");
-        const v = JSON.parse(engine.view_for(0)) as PlayerView;
-        setView(v);
-        if (v.friendly_ships.length > 0 && !selectedShipId) {
-          setSelectedShipId(v.friendly_ships[0].id);
-        }
-        return;
-      }
+    const prevEventCount = lastDisplayedEventCountRef.current;
+    applyPlaybackStep(next);
 
-      if (typeof info.phase === "object" && "Finished" in info.phase) {
-        const v = JSON.parse(engine.view_for(0)) as PlayerView;
-        setView(v);
-        setPhaseKind("finished");
-        setInterruptMenuShipId(null);
-        const winner = info.phase.Finished.winner;
-        if (localConfig?.campaignStageId && winner === 0) {
-          const nextProg = markCampaignStageCompleted(localConfig.campaignStageId, v.turn, v.vp);
-          setCampaignCleared(true);
-          const allStages = catalog.campaign_stages ?? [];
-          const curStage = allStages.find((st) => st.id === localConfig.campaignStageId);
-          setCampaignNextStage(
-            curStage ? getNextCampaignStage(allStages, curStage, nextProg) : null,
-          );
-        }
-        setMatchResult({
-          matchId: null,
-          winner,
-          reason: info.phase.Finished.reason,
-          blueVp: v.vp,
-          redVp: v.enemy_vp,
-          eloDelta: 0,
-        });
-        return;
+    if (next.kind === "pulse") {
+      playbackRunningRef.current = true;
+      setIsPlayingPulses(true);
+      const delayMs = computePulseDurationMs(prevEventCount, next.view, playbackSpeedRef.current);
+      playbackTimerRef.current = window.setTimeout(() => {
+        playbackTimerRef.current = null;
+        stepPlaybackQueue();
+      }, delayMs);
+      return;
+    }
+
+    if (next.kind === "interrupt" && playbackQueueRef.current.length > 0) {
+      playbackRunningRef.current = true;
+      setIsPlayingPulses(true);
+      const delayMs = Math.round(280 / playbackSpeedRef.current);
+      playbackTimerRef.current = window.setTimeout(() => {
+        playbackTimerRef.current = null;
+        stepPlaybackQueue();
+      }, delayMs);
+      return;
+    }
+
+    playbackTimerRef.current = null;
+    playbackRunningRef.current = false;
+    setIsPlayingPulses(false);
+  };
+
+  const enqueueSteps = (steps: ReadonlyArray<PlaybackStep>) => {
+    if (steps.length === 0) return;
+    let q = playbackQueueRef.current;
+    for (const s of steps) {
+      q = enqueuePlaybackStep(q, s);
+    }
+    playbackQueueRef.current = q;
+    if (!playbackRunningRef.current && playbackTimerRef.current === null) {
+      const head = q[0];
+      if (head && head.kind === "interrupt" && head.jitterMs > 0) {
+        playbackRunningRef.current = true;
+        setIsPlayingPulses(true);
+        const tid = window.setTimeout(() => {
+          jitterTimersRef.current = jitterTimersRef.current.filter((x) => x !== tid);
+          playbackTimerRef.current = null;
+          stepPlaybackQueue();
+        }, head.jitterMs);
+        jitterTimersRef.current.push(tid);
+        playbackTimerRef.current = tid;
+      } else {
+        stepPlaybackQueue();
       }
+    }
+  };
+
+  const handleTogglePlaybackSpeed = () => {
+    setPlaybackSpeed((prev) => {
+      const next: PlaybackSpeed = prev === 1 ? 2 : 1;
+      playbackSpeedRef.current = next;
+      try {
+        window.localStorage.setItem("som_pulse_speed", String(next));
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+  };
+
+  const handleSkipPulsePlayback = () => {
+    if (playbackTimerRef.current !== null) {
+      window.clearTimeout(playbackTimerRef.current);
+      playbackTimerRef.current = null;
+    }
+    clearJitterTimers();
+    const { target, remaining, vfxBaselineEventCount } = skipPlaybackToInteractive(
+      playbackQueueRef.current,
+      lastDisplayedEventCountRef.current,
+    );
+    playbackQueueRef.current = remaining;
+    playbackRunningRef.current = false;
+    setIsPlayingPulses(false);
+    if (!target) return;
+    seenVfxCountRef.current = vfxBaselineEventCount;
+    if (target.kind === "planning" || target.kind === "finished") {
+      setSalvoVfx([]);
+    }
+    applyPlaybackStep(target);
+    if (remaining.length > 0 && target.kind === "pulse") {
+      stepPlaybackQueue();
     }
   };
 
@@ -616,12 +746,17 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             cfg.timeScheduleId ?? "default",
           );
       engineRef.current = engine;
+      clearPlaybackQueue();
+      seenVfxCountRef.current = 0;
+      lastDisplayedEventCountRef.current = 0;
+      setSalvoVfx([]);
       const v = JSON.parse(engine.view_for(0)) as PlayerView;
       const campaignStage = cfg.campaignStageId
         ? (catalog.campaign_stages ?? []).find((st) => st.id === cfg.campaignStageId)
         : undefined;
       setMySide(0);
       setView(v);
+      lastDisplayedEventCountRef.current = v.events.length;
       setPhaseKind("planning");
       setPlanningAimMode("move");
       setRoomScenario(cfg.scenarioId);
@@ -644,6 +779,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       setError(err instanceof Error ? err.message : String(err));
     }
     return () => {
+      clearPlaybackQueue();
       engineRef.current?.free();
       engineRef.current = null;
     };
@@ -669,7 +805,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   // Play center-screen weather/time animation at the start of every turn
   useEffect(() => {
     if (!view || phaseKind === "waiting" || phaseKind === "finished") return;
-    if (phaseKind !== "planning" && view.turn > 1) return;
+    if (phaseKind !== "planning") return;
     if (lastBannerTurnRef.current === view.turn) return;
 
     const currSnap: TurnWeatherSnapshot = {
@@ -714,13 +850,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         try {
           const msg = JSON.parse(String(evt.data)) as RoomToClientMsg;
           if (msg.type === "error") {
+            clearPlaybackQueue();
             setError(translateError(dict, msg.message));
             setSubmittedWait(false);
             setSyncMask(false);
             return;
           }
           if (msg.type === "room_state") {
-            clearJitterTimers();
             setRoomTitle(msg.title);
             setRoomScenario(msg.scenario_id);
             setRoomTp(msg.tp_budget);
@@ -743,114 +879,107 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             setRoomHostId(msg.host_user_id ?? "");
             setMembers(msg.members);
             setOppConnected(msg.opponent_connected);
-            const nextPhaseKind =
-              msg.status === "waiting"
-                ? "waiting"
-                : msg.status === "finished"
-                  ? "finished"
-                  : msg.sync_mask || msg.view?.interrupt_pending_for_me
-                    ? "interrupt"
-                    : "planning";
             const nextTimer = msg.turn_timer_id ?? "standard_90";
             setRoomTurnTimerId(nextTimer);
-            syncPhaseTimer(msg.deadline_ms, nextPhaseKind, nextTimer);
-            setSyncMask(msg.sync_mask);
             if (msg.my_side !== null) setMySide(msg.my_side);
-            if (msg.view) {
-              setView(msg.view);
-              const firstWarship =
-                msg.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
-                null;
-              setSelectedShipId((prev) => {
-                if (
-                  prev !== null &&
-                  msg.view!.friendly_ships.some(
-                    (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
-                  )
-                ) {
-                  return prev;
-                }
-                return firstWarship;
-              });
-            }
-            if (msg.status === "waiting") {
-              setPhaseKind("waiting");
-            } else if (msg.status === "finished") {
-              finished = true;
-              setPhaseKind("finished");
-            } else if (msg.sync_mask || msg.view?.interrupt_pending_for_me) {
-              setPhaseKind("interrupt");
-            } else {
-              setPhaseKind("planning");
-              const me = msg.members.find((m) => m.user_id === user.id);
-              setSubmittedWait(Boolean(me?.submitted_this_phase));
+
+            const playbackActive =
+              msg.status === "active" &&
+              (playbackRunningRef.current || playbackQueueRef.current.length > 0);
+            if (!playbackActive) {
+              clearJitterTimers();
+              clearPlaybackQueue();
+              const nextPhaseKind =
+                msg.status === "waiting"
+                  ? "waiting"
+                  : msg.status === "finished"
+                    ? "finished"
+                    : msg.sync_mask || msg.view?.interrupt_pending_for_me
+                      ? "interrupt"
+                      : "planning";
+              syncPhaseTimer(msg.deadline_ms, nextPhaseKind, nextTimer);
+              setSyncMask(msg.sync_mask);
+              if (msg.view) {
+                setView(msg.view);
+                lastDisplayedEventCountRef.current = msg.view.events.length;
+                const firstWarship =
+                  msg.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
+                  null;
+                setSelectedShipId((prev) => {
+                  if (
+                    prev !== null &&
+                    msg.view!.friendly_ships.some(
+                      (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
+                    )
+                  ) {
+                    return prev;
+                  }
+                  return firstWarship;
+                });
+              }
+              if (msg.status === "waiting") {
+                setPhaseKind("waiting");
+              } else if (msg.status === "finished") {
+                finished = true;
+                setPhaseKind("finished");
+              } else if (msg.sync_mask || msg.view?.interrupt_pending_for_me) {
+                setPhaseKind("interrupt");
+              } else {
+                setPhaseKind("planning");
+                const me = msg.members.find((m) => m.user_id === user.id);
+                setSubmittedWait(Boolean(me?.submitted_this_phase));
+              }
             }
           } else if (msg.type === "pulse_frame") {
-            const apply = () => {
-              setPulseNum(msg.pulse);
-              setView(msg.view);
-              setSyncMask(msg.sync_mask);
-              if (msg.sync_mask || msg.view.interrupt_pending_for_me) {
-                syncPhaseTimer(msg.deadline_ms, "interrupt");
-                setPhaseKind("interrupt");
-                setEmergencyOrders({});
-                setInterruptMenuShipId(null);
-                setInterruptSubMode("menu");
-                setHoveredEmergencyAction(null);
-                setPlanningAimMode("move");
-              } else {
-                syncPhaseTimer(msg.deadline_ms, "resolving");
-                setPhaseKind("resolving");
-              }
-            };
-            if (msg.jitter_ms > 0) {
-              const tid = window.setTimeout(() => {
-                jitterTimersRef.current = jitterTimersRef.current.filter((x) => x !== tid);
-                apply();
-              }, msg.jitter_ms);
-              jitterTimersRef.current.push(tid);
-            } else {
-              apply();
-            }
+            const isInterruptFrame = msg.sync_mask || msg.view.interrupt_pending_for_me;
+            const step: PlaybackStep = isInterruptFrame
+              ? {
+                  kind: "interrupt",
+                  turn: msg.turn,
+                  pulse: msg.pulse,
+                  view: msg.view,
+                  syncMask: msg.sync_mask,
+                  deadlineMs: msg.deadline_ms,
+                  jitterMs: msg.jitter_ms,
+                }
+              : {
+                  kind: "pulse",
+                  turn: msg.turn,
+                  pulse: msg.pulse,
+                  view: msg.view,
+                  deadlineMs: msg.deadline_ms,
+                };
+            enqueueSteps([step]);
           } else if (msg.type === "planning_ready") {
-            clearJitterTimers();
-            setView(msg.view);
-            syncPhaseTimer(msg.deadline_ms, "planning");
-            setSyncMask(false);
-            setSubmittedWait(false);
-            setShipOrders({});
-            setCoordActions([]);
-            setCoordDraft(null);
-            setSelectedTorpMountId(null);
-            setEmergencyOrders({});
-            setInterruptMenuShipId(null);
-            setInterruptSubMode("menu");
-            setHoveredEmergencyAction(null);
-            setPlanningAimMode("move");
-            setPulseNum(0);
-            setPhaseKind("planning");
+            enqueueSteps([
+              {
+                kind: "planning",
+                turn: msg.turn,
+                view: msg.view,
+                deadlineMs: msg.deadline_ms,
+              },
+            ]);
           } else if (msg.type === "room_closed") {
             finished = true;
             clearJitterTimers();
+            clearPlaybackQueue();
             setRoomClosedReason(msg.reason);
             syncPhaseTimer(null, "finished");
             setPhaseKind("finished");
           } else if (msg.type === "match_finished") {
             finished = true;
-            clearJitterTimers();
-            setView(msg.view);
-            syncPhaseTimer(null, "finished");
-            setPhaseKind("finished");
-            setSyncMask(false);
-            setInterruptMenuShipId(null);
-            setMatchResult({
-              matchId: msg.match_id,
-              winner: msg.winner,
-              reason: msg.reason,
-              blueVp: msg.blue_vp,
-              redVp: msg.red_vp,
-              eloDelta: msg.elo_delta,
-            });
+            enqueueSteps([
+              {
+                kind: "finished",
+                view: msg.view,
+                matchId: msg.match_id,
+                winner: msg.winner,
+                reason: msg.reason,
+                blueVp: msg.blue_vp,
+                redVp: msg.red_vp,
+                eloDelta: msg.elo_delta,
+              },
+            ]);
           }
         } catch {
           // ignore bad frame
@@ -888,6 +1017,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     return () => {
       cancelled = true;
       clearJitterTimers();
+      clearPlaybackQueue();
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
       }
@@ -1032,7 +1162,17 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           side: 1,
           payload: botOrders,
         });
-        advanceLocalEngine(engine);
+        const steps = collectLocalEngineSteps(engine, (turn, pulse, orders) => {
+          localCmdsRef.current.push({
+            seq: localSeqRef.current++,
+            turn,
+            pulse,
+            kind: "interrupt_orders",
+            side: 1,
+            payload: orders,
+          });
+        });
+        enqueueSteps(steps);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -1068,7 +1208,21 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           side: 0,
           payload: orders,
         });
-        advanceLocalEngine(engine);
+        const steps = collectLocalEngineSteps(
+          engine,
+          (turn, pulse, botOrders) => {
+            localCmdsRef.current.push({
+              seq: localSeqRef.current++,
+              turn,
+              pulse,
+              kind: "interrupt_orders",
+              side: 1,
+              payload: botOrders,
+            });
+          },
+          { turn: view.turn, pulse: pulseNum },
+        );
+        enqueueSteps(steps);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -3600,6 +3754,45 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               transition={turnWeatherBanner}
               dict={dict}
             />
+          )}
+
+          {phaseKind === "resolving" && (
+            <div className="pulse-playback-hud" role="status" aria-live="polite">
+              <span className="pulse-playback-label">
+                <span className="pulse-playback-dot" aria-hidden="true" />
+                <span>{dict.pulsePlaybackTitle}</span>
+              </span>
+              <div className="pulse-step-track" aria-label={`P${pulseNum}/6`}>
+                {[1, 2, 3, 4, 5, 6].map((p) => (
+                  <span
+                    key={p}
+                    className={`pulse-step-chip${p < pulseNum ? " done" : p === pulseNum ? " active" : ""}`}
+                  >
+                    P{p}
+                  </span>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="pulse-ctrl-btn"
+                onClick={handleTogglePlaybackSpeed}
+                data-hint-title={`${playbackSpeed}×`}
+                data-hint={dict.pulseSpeedHint}
+                data-hint-pos="top"
+              >
+                {playbackSpeed}×
+              </button>
+              <button
+                type="button"
+                className="pulse-ctrl-btn skip"
+                onClick={handleSkipPulsePlayback}
+                data-hint-title={dict.pulseSkipBtn}
+                data-hint={dict.pulseSkipHint}
+                data-hint-pos="top"
+              >
+                {dict.pulseSkipBtn} »
+              </button>
+            </div>
           )}
 
           {view && (
@@ -6418,6 +6611,36 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     data-hint-pos="top"
                   >
                     {dict.holdOrdersBtn}
+                  </button>
+                </div>
+              </>
+            ) : phaseKind === "resolving" ? (
+              <>
+                <div className="side-dock-footer-meta">
+                  <span>{interpolate(dict.stickyFooterResolving, { pulse: pulseNum })}</span>
+                  <span>{playbackSpeed}×</span>
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleTogglePlaybackSpeed}
+                    data-hint-title={`${playbackSpeed}×`}
+                    data-hint={dict.pulseSpeedHint}
+                    data-hint-pos="top"
+                  >
+                    {playbackSpeed}×
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary side-dock-submit-btn"
+                    style={{ flex: 1 }}
+                    onClick={handleSkipPulsePlayback}
+                    data-hint-title={dict.pulseSkipBtn}
+                    data-hint={dict.pulseSkipHint}
+                    data-hint-pos="top"
+                  >
+                    {dict.pulseSkipBtn} »
                   </button>
                 </div>
               </>

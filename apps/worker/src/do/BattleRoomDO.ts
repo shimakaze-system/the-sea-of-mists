@@ -32,6 +32,7 @@ import {
   EMPTY_WAITING_ROOM_GRACE_MS,
   WAITING_JOIN_MIN_REMAINING_MS,
   WAITING_ROOM_TIMEOUT_MS,
+  computePhaseDeadlineWithPlayback,
   computeWaitingDeadlineExtension,
   isExpired,
 } from "../timeouts";
@@ -681,8 +682,22 @@ export class BattleRoomDO extends DurableObject<Env> {
     }
   }
 
-  private async advanceEngine(): Promise<void> {
+  private async advanceEngine(resumedInterrupt?: { turn: number; pulse: number }): Promise<void> {
     if (!this.meta || !this.engine) return;
+
+    let resolvedPulses = 0;
+    if (resumedInterrupt) {
+      const cur = JSON.parse(this.engine.phase_json()) as PhaseInfo;
+      const stillSameInterrupt =
+        typeof cur.phase === "object" &&
+        "InterruptPause" in cur.phase &&
+        cur.phase.InterruptPause.pulse === resumedInterrupt.pulse;
+      if (!stillSameInterrupt) {
+        this.meta.current_pulse = resumedInterrupt.pulse;
+        this.broadcastPulseFrame(resumedInterrupt.turn, resumedInterrupt.pulse, [false, false]);
+        resolvedPulses += 1;
+      }
+    }
 
     for (let safety = 0; safety < 24; safety++) {
       let info = JSON.parse(this.engine.phase_json()) as PhaseInfo;
@@ -700,7 +715,11 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.meta.phase_kind = "interrupt";
         this.meta.pending_interrupt_sides = [pending[0], pending[1]];
         this.meta.current_pulse = info.phase.InterruptPause.pulse;
-        this.meta.phase_deadline_ms = interruptMs !== null ? Date.now() + interruptMs : null;
+        this.meta.phase_deadline_ms = computePhaseDeadlineWithPlayback(
+          interruptMs,
+          resolvedPulses,
+          Date.now(),
+        );
         this.saveSnapshot(info.turn);
         this.saveMeta();
         // Ch.02 anti-leak: mask the side that did NOT trigger an interrupt!
@@ -713,6 +732,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       if (typeof prevPhase === "object" && "Resolving" in prevPhase) {
         this.meta.current_pulse = prevPhase.Resolving.pulse;
         this.broadcastPulseFrame(prevTurn, prevPhase.Resolving.pulse, [false, false]);
+        resolvedPulses += 1;
       }
 
       if (typeof info.phase === "object" && "Resolving" in info.phase) {
@@ -730,7 +750,11 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.meta.pending_turn_sides = [true, true];
         this.meta.pending_interrupt_sides = [false, false];
         this.meta.current_pulse = 0;
-        this.meta.phase_deadline_ms = planningMs !== null ? Date.now() + planningMs : null;
+        this.meta.phase_deadline_ms = computePhaseDeadlineWithPlayback(
+          planningMs,
+          resolvedPulses,
+          Date.now(),
+        );
         this.saveSnapshot(info.turn);
         this.saveMeta();
         this.broadcastPlanningReady(info.turn);
@@ -801,7 +825,7 @@ export class BattleRoomDO extends DurableObject<Env> {
             this.meta.pending_interrupt_sides[side] = false;
           }
         }
-        await this.advanceEngine();
+        await this.advanceEngine({ turn: info.turn, pulse: this.meta.current_pulse });
         return;
       }
     }
@@ -1302,7 +1326,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         this.meta.pending_interrupt_sides[member.side] = false;
         this.saveMeta();
         if (!this.meta.pending_interrupt_sides[0] && !this.meta.pending_interrupt_sides[1]) {
-          await this.advanceEngine();
+          await this.advanceEngine({ turn: info.turn, pulse: this.meta.current_pulse });
         } else {
           this.saveSnapshot(info.turn);
           this.sendRoomStateToUser(att.userId);

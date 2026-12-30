@@ -1312,4 +1312,9 @@ export const zhTW: TranslationDict = {
     unlimited: "取消回合與緊急中斷倒數自動提交（斷線保護仍生效；僅限休閒房）。",
   },
   turnTimerUnlimitedHud: "∞ 不限時",
+  pulsePlaybackTitle: "逐脈衝推演",
+  pulseSkipBtn: "跳過演出",
+  pulseSpeedHint: "切換子脈衝推演播放速度（1× 標準／2× 倍速）。",
+  pulseSkipHint: "立即快轉至下一次緊急中斷或下一回合下令階段。",
+  stickyFooterResolving: "同步推演中 · 脈衝 P{pulse}/6",
 };
