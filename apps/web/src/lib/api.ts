@@ -97,6 +97,7 @@ export const api = {
     is_public: boolean;
     map_id?: string;
     time_schedule_id?: string;
+    turn_timer_id?: import("@som/protocol").TurnTimerId;
   }) =>
     req<{ room_id: string; invite_code: string }>("/api/rooms", {
       method: "POST",

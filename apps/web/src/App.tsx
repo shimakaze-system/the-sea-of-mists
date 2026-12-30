@@ -6,6 +6,7 @@ import { HeaderBar, type RouteView } from "./components/HeaderBar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { detectLang, DICTS, persistLang, type LangCode } from "./i18n";
 import { api } from "./lib/api";
+import { detectEvaTheme, persistEvaTheme, type EvaTheme } from "./lib/evaTheme";
 import { startVersionWatcher } from "./lib/versionCheck";
 import { BattlePage } from "./pages/BattlePage";
 import { CampaignPage } from "./pages/CampaignPage";
@@ -45,6 +46,7 @@ function parsePath(pathname: string): ParsedRoute {
 
 export const App: React.FC = () => {
   const [lang, setLang] = useState<LangCode>(() => detectLang());
+  const [evaTheme, setEvaTheme] = useState<EvaTheme>(() => detectEvaTheme());
   const dict = DICTS[lang];
 
   const [ready, setReady] = useState(false);
@@ -106,11 +108,16 @@ export const App: React.FC = () => {
     persistLang(next);
   };
 
+  const handleEvaThemeChange = (next: EvaTheme) => {
+    setEvaTheme(next);
+    persistEvaTheme(next);
+  };
+
   const parsed = parsePath(path);
 
   if (bootError) {
     return (
-      <div className="app-shell" style={{ padding: 32 }}>
+      <div className="app-shell" data-eva-theme={evaTheme} style={{ padding: 32 }}>
         <div className="alert alert-error">{dict.errorPrefix}{bootError}</div>
       </div>
     );
@@ -118,18 +125,20 @@ export const App: React.FC = () => {
 
   if (!ready || !catalog) {
     return (
-      <div className="app-shell" style={{ display: "grid", placeItems: "center", color: "#FBF6EC" }}>
+      <div className="app-shell" data-eva-theme={evaTheme} style={{ display: "grid", placeItems: "center", color: "var(--eu-accent)" }}>
         <div className="mono">{dict.loadingEngine}</div>
       </div>
     );
   }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-eva-theme={evaTheme}>
       <HeaderBar
         dict={dict}
         lang={lang}
         onChangeLang={handleLangChange}
+        evaTheme={evaTheme}
+        onChangeEvaTheme={handleEvaThemeChange}
         route={parsed.view}
         onNavigate={navigate}
         user={user}
@@ -191,6 +200,7 @@ export const App: React.FC = () => {
           dict={dict}
           catalog={catalog}
           user={user}
+          evaTheme={evaTheme}
           mode={parsed.roomId ? "online" : "local"}
           isTutorial={parsed.view === "tutorial"}
           localConfig={
@@ -231,7 +241,7 @@ export const App: React.FC = () => {
       )}
 
       {parsed.view === "replay" && (
-        <ReplayPage dict={dict} initialMatchId={parsed.matchId} />
+        <ReplayPage dict={dict} evaTheme={evaTheme} initialMatchId={parsed.matchId} />
       )}
 
       {parsed.view === "leaderboard" && (

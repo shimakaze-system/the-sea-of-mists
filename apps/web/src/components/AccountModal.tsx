@@ -167,7 +167,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               </button>
             </div>
 
-            <p style={{ fontSize: 12, color: "#4A6572", margin: 0 }}>{dict.noRecoveryCodeHint}</p>
+            <p style={{ fontSize: 12, color: "var(--eu-muted)", margin: 0 }}>{dict.noRecoveryCodeHint}</p>
           </div>
         ) : (
           <div>
@@ -179,7 +179,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 <span className="mono" style={{ fontWeight: 700 }}>
                   {dict.eloLabel} {user.elo}
                 </span>
-                <span className="mono" style={{ fontSize: 12, color: "#4A6572" }}>
+                <span className="mono" style={{ fontSize: 12, color: "var(--eu-muted)" }}>
                   {formatRecord(dict, user.wins, user.losses, user.draws)}
                 </span>
               </div>
@@ -245,7 +245,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                     {dict.addPasskeyBtn}
                   </button>
                 </div>
-                <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 8 }}>
+                <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 8 }}>
                   {dict.passkeyMinOneHint}
                 </div>
                 <table className="data-table">

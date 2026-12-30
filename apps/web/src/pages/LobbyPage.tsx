@@ -5,8 +5,10 @@ import type {
   MatchmakerServerMsg,
   RoomSummary,
   ShipBlueprintConfig,
+  TurnTimerId,
   UserProfile,
 } from "@som/protocol";
+import { TURN_TIMER_IDS } from "@som/protocol";
 import { buildSelectHint } from "../components/ActionHintTooltip";
 import { translateError, type TranslationDict } from "../i18n";
 import { api, lobbyWsUrl, matchmakeWsUrl } from "../lib/api";
@@ -74,6 +76,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
   const [roomScenario, setRoomScenario] = useState("meeting");
   const [roomMapId, setRoomMapId] = useState("random");
   const [roomTimeScheduleId, setRoomTimeScheduleId] = useState("default");
+  const [roomTurnTimerId, setRoomTurnTimerId] = useState<TurnTimerId>("standard_90");
   const [roomTp, setRoomTp] = useState(1000);
   const [roomRanked, setRoomRanked] = useState(false);
   const [roomPassword, setRoomPassword] = useState("");
@@ -274,6 +277,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         scenario_id: roomScenario,
         map_id: roomMapId,
         time_schedule_id: roomTimeScheduleId,
+        turn_timer_id: roomRanked ? "standard_90" : roomTurnTimerId,
         tp_budget: roomTp,
         is_ranked: roomRanked,
         password: roomPassword || undefined,
@@ -326,19 +330,19 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           alignItems: "center",
           justifyContent: "space-between",
           gap: 12,
-          background: "linear-gradient(120deg, #0E1D2B 0%, #1B3B54 100%)",
-          color: "#FBF6EC",
-          borderColor: "var(--brass)",
+          background: "linear-gradient(120deg, var(--eu-surface) 0%, var(--eu-surface-3) 100%)",
+          color: "var(--eu-ink)",
+          borderColor: "var(--eu-accent)",
         }}
       >
         <div style={{ flex: "1 1 320px" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-            <h2 className="card-title" style={{ color: "#FFE28A", margin: 0 }}>
+            <h2 className="card-title" style={{ color: "var(--eu-accent)", margin: 0 }}>
               {dict.tutorialBannerTitle}
             </h2>
             <span className="badge badge-green">10</span>
           </div>
-          <p style={{ fontSize: 13, color: "#D6E2EA", margin: 0 }}>
+          <p style={{ fontSize: 13, color: "var(--eu-muted)", margin: 0 }}>
             {dict.tutorialBannerDesc}
           </p>
         </div>
@@ -360,7 +364,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
             <h2 className="card-title">{dict.localPveTitle}</h2>
             <span className="badge badge-green">Wasm</span>
           </div>
-          <p style={{ fontSize: 13, color: "#4A6572", marginTop: 0 }}>{dict.localPveDesc}</p>
+          <p style={{ fontSize: 13, color: "var(--eu-muted)", marginTop: 0 }}>{dict.localPveDesc}</p>
 
           <div className="grid-2">
             <div
@@ -613,7 +617,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
           )}
 
           {(!user || user.is_guest) && (
-            <p style={{ fontSize: 12, color: "#4A6572", marginTop: 10 }}>
+            <p style={{ fontSize: 12, color: "var(--eu-muted)", marginTop: 10 }}>
               {dict.rankedRequiresPasskey}
             </p>
           )}
@@ -641,7 +645,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
         </div>
 
         {rooms.length === 0 ? (
-          <div style={{ padding: 20, textAlign: "center", color: "#4A6572", fontSize: 13 }}>
+          <div style={{ padding: 20, textAlign: "center", color: "var(--eu-muted)", fontSize: 13 }}>
             {dict.noRoomsMsg}
           </div>
         ) : (
@@ -662,7 +666,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                   <tr key={r.room_id}>
                     <td>
                       <strong>{r.title}</strong>{" "}
-                      <span style={{ color: "#4A6572", fontSize: 11 }}>({r.host_name})</span>
+                      <span style={{ color: "var(--eu-muted)", fontSize: 11 }}>({r.host_name})</span>
                     </td>
                     <td>
                       <div>{dict.scenarios[r.scenario_id] ?? r.scenario_id}</div>
@@ -677,6 +681,9 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                     <td>
                       <span className={`badge ${r.status === "waiting" ? "badge-green" : "badge-brass"}`}>
                         {r.status === "waiting" ? dict.waitingBadge : dict.activeBadge}
+                      </span>{" "}
+                      <span className="badge badge-brass mono">
+                        ⏱ {dict.turnTimerShort[r.turn_timer_id ?? "standard_90"]}
                       </span>{" "}
                       {r.status === "waiting" && r.expires_at != null && (
                         <>
@@ -870,15 +877,43 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                 </select>
               </div>
             </div>
-            <div className="field">
-              <label className="label">{dict.roomPasswordLabel}</label>
-              <input
-                className="input"
-                type="password"
-                disabled={roomRanked}
-                value={roomRanked ? "" : roomPassword}
-                onChange={(e) => setRoomPassword(e.target.value)}
-              />
+            <div className="grid-2">
+              <div
+                className="field"
+                data-hint-title={dict.turnTimerLabel}
+                data-hint={buildSelectHint(
+                  dict.turnTimerLabel,
+                  TURN_TIMER_IDS,
+                  roomRanked ? "standard_90" : roomTurnTimerId,
+                  dict.turnTimers,
+                  dict.turnTimerHints,
+                )}
+                data-hint-pos="top"
+              >
+                <label className="label">{dict.turnTimerLabel}</label>
+                <select
+                  className="select"
+                  disabled={roomRanked}
+                  value={roomRanked ? "standard_90" : roomTurnTimerId}
+                  onChange={(e) => setRoomTurnTimerId(e.target.value as TurnTimerId)}
+                >
+                  {TURN_TIMER_IDS.map((id) => (
+                    <option key={id} value={id}>
+                      {dict.turnTimers[id]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label className="label">{dict.roomPasswordLabel}</label>
+                <input
+                  className="input"
+                  type="password"
+                  disabled={roomRanked}
+                  value={roomRanked ? "" : roomPassword}
+                  onChange={(e) => setRoomPassword(e.target.value)}
+                />
+              </div>
             </div>
             <div className="row" style={{ marginBottom: 14 }}>
               <label className="row" style={{ fontSize: 13, cursor: roomRanked ? "not-allowed" : "pointer" }}>
@@ -901,6 +936,7 @@ export const LobbyPage: React.FC<LobbyPageProps> = ({
                     if (checked) {
                       setRoomPublic(true);
                       setRoomPassword("");
+                      setRoomTurnTimerId("standard_90");
                     }
                   }}
                 />

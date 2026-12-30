@@ -19,8 +19,10 @@ import {
   isValidPvpScenario,
   isValidTimeScheduleId,
   isValidTpBudget,
+  isValidTurnTimerId,
   randomCode,
   randomId,
+  resolveRoomTurnTimerId,
   toWellFormedString,
 } from "./util";
 import { LobbyDO } from "./do/LobbyDO";
@@ -135,6 +137,7 @@ app.post("/api/rooms", async (c) => {
     scenario_id?: string;
     map_id?: string;
     time_schedule_id?: string;
+    turn_timer_id?: string;
     tp_budget?: number;
     is_ranked?: boolean;
     password?: string;
@@ -189,11 +192,13 @@ app.post("/api/rooms", async (c) => {
     !isValidPvpScenario(scenarioId) ||
     !isValidTpBudget(tpBudget) ||
     !isValidMapId(mapId) ||
-    !isValidTimeScheduleId(timeScheduleId)
+    !isValidTimeScheduleId(timeScheduleId) ||
+    (body.turn_timer_id !== undefined && !isValidTurnTimerId(body.turn_timer_id))
   ) {
     return c.json({ error: "invalid_room_params" }, 400);
   }
   const isRanked = Boolean(body.is_ranked);
+  const turnTimerId = resolveRoomTurnTimerId(body.turn_timer_id, isRanked);
   const isPublic = isRanked ? true : body.is_public !== false;
   const password = isRanked ? undefined : body.password || undefined;
   const now = Date.now();
@@ -207,6 +212,7 @@ app.post("/api/rooms", async (c) => {
       scenario_id: scenarioId,
       map_id: mapId,
       time_schedule_id: timeScheduleId,
+      turn_timer_id: turnTimerId,
       tp_budget: tpBudget,
       is_ranked: isRanked,
       has_password: Boolean(password),
@@ -238,6 +244,7 @@ app.post("/api/rooms", async (c) => {
         scenario_id: scenarioId,
         map_id: mapId,
         time_schedule_id: timeScheduleId,
+        turn_timer_id: turnTimerId,
         tp_budget: tpBudget,
         is_ranked: isRanked,
         invite_code: inviteCode,

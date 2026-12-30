@@ -695,6 +695,7 @@ export interface TranslationDict {
     createRoom: string;
     joinByCode: string;
     tutorialStart: string;
+    evaThemeSwitch: string;
   };
   mapPresetHints: Record<string, string>;
   timeScheduleHints: Record<string, string>;
@@ -791,4 +792,9 @@ export interface TranslationDict {
   illumAimOutOfRange: string;
   stickyFooterReady: string;
   stickyFooterInterrupt: string;
+  turnTimerLabel: string;
+  turnTimers: Record<"fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited", string>;
+  turnTimerShort: Record<"fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited", string>;
+  turnTimerHints: Record<"fast_45" | "standard_90" | "relaxed_180" | "long_300" | "unlimited", string>;
+  turnTimerUnlimitedHud: string;
 }

@@ -20,9 +20,10 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
     <div
       role="status"
       style={{
-        background: "#A67C2E",
-        color: "#FBF6EC",
-        borderBottom: "2px solid #6B4F1B",
+        background: "var(--eu-surface-2)",
+        color: "var(--eu-accent)",
+        borderBottom: "2px solid var(--eu-accent)",
+        fontFamily: "var(--eva-mono)",
         padding: "8px 18px",
         display: "flex",
         alignItems: "center",

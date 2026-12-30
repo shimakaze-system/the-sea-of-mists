@@ -25,11 +25,13 @@ import type {
   TorpedoSalvoMode,
   TorpedoSpeedSetting,
   TorpedoSpreadMode,
+  TurnTimerId,
   TurnCmd,
   TurnOrders,
   UserProfile,
   VpBreakdownSideView,
 } from "@som/protocol";
+import { TURN_TIMER_PRESETS } from "@som/protocol";
 import { broadsideSideForDir12, hexDistance, hexToOffset } from "../canvas/hexMath";
 import {
   HexCanvas,
@@ -100,6 +102,7 @@ import {
   loadCampaignProgress,
   markCampaignStageCompleted,
 } from "../lib/campaign";
+import type { EvaTheme } from "../lib/evaTheme";
 import { downloadJsonFile, formatCountdown, loadLocalBlueprints } from "../lib/storage";
 import { evaluateTutorialProgress } from "../lib/tutorial";
 import { useDraggable } from "../lib/useDraggable";
@@ -115,6 +118,7 @@ interface BattlePageProps {
   localConfig?: LocalPveLaunchConfig | null;
   roomId?: string;
   roomPassword?: string;
+  evaTheme?: EvaTheme;
   onExit: () => void;
   onLaunchCampaignNext?: (stage: NonNullable<CatalogData["campaign_stages"]>[number]) => void;
   onOpenReplay: (matchId: string) => void;
@@ -144,6 +148,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   localConfig,
   roomId,
   roomPassword,
+  evaTheme = "original",
   onExit,
   onLaunchCampaignNext,
   onOpenReplay,
@@ -160,15 +165,18 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   const [syncMask, setSyncMask] = useState(false);
   const [deadlineMs, setDeadlineMs] = useState<number | null>(null);
   const [phaseTotalMs, setPhaseTotalMs] = useState<number | null>(null);
+  const [roomTurnTimerId, setRoomTurnTimerId] = useState<TurnTimerId>("standard_90");
   const syncPhaseTimer = (
     nextDeadline: number | null,
     nextPhase: "waiting" | "planning" | "resolving" | "interrupt" | "finished",
+    timerOverride?: TurnTimerId,
   ) => {
     setDeadlineMs(nextDeadline);
     if (nextDeadline !== null && (nextPhase === "planning" || nextPhase === "interrupt")) {
-      const defaultMs = nextPhase === "interrupt" ? 20_000 : 90_000;
+      const preset = TURN_TIMER_PRESETS[timerOverride ?? roomTurnTimerId];
+      const defaultMs = nextPhase === "interrupt" ? preset.interrupt_ms : preset.planning_ms;
       const observedMs = Math.max(1_000, nextDeadline - Date.now());
-      setPhaseTotalMs(Math.max(defaultMs, observedMs));
+      setPhaseTotalMs(defaultMs !== null ? Math.max(defaultMs, observedMs) : null);
     } else {
       setPhaseTotalMs(null);
     }
@@ -742,7 +750,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   : msg.sync_mask || msg.view?.interrupt_pending_for_me
                     ? "interrupt"
                     : "planning";
-            syncPhaseTimer(msg.deadline_ms, nextPhaseKind);
+            const nextTimer = msg.turn_timer_id ?? "standard_90";
+            setRoomTurnTimerId(nextTimer);
+            syncPhaseTimer(msg.deadline_ms, nextPhaseKind, nextTimer);
             setSyncMask(msg.sync_mask);
             if (msg.my_side !== null) setMySide(msg.my_side);
             if (msg.view) {
@@ -2079,9 +2089,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <div
               style={{
                 fontSize: 10.5,
-                color: "#8E2A2A",
-                background: "#FEE2E2",
-                borderLeft: "3px solid #DC2626",
+                color: "var(--eu-alert-ink)",
+                background: "var(--eu-alert-soft)",
+                borderLeft: "2px solid var(--eu-alert)",
                 padding: "4px 6px",
                 margin: "4px 0",
               }}
@@ -2093,9 +2103,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <div
               style={{
                 fontSize: 10.5,
-                color: "#92400E",
-                background: "#FEF3C7",
-                borderLeft: "3px solid #D97706",
+                color: "var(--eu-warn-ink)",
+                background: "var(--eu-accent-soft)",
+                borderLeft: "2px solid var(--eu-accent)",
                 padding: "4px 6px",
                 margin: "4px 0",
               }}
@@ -2235,7 +2245,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               {existingAction && (
                 <button
                   className="popover-action-btn"
-                  style={{ color: "#8E2A2A" }}
+                  style={{ color: "var(--eu-alert-ink)" }}
                   data-hint-title={dict.emergencyClearShip}
                   data-hint={dict.actionHints.emergencyClearShip}
                   data-hint-pos="left"
@@ -2256,7 +2266,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
           {interruptSubMode === "shift_fire" && (
             <div className="ship-popover-list">
-              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 4 }}>
                 {dict.emergencyPickTarget}
               </div>
               <button
@@ -2294,7 +2304,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
           {interruptSubMode === "searchlight" && (
             <div className="ship-popover-list">
-              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 4 }}>
                 {dict.illumBeaconWarning}
               </div>
               <button
@@ -2311,7 +2321,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
           {interruptSubMode === "torpedo" && (
             <div className="ship-popover-list">
-              <div style={{ fontSize: 11, color: "#4A6572", marginBottom: 4 }}>
+              <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 4 }}>
                 {dict.torpAimingHint}
               </div>
               <div className="row" style={{ marginBottom: 6 }}>
@@ -2444,6 +2454,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <div className="row">
               <span className="badge badge-navy">{dict.scenarios[roomScenario] ?? roomScenario}</span>
               <span className="badge badge-brass">{roomTp} {dict.tpUnit}</span>
+              <span className="badge badge-brass mono">⏱ {dict.turnTimerShort[roomTurnTimerId]}</span>
               <span className="badge badge-fog mono">
                 {dict.inviteCodeLabel}: {inviteCode}
               </span>
@@ -2484,7 +2495,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               ))}
               {members.length < 2 && (
                 <tr>
-                  <td colSpan={4} style={{ textAlign: "center", color: "#4A6572" }}>
+                  <td colSpan={4} style={{ textAlign: "center", color: "var(--eu-muted)" }}>
                     {dict.waitingForOpponent}
                   </td>
                 </tr>
@@ -3005,7 +3016,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   ? dict.phaseResolving
                   : dict.phaseFinished}
           </span>
-          {secondsLeft !== null && phaseKind !== "finished" && (
+          {secondsLeft !== null && phaseKind !== "finished" ? (
             <span
               className={`badge ${secondsLeft <= 10 || halfAlert.urgent ? "badge-crimson" : halfAlert.show ? "badge-brass" : "badge-green"}`}
               data-hint-title={dict.countdownHalfTitle}
@@ -3014,6 +3025,19 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             >
               {secondsLeft}s
             </span>
+          ) : (
+            mode === "online" &&
+            roomTurnTimerId === "unlimited" &&
+            phaseKind !== "finished" && (
+              <span
+                className="badge badge-brass mono"
+                data-hint-title={dict.turnTimerLabel}
+                data-hint={dict.turnTimerHints.unlimited}
+                data-hint-pos="bottom"
+              >
+                ⏱ {dict.turnTimerUnlimitedHud}
+              </span>
+            )
           )}
         </div>
 
@@ -3432,7 +3456,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 </span>
               )}
             </div>
-            <div style={{ fontSize: 11, color: "#365063" }}>
+            <div style={{ fontSize: 11, color: "var(--eu-ink)" }}>
               {dict.weatherLabel}:{" "}
               <strong>
                 {dict.timeOfDay[view.time_of_day ?? "Day"] ?? view.time_of_day ?? "Day"} ·{" "}
@@ -3462,23 +3486,28 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         <span>
                           T+{fc.turn - view.turn} (#{fc.turn})
                         </span>
-                        <span style={{ fontSize: 10, color: fc.confidence_pct >= 90 ? "#1f6f52" : "#8c5c12" }}>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            color: fc.confidence_pct >= 90 ? "var(--eu-mint)" : "var(--eu-accent)",
+                          }}
+                        >
                           {fc.confidence_pct}%
                         </span>
                       </div>
-                      <div style={{ fontSize: 10, color: "#4A6572" }}>
+                      <div style={{ fontSize: 10, color: "var(--eu-muted)" }}>
                         {dict.timeOfDay[fc.time_of_day] ?? fc.time_of_day}
                       </div>
                       <div style={{ fontWeight: 700 }}>
                         {fc.weather ? (dict.weather[fc.weather] ?? fc.weather) : "—"}
                       </div>
                       {fc.alt_weather && (
-                        <div style={{ fontSize: 10, color: "#7a5b21" }}>
+                        <div style={{ fontSize: 10, color: "var(--eu-warn-ink)" }}>
                           {dict.metAltWeather}: {dict.weather[fc.alt_weather] ?? fc.alt_weather}
                         </div>
                       )}
                       {fc.wind_dir != null && (
-                        <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#2d4d63" }}>
+                        <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "var(--eu-blue-ink)" }}>
                           {dict.windLabel}: {dict.bearings[String(fc.wind_dir)] ?? fc.wind_dir}{" "}
                           {"▮".repeat(Math.max(1, Math.min(3, fc.wind_strength ?? 1)))}
                         </div>
@@ -3494,7 +3523,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 })}
               </div>
             ) : (
-              <div style={{ fontSize: 11, color: "#5d7382" }}>{dict.metNoData}</div>
+              <div style={{ fontSize: 11, color: "var(--eu-muted)" }}>{dict.metNoData}</div>
             )}
 
             {(view.incoming_weather_warnings?.length ?? 0) > 0 && (
@@ -3696,6 +3725,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               zoomInHint={dict.uiHints.zoomIn}
               zoomOutHint={dict.uiHints.zoomOut}
               zoomFitHint={dict.uiHints.zoomFit}
+              evaTheme={evaTheme}
               interactionMode={canvasInteractionMode}
               reachableMoves={reachableMoves}
               committedMovePaths={committedMovePaths}
@@ -4137,7 +4167,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </div>
                 )}
                 {mode === "online" && (
-                  <div className="mono" style={{ fontSize: 12, color: "#4A6572", marginBottom: 12 }}>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--eu-muted)", marginBottom: 12 }}>
                     {dict.eloDeltaLabel}:{" "}
                     {matchResult.eloDelta >= 0 ? `+${matchResult.eloDelta}` : matchResult.eloDelta}
                   </div>
@@ -4576,8 +4606,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       data-hint-pos="left"
                       style={{
                         padding: "5px 8px",
-                        border: `2px solid ${isSel ? "#A67C2E" : "#CBD7DF"}`,
-                        background: isSel ? "#FFF9EA" : "#FFFFFF",
+                        border: `1px solid ${isSel ? "var(--eu-accent)" : "var(--eu-border-soft)"}`,
+                        background: isSel ? "var(--eu-accent-soft)" : "var(--eu-surface-2)",
+                        boxShadow: isSel ? "var(--eu-glow)" : undefined,
+                        color: "var(--eu-ink)",
                         cursor: "pointer",
                         fontSize: 12,
                       }}
@@ -4640,7 +4672,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           <div className="card" style={{ padding: 10 }}>
             <h4 className="card-title" style={{ marginBottom: 8 }}>{dict.selectedShipTitle}</h4>
             {!selectedShip ? (
-              <div style={{ fontSize: 12, color: "#4A6572" }}>{dict.noShipSelected}</div>
+              <div style={{ fontSize: 12, color: "var(--eu-muted)" }}>{dict.noShipSelected}</div>
             ) : (
               <div style={{ fontSize: 12 }}>
                 <ShipPixelHullPreview
@@ -4704,11 +4736,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     Boolean(selectedShip.design.has_aux_steering);
                   return (
                     <div style={{ marginBottom: 8 }}>
-                      <div className="mono" style={{ color: "#4A6572" }}>
+                      <div className="mono" style={{ color: "var(--eu-muted)" }}>
                         {dict.structureLabel}: {Math.round(selectedShip.structure)}/{selectedShip.max_structure} ·{" "}
                         {dict.buoyancyLabel}: {Math.round(selectedShip.buoyancy)}/{effMaxBuoy}
                         {sealedLoss >= 1 && (
-                          <span style={{ color: "#6B7280", fontSize: 10.5 }}>
+                          <span style={{ color: "var(--eu-muted)", fontSize: 10.5 }}>
                             {" "}({dict.sealedLossLabel}: -{Math.round(sealedLoss)})
                           </span>
                         )}
@@ -4793,11 +4825,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <div
                     style={{
                       fontSize: 11,
-                      color: "#264865",
-                      background: "#E5EDF2",
+                      color: "var(--eu-ink)",
+                      background: "var(--eu-accent-soft)",
                       padding: "4px 7px",
                       marginBottom: 8,
-                      borderLeft: "3px solid #A67C2E",
+                      borderLeft: "2px solid var(--eu-accent)",
                     }}
                   >
                     {planningAimMode === "torpedo"
@@ -4812,9 +4844,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <div
                     style={{
                       fontSize: 10.5,
-                      color: "#8E2A2A",
-                      background: "#FEE2E2",
-                      borderLeft: "3px solid #DC2626",
+                      color: "var(--eu-alert-ink)",
+                      background: "var(--eu-alert-soft)",
+                      borderLeft: "2px solid var(--eu-alert)",
                       padding: "3px 6px",
                       marginBottom: 6,
                     }}
@@ -4826,9 +4858,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <div
                     style={{
                       fontSize: 10.5,
-                      color: "#92400E",
-                      background: "#FEF3C7",
-                      borderLeft: "3px solid #D97706",
+                      color: "var(--eu-warn-ink)",
+                      background: "var(--eu-accent-soft)",
+                      borderLeft: "2px solid var(--eu-accent)",
                       padding: "3px 6px",
                       marginBottom: 6,
                     }}
@@ -4840,9 +4872,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   <div
                     style={{
                       fontSize: 10.5,
-                      color: "#115E59",
-                      background: "#CCFBF1",
-                      borderLeft: "3px solid #0D9488",
+                      color: "var(--eu-mint)",
+                      background: "var(--eu-mint-soft)",
+                      borderLeft: "2px solid var(--eu-mint)",
                       padding: "3px 6px",
                       marginBottom: 6,
                     }}
@@ -5066,13 +5098,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   return (
                     <div
                       style={{
-                        borderTop: "1px solid #E5EDF2",
+                        borderTop: "1px solid var(--eu-border-soft)",
                         paddingTop: 8,
                         marginBottom: 8,
                       }}
                     >
                       <div className="between" style={{ marginBottom: 4 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
                           {dict.salvoModeLabel}
                         </span>
                         <div className="fc-toggle-row" style={{ marginBottom: 0 }}>
@@ -5098,7 +5130,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                       {mainTurrets.length > 0 && (
                         <div style={{ marginBottom: 6 }}>
-                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "#4A6572", marginBottom: 3 }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--eu-muted)", marginBottom: 3 }}>
                             {dict.mainTurretsLabel} ({mainTurrets.filter((t) => (t.status ?? "Operational") === "Operational").length}/{mainTurrets.length})
                           </div>
                           <div style={{ display: "flex", flexWrap: "wrap", gap: 3 }}>
@@ -5149,23 +5181,23 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       {selectedShip.design.hull.secondary_barrels > 0 && (
                         <div
                           style={{
-                            borderTop: "1px dashed #CBD7DF",
+                            borderTop: "1px dashed var(--eu-border-soft)",
                             paddingTop: 6,
                             marginTop: 6,
                           }}
                         >
                           <div className="between" style={{ marginBottom: 4 }}>
-                            <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                            <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
                               {dict.secondaryBatteryLabel}
                             </span>
-                            <span className="mono" style={{ fontSize: 10.5, color: "#4A6572" }}>
+                            <span className="mono" style={{ fontSize: 10.5, color: "var(--eu-muted)" }}>
                               {dict.torpPortSlot} {secState.port.operational}/{secState.port.total_barrels} ·{" "}
                               {dict.torpStbdSlot} {secState.starboard.operational}/{secState.starboard.total_barrels}
                             </span>
                           </div>
 
                           <div className="fc-toggle-row">
-                            <span style={{ fontSize: 10.5, color: "#4A6572", marginRight: 2 }}>
+                            <span style={{ fontSize: 10.5, color: "var(--eu-muted)", marginRight: 2 }}>
                               {dict.secondaryStanceLabel}:
                             </span>
                             {(["Auto", "PriorityTarget", "HoldFire"] as const).map((stance) => (
@@ -5241,7 +5273,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             </button>
                           </div>
 
-                          <div style={{ fontSize: 10, color: "#64748B", lineHeight: 1.3 }}>
+                          <div style={{ fontSize: 10, color: "var(--eu-muted)", lineHeight: 1.3 }}>
                             {dict.secondaryHint}
                           </div>
                         </div>
@@ -5257,13 +5289,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   return (
                     <div
                       style={{
-                        borderTop: "1px solid #E5EDF2",
+                        borderTop: "1px solid var(--eu-border-soft)",
                         paddingTop: 8,
                         marginBottom: 8,
                       }}
                     >
                       <div className="between" style={{ marginBottom: 4 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
                           {dict.torpMountsLabel} ({readyCount}/{mounts.length})
                         </span>
                         <button
@@ -5284,7 +5316,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {dict.torpAimBtn}
                         </button>
                       </div>
-                      <div style={{ fontSize: 10, color: "#516978", marginBottom: 5 }}>
+                      <div style={{ fontSize: 10, color: "var(--eu-muted)", marginBottom: 5 }}>
                         {dict.torpMultiHint}
                       </div>
                       {renderGroupedTorpedoMounts(selectedShip, queued, "panel")}
@@ -5374,14 +5406,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     return (
                       <div
                         style={{
-                          borderTop: "1px solid #E5EDF2",
+                          borderTop: "1px solid var(--eu-border-soft)",
                           paddingTop: 8,
                           marginBottom: 8,
                         }}
                       >
                         <div className="between" style={{ marginBottom: 4, gap: 6 }}>
                           <span
-                            style={{ fontSize: 11, fontWeight: 700, color: "#183046", cursor: "help" }}
+                            style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)", cursor: "help" }}
                             data-hint-title={dict.aircraftTypeNames.floatplane}
                             data-hint={dict.aircraftTypeEffects.floatplane}
                             data-hint-pos="left"
@@ -5398,10 +5430,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 fontSize: 10,
                                 fontWeight: 700,
                                 padding: "1px 5px",
-                                borderRadius: 4,
-                                background: queued.length >= catapultCap && catapultCap > 0 ? "#E6F4F1" : "#EEF4F8",
-                                color: "#183046",
-                                border: "1px solid #C6D6E2",
+                                borderRadius: 0,
+                                background:
+                                  queued.length >= catapultCap && catapultCap > 0
+                                    ? "var(--eu-mint-soft)"
+                                    : "var(--eu-surface-2)",
+                                color: "var(--eu-ink)",
+                                border: "1px solid var(--eu-border-soft)",
                               }}
                             >
                               {dict.catapultCapBadge
@@ -5413,7 +5448,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               data-hint-title={dict.aircraftTypeNames.floatplane}
                               data-hint={dict.aircraftTypeEffects.floatplane}
                               data-hint-pos="left"
-                              style={{ fontSize: 10, color: "#4A6572", cursor: "help" }}
+                              style={{ fontSize: 10, color: "var(--eu-muted)", cursor: "help" }}
                             >
                               ✈ {availFp}/{selectedShip.design.floatplanes}
                             </span>
@@ -5432,9 +5467,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 style={{
                                   fontSize: 9.5,
                                   padding: "1px 5px",
-                                  borderRadius: 4,
-                                  background: "#0F2537",
-                                  color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
+                                  borderRadius: 0,
+                                  background: "var(--eu-surface-3)",
+                                  border: "1px solid var(--eu-border-soft)",
+                                  color: f.mission === "ReturnToCarrier" ? "var(--eu-muted)" : "var(--eu-blue-ink)",
                                 }}
                               >
                                 {formatAirborne(f)}
@@ -5450,10 +5486,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                 style={{
                                   fontSize: 9.5,
                                   padding: "1px 5px",
-                                  borderRadius: 4,
-                                  background: "#FBF3DE",
-                                  color: "#7C5A08",
-                                  border: "1px solid #E5CE8F",
+                                  borderRadius: 0,
+                                  background: "var(--eu-accent-soft)",
+                                  color: "var(--eu-warn-ink)",
+                                  border: "1px solid var(--eu-accent)",
                                 }}
                               >
                                 {dict.airRearmingChip.replace("{turns}", String(rem))}
@@ -5521,11 +5557,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             style={{
                               marginTop: 4,
                               padding: "3px 6px",
-                              borderRadius: 4,
-                              background: "#E8F6FC",
-                              border: "1px solid #8AD2EC",
+                              borderRadius: 0,
+                              background: "var(--eu-blue-soft)",
+                              border: "1px solid var(--eu-blue)",
                               fontSize: 10,
-                              color: "#0F3D57",
+                              color: "var(--eu-blue-ink)",
                               display: "flex",
                               justifyContent: "space-between",
                               alignItems: "center",
@@ -5541,7 +5577,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                         {queued.length > 0 && (
                           <div style={{ marginTop: 5 }}>
-                            <div style={{ fontSize: 9.5, fontWeight: 700, color: "#4A6572", marginBottom: 2 }}>
+                            <div style={{ fontSize: 9.5, fontWeight: 700, color: "var(--eu-muted)", marginBottom: 2 }}>
                               {dict.airQueuedHeader}
                             </div>
                             <div style={{ display: "flex", flexDirection: "column", gap: 3 }}>
@@ -5551,9 +5587,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                   className="between"
                                   style={{
                                     fontSize: 10,
-                                    background: "#F4F8FB",
-                                    border: "1px solid #D6E2EC",
-                                    borderRadius: 4,
+                                    background: "var(--eu-surface-2)",
+                                    border: "1px solid var(--eu-border-soft)",
+                                    borderRadius: 0,
+                                    color: "var(--eu-ink)",
                                     padding: "2px 6px",
                                   }}
                                 >
@@ -5749,13 +5786,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   return (
                     <div
                       style={{
-                        borderTop: "1px solid #E5EDF2",
+                        borderTop: "1px solid var(--eu-border-soft)",
                         paddingTop: 8,
                         marginBottom: 8,
                       }}
                     >
                       <div className="between" style={{ marginBottom: 4, gap: 6 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
                           {dict.cvPanelTitle}
                         </span>
                         <span
@@ -5770,10 +5807,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             fontSize: 9.5,
                             fontWeight: 700,
                             padding: "1px 6px",
-                            borderRadius: 99,
-                            background: deck.canLaunchAny && !cvDcLocked ? "#E2F6EB" : "#FDEAEA",
-                            color: deck.canLaunchAny && !cvDcLocked ? "#166534" : "#991B1B",
-                            border: `1px solid ${deck.canLaunchAny && !cvDcLocked ? "#86EFAC" : "#FCA5A5"}`,
+                            borderRadius: 0,
+                            background: deck.canLaunchAny && !cvDcLocked ? "var(--eu-mint-soft)" : "var(--eu-alert-soft)",
+                            color: deck.canLaunchAny && !cvDcLocked ? "var(--eu-mint)" : "var(--eu-alert-ink)",
+                            border: `1px solid ${deck.canLaunchAny && !cvDcLocked ? "var(--eu-mint)" : "var(--eu-alert)"}`,
                           }}
                         >
                           {deck.canLaunchAny && !cvDcLocked ? dict.cvDeckReady : dict.cvDeckBlocked}
@@ -5795,10 +5832,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             style={{
                               fontSize: 9.5,
                               padding: "1px 5px",
-                              borderRadius: 4,
-                              background: item.ok ? "#EDF9F1" : "#FEF2F2",
-                              color: item.ok ? "#166534" : "#991B1B",
-                              border: `1px solid ${item.ok ? "#BBF7D0" : "#FECACA"}`,
+                              borderRadius: 0,
+                              background: item.ok ? "var(--eu-mint-soft)" : "var(--eu-alert-soft)",
+                              color: item.ok ? "var(--eu-mint)" : "var(--eu-alert-ink)",
+                              border: `1px solid ${item.ok ? "var(--eu-mint)" : "var(--eu-alert)"}`,
                             }}
                           >
                             {item.ok ? "✓" : "✕"} {item.label}
@@ -5812,9 +5849,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           display: "flex",
                           flexDirection: "column",
                           gap: 3,
-                          background: "#F6F9FC",
-                          border: "1px solid #D9E4EE",
-                          borderRadius: 5,
+                          background: "var(--eu-surface-2)",
+                          border: "1px solid var(--eu-border-soft)",
+                          borderRadius: 0,
                           padding: "4px 6px",
                           marginBottom: 6,
                         }}
@@ -5829,14 +5866,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           return (
                             <div key={sq.kind} style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 4, fontSize: 10 }}>
                               <span
-                                style={{ fontWeight: 700, color: "#183046", minWidth: 52, cursor: "help" }}
+                                style={{ fontWeight: 700, color: "var(--eu-accent)", minWidth: 52, cursor: "help" }}
                                 data-hint-title={dict.aircraftTypeNames[typeKey]}
                                 data-hint={dict.aircraftTypeEffects[typeKey]}
                                 data-hint-pos="left"
                               >
                                 {sq.label}
                               </span>
-                              <span className="mono" style={{ color: sq.ready > 0 ? "#166534" : "#7B8F9E", fontWeight: 700 }}>
+                              <span className="mono" style={{ color: sq.ready > 0 ? "var(--eu-mint)" : "var(--eu-muted)", fontWeight: 700 }}>
                                 ×{sq.ready}
                               </span>
                               {sq.air.map((f) => (
@@ -5849,9 +5886,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                   style={{
                                     fontSize: 9,
                                     padding: "0 4px",
-                                    borderRadius: 3,
-                                    background: "#0F2537",
-                                    color: f.mission === "ReturnToCarrier" ? "#CBD7DF" : "#68D8F8",
+                                    borderRadius: 0,
+                                    background: "var(--eu-surface-3)",
+                                    border: "1px solid var(--eu-border-soft)",
+                                    color: f.mission === "ReturnToCarrier" ? "var(--eu-muted)" : "var(--eu-blue-ink)",
                                   }}
                                 >
                                   #{f.id} {f.endurance_turns}T {f.strength}/{f.max_strength ?? 3}
@@ -5867,9 +5905,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                                   style={{
                                     fontSize: 9,
                                     padding: "0 4px",
-                                    borderRadius: 3,
-                                    background: "#FBF3DE",
-                                    color: "#7C5A08",
+                                    borderRadius: 0,
+                                    background: "var(--eu-accent-soft)",
+                                    border: "1px solid var(--eu-accent)",
+                                    color: "var(--eu-warn-ink)",
                                   }}
                                 >
                                   {dict.airRearmingChip.replace("{turns}", String(rem))}
@@ -5882,7 +5921,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                       {/* Beneficiary selector for CV Artillery Spotting */}
                       <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 6 }}>
-                        <label style={{ fontSize: 10, fontWeight: 700, color: "#4A6572", whiteSpace: "nowrap" }}>
+                        <label style={{ fontSize: 10, fontWeight: 700, color: "var(--eu-muted)", whiteSpace: "nowrap" }}>
                           {dict.cvSpotForLabel}
                         </label>
                         <select
@@ -5935,11 +5974,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           style={{
                             marginTop: 4,
                             padding: "3px 6px",
-                            borderRadius: 4,
-                            background: "#E8F6FC",
-                            border: "1px solid #8AD2EC",
+                            borderRadius: 0,
+                            background: "var(--eu-blue-soft)",
+                            border: "1px solid var(--eu-blue)",
                             fontSize: 10,
-                            color: "#0F3D57",
+                            color: "var(--eu-blue-ink)",
                             display: "flex",
                             justifyContent: "space-between",
                             alignItems: "center",
@@ -5959,16 +5998,17 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
                       {queuedMission && (
                         <div style={{ marginTop: 5 }}>
-                          <div style={{ fontSize: 9.5, fontWeight: 700, color: "#4A6572", marginBottom: 2 }}>
+                          <div style={{ fontSize: 9.5, fontWeight: 700, color: "var(--eu-muted)", marginBottom: 2 }}>
                             {dict.airQueuedHeader}
                           </div>
                           <div
                             className="between"
                             style={{
                               fontSize: 10,
-                              background: "#F4F8FB",
-                              border: "1px solid #D6E2EC",
-                              borderRadius: 4,
+                              background: "var(--eu-surface-2)",
+                              border: "1px solid var(--eu-border-soft)",
+                              borderRadius: 0,
+                              color: "var(--eu-ink)",
                               padding: "2px 6px",
                             }}
                           >
@@ -5987,7 +6027,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           </div>
                         </div>
                       )}
-                      <div style={{ fontSize: 9.5, color: "#6A8292", marginTop: 3 }}>{dict.cvOnePerTurnNote}</div>
+                      <div style={{ fontSize: 9.5, color: "var(--eu-muted)", marginTop: 3 }}>{dict.cvOnePerTurnNote}</div>
                     </div>
                   );
                 })()}
@@ -6198,16 +6238,16 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               return (
                 <div
                   style={{
-                    borderTop: "1px solid #E5EDF2",
+                    borderTop: "1px solid var(--eu-border-soft)",
                     paddingTop: 8,
                     marginBottom: 6,
                   }}
                 >
                   <div className="between" style={{ marginBottom: 4 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: "#183046" }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
                       {dict.coordActionsTitle}
                     </span>
-                    <span className="mono" style={{ fontSize: 10, color: "#4A6572" }}>
+                    <span className="mono" style={{ fontSize: 10, color: "var(--eu-muted)" }}>
                       CP {availCp}/{view.cp ?? 0}
                     </span>
                   </div>
@@ -6307,11 +6347,20 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               ? `${dict.coordTorpWall} (${cost})`
                               : `${dict.coordDcPush} (${cost})`;
                         return (
-                          <span key={idx} className="torp-slot-badge" style={{ color: "#134e4a", background: "#e6f8f4" }}>
+                          <span
+                            key={idx}
+                            className="torp-slot-badge"
+                            style={{
+                              color: "var(--eu-mint)",
+                              background: "var(--eu-mint-soft)",
+                              border: "1px solid var(--eu-mint)",
+                              borderRadius: 0,
+                            }}
+                          >
                             {label}
                             <button
                               type="button"
-                              style={{ background: "none", border: "none", cursor: "pointer", padding: 0, color: "#0f766e" }}
+                              style={{ background: "none", border: "none", cursor: "pointer", padding: 0, color: "var(--eu-mint)" }}
                               onClick={() => setCoordActions((prev) => prev.filter((_, i) => i !== idx))}
                             >
                               ×

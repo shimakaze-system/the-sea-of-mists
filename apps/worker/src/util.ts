@@ -1,3 +1,5 @@
+import { TURN_TIMER_IDS, type TurnTimerId } from "@som/protocol";
+
 export function randomId(bytes = 16): string {
   const buf = new Uint8Array(bytes);
   crypto.getRandomValues(buf);
@@ -85,6 +87,7 @@ export const ALLOWED_TIME_SCHEDULES = new Set<string>([
   "dusk_to_night",
   "midnight",
 ]);
+export const ALLOWED_TURN_TIMER_IDS = new Set<string>(TURN_TIMER_IDS);
 export const MAX_WS_MESSAGE_BYTES = 65_536;
 export const MAX_HTTP_BODY_BYTES = 65_536;
 
@@ -102,6 +105,15 @@ export function isValidMapId(value: unknown): value is string {
 
 export function isValidTimeScheduleId(value: unknown): value is string {
   return typeof value === "string" && ALLOWED_TIME_SCHEDULES.has(value);
+}
+
+export function isValidTurnTimerId(value: unknown): value is TurnTimerId {
+  return typeof value === "string" && ALLOWED_TURN_TIMER_IDS.has(value);
+}
+
+export function resolveRoomTurnTimerId(requested: unknown, isRanked: boolean): TurnTimerId {
+  if (isRanked) return "standard_90";
+  return isValidTurnTimerId(requested) ? requested : "standard_90";
 }
 
 export function isRecordObject(value: unknown): value is Record<string, unknown> {

@@ -5,14 +5,16 @@ import { collectVisibleTorpedoes, normalizeGodTorpedoes } from "../canvas/tactic
 import { translateError, type TranslationDict } from "../i18n";
 import { interpolate } from "../i18n/format";
 import { api } from "../lib/api";
+import type { EvaTheme } from "../lib/evaTheme";
 import { buildReplayFrames, type ReplayFrame } from "../lib/replayBuilder";
 
 interface ReplayPageProps {
   dict: TranslationDict;
+  evaTheme?: EvaTheme;
   initialMatchId?: string;
 }
 
-export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) => {
+export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "original", initialMatchId }) => {
   const [archive, setArchive] = useState<ReplayArchive | null>(null);
   const [frames, setFrames] = useState<ReplayFrame[]>([]);
   const [frameIdx, setFrameIdx] = useState(0);
@@ -313,13 +315,14 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
       </div>
 
       {!frame ? (
-        <div className="card" style={{ textAlign: "center", padding: 36, color: "#4A6572" }}>
+        <div className="card" style={{ textAlign: "center", padding: 36, color: "var(--eu-muted)" }}>
           {dict.noReplayLoaded}
         </div>
       ) : (
         <div className="canvas-frame">
           {perspective === "god" ? (
             <HexCanvas
+              evaTheme={evaTheme}
               mapWidth={frame.god.map_width}
               mapHeight={frame.god.map_height}
               mySide={0}
@@ -362,6 +365,7 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, initialMatchId }) 
             />
           ) : (
             <HexCanvas
+              evaTheme={evaTheme}
               mapWidth={(perspective === "blue" ? frame.blue : frame.red).map_width}
               mapHeight={(perspective === "blue" ? frame.blue : frame.red).map_height}
               mySide={perspective === "blue" ? 0 : 1}
