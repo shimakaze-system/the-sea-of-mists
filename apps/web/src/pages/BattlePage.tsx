@@ -3644,7 +3644,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       key={fc.turn}
                       className={`met-forecast-card ${fc.confidence_pct >= 90 ? "exact" : "blurred"}`}
                     >
-                      <div className="between" style={{ fontWeight: 700, fontFamily: "var(--font-mono)" }}>
+                      <div className="between" style={{ fontFamily: "var(--font-mono)" }}>
                         <span>
                           T+{fc.turn - view.turn} (#{fc.turn})
                         </span>
@@ -6076,7 +6076,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                               >
                                 {sq.label}
                               </span>
-                              <span className="mono" style={{ color: sq.ready > 0 ? "var(--eu-mint)" : "var(--eu-muted)", fontWeight: 700 }}>
+                              <span className="mono" style={{ color: sq.ready > 0 ? "var(--eu-mint)" : "var(--eu-muted)" }}>
                                 ×{sq.ready}
                               </span>
                               {sq.air.map((f) => (

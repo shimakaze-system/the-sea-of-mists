@@ -34,7 +34,7 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
       }}
     >
       <div>
-        <strong>{dict.updateAvailableMsg}</strong>{" "}
+        <span>{dict.updateAvailableMsg}</span>{" "}
         <span className="mono" style={{ opacity: 0.9, fontSize: 11 }}>
           ({newVersion.slice(0, 8)})
         </span>

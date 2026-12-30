@@ -2,7 +2,7 @@
 @font-face {
   font-family: "Cubic 11";
   src: url("/fonts/Cubic_11.woff2") format("woff2");
-  font-weight: 400;
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
@@ -61,6 +61,7 @@
   --ink: var(--eu-ink);
   --font-mono: var(--eva-mono);
   --font-sans: "PingFang TC", "Noto Sans CJK TC", "Microsoft JhengHei", "PingFang SC", "Noto Sans CJK SC", "Hiragino Sans", system-ui, sans-serif;
+  font-synthesis-weight: none;
 }
 
 .app-shell[data-eva-theme="mono"] {
@@ -936,7 +937,7 @@ canvas {
   gap: 6px;
   font-family: var(--eva-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   color: var(--eu-accent);
   letter-spacing: 0.04em;
 }
@@ -944,7 +945,7 @@ canvas {
 .side-dock-submit-btn {
   width: 100%;
   font-size: 13.5px;
-  font-weight: 800;
+  font-weight: 400;
   padding: 8px 12px;
   letter-spacing: 0.06em;
 }
@@ -966,7 +967,7 @@ canvas {
   gap: 6px;
   font-family: var(--eva-telop);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: var(--eu-accent);
 }
@@ -977,7 +978,7 @@ canvas {
   gap: 3px;
   padding: 1px 5px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   font-family: var(--eva-mono);
   border: 1px solid var(--eu-accent);
   background: var(--eu-accent-soft);
@@ -1059,7 +1060,7 @@ canvas {
 .cp-meter-label {
   font-family: var(--eva-telop);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   color: var(--eu-accent);
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -1067,7 +1068,7 @@ canvas {
 
 .cp-meter-value {
   font-size: 21px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 0.95;
   color: var(--eu-ink);
   font-family: var(--eva-display);
@@ -1082,7 +1083,7 @@ canvas {
 
 .cp-regen-badge {
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   padding: 1px 5px;
   border-radius: 0;
   background: var(--eu-mint-soft);
@@ -1130,7 +1131,7 @@ canvas {
 
 .cp-spend-badge {
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   padding: 1px 5px;
   border-radius: 0;
   background: var(--eu-alert);
@@ -1161,7 +1162,7 @@ canvas {
 
 .cp-meter-popover-title {
   font-family: var(--eva-telop);
-  font-weight: 700;
+  font-weight: 400;
   font-size: 12.5px;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1208,7 +1209,7 @@ canvas {
 
 .action-hint-tooltip-title {
   font-family: var(--eva-telop);
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.05em;
   color: var(--eu-accent);
   font-size: 12.5px;
@@ -1217,7 +1218,7 @@ canvas {
 .action-hint-tooltip-tag {
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   padding: 1px 5px;
   border-radius: 0;
   background: var(--eu-accent-soft);
@@ -1253,7 +1254,7 @@ canvas {
   padding: 2px 8px;
   font-size: 10.5px;
   font-family: var(--eva-mono);
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   border-radius: 0;
@@ -1361,7 +1362,7 @@ canvas {
 
 .combat-log-tag {
   color: var(--eu-accent);
-  font-weight: 700;
+  font-weight: 400;
   margin-right: 4px;
 }
 
@@ -1376,7 +1377,7 @@ canvas {
   color: var(--eu-ink);
   font-family: var(--eva-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   border-radius: 0;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.7), var(--eu-glow);
   white-space: nowrap;
@@ -1407,7 +1408,7 @@ canvas {
 .interrupt-trigger-pill {
   padding: 3px 8px;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   border-radius: 0;
   background: var(--eu-alert-soft);
   border: 1px solid var(--eu-alert);
@@ -1504,7 +1505,7 @@ canvas {
   padding: 5px 8px;
   font-family: var(--eva-telop);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.04em;
   border: 1px solid var(--eu-border-soft);
   border-radius: 0;
@@ -1668,7 +1669,7 @@ canvas {
   border-radius: 0;
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   border: 1px solid transparent;
   line-height: 1.35;
 }
@@ -1702,7 +1703,7 @@ canvas {
   color: var(--eu-mint);
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
 }
 
 /* Launcher-grouped single-shot torpedo UI (both bar and dock panel use dark EVA surfaces) */
@@ -1731,7 +1732,7 @@ canvas {
 .torp-mount-group-label,
 .torp-mount-group.light .torp-mount-group-label {
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   color: var(--eu-accent);
   text-transform: uppercase;
@@ -1755,7 +1756,7 @@ canvas {
   color: var(--eu-ink);
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s;
 }
@@ -1803,7 +1804,7 @@ canvas {
 
 .torp-mount-order-meta,
 .torp-mount-group.light .torp-mount-order-meta {
-  font-weight: 700;
+  font-weight: 400;
   color: var(--eu-warn-ink);
 }
 
@@ -1895,7 +1896,7 @@ canvas {
   color: var(--eu-muted);
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   cursor: pointer;
 }
 
@@ -1983,7 +1984,7 @@ canvas {
   border-radius: 0;
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   border: 1px solid transparent;
   line-height: 1.3;
 }
@@ -2034,7 +2035,7 @@ canvas {
   cursor: pointer;
   font-family: var(--eva-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
 }
 
 .weather-hud-pill:hover,
@@ -2093,7 +2094,7 @@ canvas {
   cursor: grab;
   font-family: var(--eva-telop);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   user-select: none;
@@ -2319,7 +2320,7 @@ canvas {
   color: var(--eu-alert-ink);
   font-family: var(--eva-mono);
   font-size: 12px;
-  font-weight: 800;
+  font-weight: 400;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   box-shadow: var(--eu-alert-glow);
@@ -2404,7 +2405,7 @@ canvas {
 .countdown-half-title {
   font-family: var(--eva-telop);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--eu-accent);
@@ -2418,7 +2419,7 @@ canvas {
 .countdown-half-sec {
   font-family: var(--eva-display);
   font-size: 24px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 0.95;
   letter-spacing: 0.04em;
   color: var(--eu-ink);
@@ -2466,7 +2467,7 @@ canvas {
   background: rgba(74, 7, 0, 0.65);
   color: var(--eu-alert-ink);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1.4;
 }
 
@@ -2522,7 +2523,7 @@ canvas {
 .vp-side-tag {
   font-family: var(--eva-telop);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--eu-muted);
@@ -2539,7 +2540,7 @@ canvas {
 .vp-side-score {
   font-family: var(--eva-display);
   font-size: 20px;
-  font-weight: 700;
+  font-weight: 400;
   line-height: 1;
   color: var(--eu-ink);
   min-width: 24px;
@@ -2555,7 +2556,7 @@ canvas {
 .vp-center-badge {
   padding: 4px 6px;
   font-size: 9.5px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.08em;
   color: var(--eu-accent);
   background: var(--eu-bg);
@@ -2606,7 +2607,7 @@ canvas {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
-  font-weight: 800;
+  font-weight: 400;
   font-size: 11px;
   padding-bottom: 4px;
   margin-bottom: 4px;
@@ -2653,7 +2654,7 @@ canvas {
 .vp-bonus-tag {
   margin-left: 3px;
   font-size: 9px;
-  font-weight: 800;
+  font-weight: 400;
   color: var(--eu-accent);
 }
 
@@ -3022,7 +3023,7 @@ canvas {
 .turn-wx-tag {
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -3039,7 +3040,7 @@ canvas {
 .turn-wx-title {
   font-family: var(--font-pixel);
   font-size: clamp(18px, 2.4vw, 24px);
-  font-weight: 900;
+  font-weight: 400;
   letter-spacing: 0.08em;
   line-height: 1.15;
   white-space: nowrap;
@@ -3060,7 +3061,7 @@ canvas {
 .turn-wx-sub {
   font-family: var(--eva-mono);
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -3078,7 +3079,7 @@ canvas {
   margin-top: 4px;
   font-family: var(--eva-mono);
   font-size: 9px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -3250,7 +3251,7 @@ canvas {
   gap: 6px;
   font-family: var(--eva-telop);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 400;
   letter-spacing: 0.08em;
   color: var(--eu-accent);
 }
@@ -3278,7 +3279,7 @@ canvas {
   height: 19px;
   padding: 0 3px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 400;
   border: 1px solid var(--eu-border-soft);
   background: var(--eu-surface-2);
   color: var(--eu-muted);
@@ -3294,7 +3295,7 @@ canvas {
   border-color: var(--eu-accent);
   background: var(--eu-accent);
   color: #0b0607;
-  font-weight: 800;
+  font-weight: 400;
   box-shadow: 0 0 8px rgba(240, 135, 36, 0.55);
 }
 
@@ -3310,7 +3311,7 @@ canvas {
   color: var(--eu-ink);
   font-family: var(--eva-mono);
   font-size: 10.5px;
-  font-weight: 700;
+  font-weight: 400;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
@@ -3384,4 +3385,13 @@ canvas {
 .app-shell[data-eva-theme="mono"] .pulse-ctrl-btn.skip:hover {
   background: #ffffff;
   color: #000000;
+}
+
+.mono,
+.mono strong,
+.mono b,
+[style*="var(--eva-mono)"] strong,
+[style*="var(--font-pixel)"] strong,
+[style*="var(--font-mono)"] strong {
+  font-weight: 400;
 }

@@ -176,7 +176,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
                 <span className={`badge ${user.is_guest ? "badge-fog" : "badge-green"}`}>
                   {user.is_guest ? dict.guestTag : dict.passkeyTag}
                 </span>
-                <span className="mono" style={{ fontWeight: 700 }}>
+                <span className="mono">
                   {dict.eloLabel} {user.elo}
                 </span>
                 <span className="mono" style={{ fontSize: 12, color: "var(--eu-muted)" }}>

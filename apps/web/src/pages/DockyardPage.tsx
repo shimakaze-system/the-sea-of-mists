@@ -381,7 +381,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             <span className={`badge ${fleetValidation.ok ? "badge-green" : "badge-crimson"}`}>
               {fleetValidation.ok ? dict.fleetValidBadge : dict.fleetInvalidBadge}
             </span>
-            <span className="mono" style={{ fontSize: 13, fontWeight: 700 }}>
+            <span className="mono" style={{ fontSize: 13 }}>
               {dict.tpUsedLabel}: {fleetValidation.total_tp ?? "—"} / {tpBudget} TP
             </span>
           </div>
