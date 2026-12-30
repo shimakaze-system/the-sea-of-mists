@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from "react";
 import type {
   CatalogData,
   MainTurretState,
-  SalvoMode,
   SecondaryStance,
   ShipClass,
   ShipState,
@@ -27,7 +26,6 @@ import {
 interface ShipPixelHullPreviewProps {
   ship: ShipState;
   dict: TranslationDict;
-  salvoModeOverride?: SalvoMode;
   secondaryStanceOverride?: SecondaryStance;
   ceaseFireOverride?: boolean;
   onToggleTorpedoAim?: () => void;
@@ -71,13 +69,11 @@ function classFallbackHullId(shipClass: ShipClass): string {
 export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
   ship,
   dict,
-  salvoModeOverride,
   secondaryStanceOverride,
   ceaseFireOverride,
   onToggleTorpedoAim,
   onCycleSecondaryStance,
 }) => {
-  const effSalvo = salvoModeOverride ?? ship.salvo_mode ?? "FullSalvo";
   const effSecStance = secondaryStanceOverride ?? ship.secondary_stance ?? "Auto";
   const effCeaseFire = ceaseFireOverride ?? Boolean(ship.cease_fire_active);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -262,9 +258,11 @@ export const ShipPixelHullPreview: React.FC<ShipPixelHullPreviewProps> = ({
               {dict.speedCapTag} {effMaxSpd}
             </span>
           )}
-          <span style={{ fontSize: 9.5, color: "var(--eu-muted)" }}>
-            {effCeaseFire ? dict.ceaseFireLabel : dict.salvoModes[effSalvo]}
-          </span>
+          {effCeaseFire && (
+            <span style={{ fontSize: 9.5, color: "var(--eu-muted)" }}>
+              {dict.ceaseFireLabel}
+            </span>
+          )}
         </div>
       </div>
       <canvas

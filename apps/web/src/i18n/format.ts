@@ -72,7 +72,6 @@ export function formatInterruptTrigger(
 }
 
 export function formatEmergencyActionLabel(dict: TranslationDict, action: EmergencyAction): string {
-  if (action === "PopSmoke") return dict.emergencyPopSmoke;
   if (action === "ExtinguishSearchlight") return dict.emergencyExtinguishLight;
   if ("SweepSearchlight" in action) {
     const bearing = dict.bearings12[String(action.SweepSearchlight.dir)] ?? String(action.SweepSearchlight.dir);

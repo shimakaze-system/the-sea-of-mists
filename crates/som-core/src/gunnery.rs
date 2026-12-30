@@ -164,14 +164,6 @@ pub fn traverse_delay_pulses(
     }
 }
 
-/// Main battery firing mode toggle.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SalvoMode {
-    #[default]
-    FullSalvo,
-    HalfSalvo,
-}
-
 /// Secondary battery tactical control stance.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecondaryStance {
@@ -295,38 +287,12 @@ pub fn default_main_turrets(
 
 /// Determines whether the main battery fires on `pulse` (1..=6).
 /// - `Some(None)` => all ready turrets fire.
-/// - `Some(Some(group))` => only turrets with `(id % 2 == group)` fire.
 /// - `None` => hold on this pulse.
-pub fn main_firing_group_for_pulse(
-    caliber_mm: f64,
-    salvo_mode: SalvoMode,
-    turret_count: usize,
-    pulse: u8,
-) -> Option<Option<u8>> {
+pub fn main_firing_group_for_pulse(caliber_mm: f64, pulse: u8) -> Option<Option<u8>> {
     if !(1..=6).contains(&pulse) {
         return None;
     }
-    if salvo_mode == SalvoMode::HalfSalvo && turret_count >= 2 {
-        if caliber_mm >= 283.0 {
-            match pulse {
-                2 => Some(Some(0)),
-                5 => Some(Some(1)),
-                _ => None,
-            }
-        } else if caliber_mm >= 180.0 {
-            match pulse {
-                1 => Some(Some(0)),
-                2 => Some(Some(1)),
-                4 => Some(Some(0)),
-                5 => Some(Some(1)),
-                _ => None,
-            }
-        } else if pulse % 2 == 1 {
-            Some(Some(0))
-        } else {
-            Some(Some(1))
-        }
-    } else if caliber_mm >= 283.0 {
+    if caliber_mm >= 283.0 {
         if pulse == 3 {
             Some(None)
         } else {
@@ -404,50 +370,17 @@ mod tests {
             0
         );
 
-        assert_eq!(
-            main_firing_group_for_pulse(381.0, SalvoMode::FullSalvo, 4, 3),
-            Some(None)
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(381.0, SalvoMode::HalfSalvo, 4, 2),
-            Some(Some(0))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(381.0, SalvoMode::HalfSalvo, 4, 5),
-            Some(Some(1))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::FullSalvo, 4, 2),
-            Some(None)
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::FullSalvo, 4, 5),
-            Some(None)
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 1),
-            Some(Some(0))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 2),
-            Some(Some(1))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 3),
-            None
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 4),
-            Some(Some(0))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(203.0, SalvoMode::HalfSalvo, 4, 5),
-            Some(Some(1))
-        );
-        assert_eq!(
-            main_firing_group_for_pulse(127.0, SalvoMode::HalfSalvo, 3, 4),
-            Some(Some(1))
-        );
+        assert_eq!(main_firing_group_for_pulse(381.0, 3), Some(None));
+        assert_eq!(main_firing_group_for_pulse(381.0, 2), None);
+        assert_eq!(main_firing_group_for_pulse(381.0, 5), None);
+        assert_eq!(main_firing_group_for_pulse(203.0, 2), Some(None));
+        assert_eq!(main_firing_group_for_pulse(203.0, 5), Some(None));
+        assert_eq!(main_firing_group_for_pulse(203.0, 1), None);
+        assert_eq!(main_firing_group_for_pulse(203.0, 3), None);
+        assert_eq!(main_firing_group_for_pulse(127.0, 2), Some(None));
+        assert_eq!(main_firing_group_for_pulse(127.0, 4), Some(None));
+        assert_eq!(main_firing_group_for_pulse(127.0, 6), Some(None));
+        assert_eq!(main_firing_group_for_pulse(127.0, 1), None);
         assert_eq!(secondary_effective_range(152.0, 13), 6);
         assert_eq!(secondary_effective_range(127.0, 9), 5);
         assert_eq!(secondary_effective_range(101.6, 7), 4);

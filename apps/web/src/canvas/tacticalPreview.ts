@@ -81,7 +81,7 @@ export function effectiveMaxSpeed(ship: ShipState): number {
   const activeFires = ship.fire_zones
     ? ship.fire_zones.filter(Boolean).length
     : ship.fire_stacks;
-  if (ship.fire_stacks >= 4 || activeFires >= 4) return 0;
+  if (ship.fire_stacks >= 4 || activeFires >= 4 || (ship.boiler_rooms_destroyed ?? 0) >= 3) return 0;
   const buoyRatio = ship.buoyancy / Math.max(1, ship.max_buoyancy);
   if (buoyRatio < 0.15) return 0;
   let maxS = ship.design.max_speed_hex;
@@ -920,7 +920,6 @@ export function computeEmergencyOptions(
   canStarboard: EmergencyMenuOption;
   canAccel: EmergencyMenuOption;
   canDecel: EmergencyMenuOption;
-  canSmoke: EmergencyMenuOption;
   canShiftFire: EmergencyMenuOption;
   canTorpedo: EmergencyMenuOption;
   canExtinguishSearchlight: EmergencyMenuOption;
@@ -932,7 +931,11 @@ export function computeEmergencyOptions(
   const up = getNextTelegraphUp(ship.telegraph);
   const down = getNextTelegraphDown(ship.telegraph);
   const torpDef = findShipTorpedoDef(ship, catalog);
-  const shutdown = ship.fire_stacks >= 4 || ship.dc_boost_this_turn;
+  const shutdown =
+    ship.is_merchant ||
+    (ship.collision_stun_pulses ?? 0) > 0 ||
+    ship.fire_stacks >= 4 ||
+    ship.dc_boost_this_turn;
   const hasTorp = ship.torpedo_salvos_left > 0 && torpDef !== null && !shutdown;
   const hasSearchlight = !ship.is_merchant && ship.design.hull.ship_class !== "CV";
   const superstructureDamaged = (ship.zone_hp?.[2] ?? 100) <= 25;
@@ -964,12 +967,6 @@ export function computeEmergencyOptions(
     canStarboard: makeTurn("Right", "starboard"),
     canAccel: makeTele(up, "accel"),
     canDecel: makeTele(down, "decel"),
-    canSmoke:
-      ship.smoke_charges_left <= 0 || shutdown
-        ? { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: false, disabledReason: "no_smoke" }
-        : availCp < 1
-          ? { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: false, disabledReason: "cp" }
-          : { id: "smoke", action: "PopSmoke", cpCost: 1, enabled: true },
     canShiftFire:
       shutdown
         ? { id: "shift_fire", action: null, cpCost: 1, enabled: false, disabledReason: "turn" }
@@ -1017,23 +1014,6 @@ export function computeEmergencyPreview(
     mapWidth,
     mapHeight,
   });
-
-  if (action === "PopSmoke") {
-    const ring: Hex[] = [{ q: ship.pos.q, r: ship.pos.r }];
-    for (let d = 0; d < 6; d++) {
-      const h = stepHex(ship.pos, d);
-      if (inMapBounds(h, mapWidth, mapHeight) && hexDistance(ship.pos, h) === 1) {
-        ring.push(h);
-      }
-    }
-    return {
-      shipId: ship.id,
-      kind: "smoke",
-      isHovered,
-      originHex: { q: ship.pos.q, r: ship.pos.r },
-      smokeHexes: ring,
-    };
-  }
 
   if (action === "ExtinguishSearchlight" || "SweepSearchlight" in action) {
     return null;
@@ -1365,6 +1345,8 @@ export function estimateGunneryHit(
   squallCells?: ReadonlyArray<Hex>,
   timeOfDay?: TimeOfDay,
   targetIlluminated?: boolean,
+  order?: ShipOrder | null,
+  queuedConcFire = false,
 ): GunneryHitEstimate {
   const rangeHex = hexDistance(attacker.pos, target.pos);
   const maxRangeHex = gun.max_range_hex;
@@ -1378,7 +1360,7 @@ export function estimateGunneryHit(
   const traversingTurrets = opTurrets.length - readyTurretsList.length;
   const activeBarrels =
     turrets.length > 0
-      ? opTurrets.reduce((sum, t) => sum + t.barrels, 0)
+      ? readyTurretsList.reduce((sum, t) => sum + t.barrels, 0)
       : (arc === "Bow"
           ? attacker.fore_turrets_ok
           : arc === "Aft"
@@ -1399,7 +1381,7 @@ export function estimateGunneryHit(
   const relIncoming = (hexBearingTo(target.pos, attacker.pos) + 6 - normalizeFacing(target.facing)) % 6;
   const aspectCos = relIncoming === 0 || relIncoming === 3 ? 0.65 : 0.94;
   const physZone = evaluateArmorZone(gun, Math.max(1, rangeHex), armor.belt, armor.deck, aspectCos);
-  const isThin = targetClass === "DD" || targetClass === "Merchant" || armor.belt <= 25;
+  const isThin = targetClass === "DD" || targetClass === "Merchant" || targetClass === "CV" || armor.belt <= 25;
 
   let expectedShell: ShellType = "HE";
   if (attacker.shell_pref === "PreferAP") {
@@ -1495,7 +1477,8 @@ export function estimateGunneryHit(
   if (effTime === "Twilight") {
     timeMod = -0.08;
   } else if (effTime === "Night") {
-    timeMod = -0.25;
+    const nightTotal = Math.max(-0.35, Math.min(-0.20, weatherMod - 0.15));
+    timeMod = nightTotal - weatherMod;
   }
   const combinedMod = weatherMod + timeMod;
   if (
@@ -1521,7 +1504,10 @@ export function estimateGunneryHit(
 
   const indirectMod = indirectFire ? -0.15 : 0;
   const turnMod = attacker.turning_cooldown_pulses > 0 ? -0.1 : 0;
-  const flankMod = attacker.telegraph === "Flank" ? -0.05 : 0;
+  const effTel = order?.telegraph
+    ? stepTelegraph(attacker.telegraph, order.telegraph, planningMaxDelta(attacker))
+    : attacker.telegraph;
+  const flankMod = effTel === "Flank" ? -0.05 : 0;
   const fcDmgMod =
     (attacker.fc_damage_turns > 0 ? -0.15 : 0) +
     (attacker.fire_zones?.[1] ? -0.05 : 0);
@@ -1532,8 +1518,9 @@ export function estimateGunneryHit(
         ? 0.02
         : 0;
   const crossTMod = crossingT ? 0.15 : 0;
-  const concMod = attacker.concentrated_fire_this_turn ? 0.15 : 0;
-  const hitCap = attacker.concentrated_fire_this_turn ? 0.75 : 0.65;
+  const isConc = Boolean(attacker.concentrated_fire_this_turn || queuedConcFire);
+  const concMod = isConc ? 0.15 : 0;
+  const hitCap = isConc ? 0.75 : 0.65;
   const airSpotBonus = airSpotted ? 0.08 : 0;
   const targetSpeed = isFullShipState(target) ? target.speed_hex : target.approx_speed_hex;
   const speedMod =
@@ -1792,6 +1779,7 @@ export function simulateTorpedoInterceptAnimation(
     pendingTurn: [TurnCmd, number] | null;
     rudderJamTurns: number;
     rudderJamDir: TurnCmd;
+    collisionStunPulses: number;
     fireStacks: number;
     shipClass: ShipClass;
     hullId?: string;
@@ -1811,6 +1799,7 @@ export function simulateTorpedoInterceptAnimation(
       pendingTurn: s.pending_turn ? [s.pending_turn[0], s.pending_turn[1]] : null,
       rudderJamTurns: s.rudder_jam_turns,
       rudderJamDir: s.rudder_jam_dir,
+      collisionStunPulses: s.collision_stun_pulses ?? 0,
       fireStacks: s.fire_stacks,
       shipClass: s.design.hull.ship_class,
       hullId: s.design.hull.id,
@@ -1830,6 +1819,7 @@ export function simulateTorpedoInterceptAnimation(
         pendingTurn: e.pending_turn ? [e.pending_turn[0], e.pending_turn[1]] : null,
         rudderJamTurns: e.rudder_jam_turns,
         rudderJamDir: e.rudder_jam_dir,
+        collisionStunPulses: e.collision_stun_pulses ?? 0,
         fireStacks: e.fire_stacks,
         shipClass: e.design.hull.ship_class,
         hullId: e.design.hull.id,
@@ -1846,6 +1836,7 @@ export function simulateTorpedoInterceptAnimation(
         pendingTurn: null,
         rudderJamTurns: 0,
         rudderJamDir: "None",
+        collisionStunPulses: 0,
         fireStacks: 0,
         shipClass: e.ship_class,
         hullId: undefined,
@@ -1867,6 +1858,7 @@ export function simulateTorpedoInterceptAnimation(
     armed: Boolean(t.armed || t.isAerial),
     active: true,
     moveSet: new Set(movementPulses(t.speedHexPerTurn)),
+    testedShips: new Set<number>(),
   }));
 
   const snapshot = (pulse: number, pulsesAhead: number): TorpedoPredictionFrame => {
@@ -1899,8 +1891,11 @@ export function simulateTorpedoInterceptAnimation(
   const findImpact = (frameIndex: number, step: number): TorpedoPredictionAnim["impact"] => {
     for (const u of simTorps) {
       if (!u.active || !u.armed) continue;
-      const hitShip = ships.find((s) => s.pos.q === u.pos.q && s.pos.r === u.pos.r);
+      const hitShip = ships.find(
+        (s) => s.pos.q === u.pos.q && s.pos.r === u.pos.r && !u.testedShips.has(s.id),
+      );
       if (hitShip) {
+        u.testedShips.add(hitShip.id);
         return {
           frameIndex,
           hex: { q: hitShip.pos.q, r: hitShip.pos.r },
@@ -1920,9 +1915,19 @@ export function simulateTorpedoInterceptAnimation(
 
   for (let step = 1; step <= maxPulses; step++) {
     pulse = (pulse % 6) + 1;
+    // Per-pulse tested_ships reset matches engine rule.
+    for (const u of simTorps) {
+      u.testedShips.clear();
+    }
 
-    // 1. Ships continue current orders (turns + movement on pulse).
+    // 1. Ships continue current orders (respecting collision stun, border braking, and shoal halts).
     for (const s of ships) {
+      if (s.collisionStunPulses > 0) {
+        s.collisionStunPulses -= 1;
+      }
+      if (s.collisionStunPulses > 0) {
+        continue;
+      }
       if (s.pendingTurn) {
         const [cmd, rem] = s.pendingTurn;
         if (rem <= 1) {
@@ -1940,9 +1945,11 @@ export function simulateTorpedoInterceptAnimation(
       if (s.speedHex > 0 && movementPulses(s.speedHex).includes(pulse)) {
         const next = stepHex(s.pos, s.facing);
         if (
-          inMapBounds(next, mapWidth, mapHeight) &&
-          !isTerrainBlockedForShip(s.shipClass, terrainAt(tLookup, next))
+          !inMapBounds(next, mapWidth, mapHeight) ||
+          isTerrainBlockedForShip(s.shipClass, terrainAt(tLookup, next))
         ) {
+          s.speedHex = 0;
+        } else {
           s.pos = next;
         }
       }
@@ -2083,10 +2090,25 @@ export function computeCoordTorpedoWallPreview(opts: {
       mapWidth,
       mapHeight,
     );
+    const torpDef = findShipTorpedoDef(ship, catalog);
     let aimHex: Hex | null = null;
     if (targetShip) {
-      const dist = hexDistance(pose.pos, targetShip.pos);
-      const travelTurns = Math.min(2.0, Math.max(0.5, dist / 4.5));
+      // Project target ship forward to launchPulse using its approximate speed.
+      let tPos = { q: targetShip.pos.q, r: targetShip.pos.r };
+      const tMoves = new Set(movementPulses(targetShip.approx_speed_hex));
+      for (let p = 1; p <= launchPulse; p++) {
+        if (targetShip.approx_speed_hex > 0 && tMoves.has(p)) {
+          const next = stepHex(tPos, targetShip.facing);
+          if (inMapBounds(next, mapWidth, mapHeight)) tPos = next;
+        }
+      }
+      const dist = hexDistance(pose.pos, tPos);
+      const baseRange =
+        (torpDef?.range_hex ?? 10) + (ship.design.has_heavy_torpedo_upgrade ? 1 : 0);
+      const torpSpd = torpDef
+        ? applyTorpedoSpeedSetting(torpDef.speed_hex_per_turn, baseRange, speedSetting).speed
+        : 4.5;
+      const travelTurns = Math.min(2.0, Math.max(0, dist / Math.max(1, torpSpd)));
       const leadSteps = Math.round(targetShip.approx_speed_hex * travelTurns);
       const stagger =
         slot === 0
@@ -2096,7 +2118,7 @@ export function computeCoordTorpedoWallPreview(opts: {
             : slot === 2
               ? leadSteps + 1
               : Math.max(0, leadSteps - 2);
-      let h = { q: targetShip.pos.q, r: targetShip.pos.r };
+      let h = { q: tPos.q, r: tPos.r };
       for (let i = 0; i < stagger; i++) {
         const next = stepHex(h, targetShip.facing);
         if (inMapBounds(next, mapWidth, mapHeight)) h = next;
@@ -2127,7 +2149,6 @@ export function computeCoordTorpedoWallPreview(opts: {
     const inArc =
       loadedMounts.length > 0 &&
       loadedMounts.some((m) => canMountFireDir12(m.kind, pose.facing, dir12));
-    const torpDef = findShipTorpedoDef(ship, catalog);
     const tubes = loadedMounts.reduce((sum, m) => sum + m.tubes, 0) || ship.design.hull.torpedo_tubes;
     const preview =
       inArc && torpDef
@@ -2199,12 +2220,8 @@ export function evaluateCarrierFlightDeck(
 
   const willTurn = Boolean(order?.turn && order.turn !== "None");
   const turnAccepted = willTurn && canTurnNow(ship, effTel, effSpeed);
-  const isFollowing = Boolean(
-    order?.follow_leader_id ||
-      (ship.follow_leader_id != null && order?.follow_leader_id !== null && !turnAccepted),
-  );
   let launchPulse: number | null = 1;
-  if (isFollowing) {
+  if ((ship.collision_stun_pulses ?? 0) > 0 || (ship.rudder_jam_turns ?? 0) > 0) {
     launchPulse = null;
   } else if (ship.pending_turn) {
     const rem = Math.max(1, ship.pending_turn[1]);
@@ -2419,7 +2436,14 @@ export function evaluateFloatplaneBlockReasons(params: {
     reasons.push("weather_dense_fog");
   }
   const catapultCap = getShipCatapults(ship);
-  if (ship.flight_deck_damaged_turns > 0 || catapultCap === 0) {
+  const catapultDestroyed =
+    ship.design.hull.ship_class !== "CV" && (ship.zone_hp?.[2] ?? 100) <= 25;
+  if (
+    ship.flight_deck_damaged_turns > 0 ||
+    catapultCap === 0 ||
+    catapultDestroyed ||
+    (ship.collision_stun_pulses ?? 0) > 0
+  ) {
     reasons.push("catapult_damaged");
   }
   if (ship.fire_stacks >= 4) reasons.push("severe_fire");

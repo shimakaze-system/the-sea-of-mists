@@ -30,7 +30,7 @@ export function buildMaskedMemberStates(
     return {
       user_id: m.user_id,
       display_name: m.display_name,
-      side: m.side,
+      side: roomStatus === "waiting" ? null : m.side,
       ready: m.ready,
       connected: m.connected,
       fleet_valid: m.fleet_valid,

@@ -163,7 +163,13 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
       0,
       (selectedHull.turret_armor_mm ?? 0) + (selectedShip.turret_delta_mm ?? 0),
     );
-    return computeBallistics(refGunId, belt, deck, turret);
+    return computeBallistics(
+      refGunId,
+      belt,
+      deck,
+      turret,
+      selectedShip.armor_scheme ?? "AllOrNothing",
+    );
   }, [refGunId, selectedHull, selectedShip]);
 
   const compatibleMainGuns = useMemo(() => {
@@ -689,11 +695,22 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       }
                     >
                       <option value="Stock">{dict.secondaryPackages.Stock}</option>
-                      {["BB", "BC", "CA"].includes(selectedHull.ship_class) && (
-                        <option value="HeavyAntiSurface">
-                          {dict.secondaryPackages.HeavyAntiSurface}
-                        </option>
-                      )}
+                      {["BB", "BC", "CA"].includes(selectedHull.ship_class) &&
+                        !(
+                          selectedHull.secondary_barrels >= 8 &&
+                          selectedHull.secondary_gun_id ===
+                            ({
+                              RN: "gun_152_rn",
+                              IJN: "gun_140_ijn",
+                              USN: "gun_152_usn",
+                              KM: "gun_150_km",
+                              MN: "gun_155_mn",
+                            }[selectedHull.nation ?? ""] ?? "gun_152_rn")
+                        ) && (
+                          <option value="HeavyAntiSurface">
+                            {dict.secondaryPackages.HeavyAntiSurface}
+                          </option>
+                        )}
                       {selectedHull.ship_class !== "DD" && (
                         <option value="DualPurposeAa">
                           {dict.secondaryPackages.DualPurposeAa}

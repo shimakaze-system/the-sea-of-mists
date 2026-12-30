@@ -270,7 +270,7 @@ describe("formatPulseEvent structured combat logs", () => {
     expect(getPulseEventTone(wrap({ type: "torpedo_dud", spread_id: 5, target_ship_id: 2, friendly_fire: false }))).toBe("torpedo");
     expect(
       getPulseEventTone(
-        wrap({ type: "emergency_order", side: 0, ship_id: 1, action: "PopSmoke", cp_cost: 1 }),
+        wrap({ type: "emergency_order", side: 0, ship_id: 1, action: { Turn: "Left" }, cp_cost: 1 }),
       ),
     ).toBe("order");
     expect(

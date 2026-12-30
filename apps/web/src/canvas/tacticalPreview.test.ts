@@ -29,6 +29,7 @@ import {
   computeReachableMoves,
   computeSearchlightConeHexes,
   computeTorpedoPreview,
+  effectiveMaxSpeed,
   emergencyActionCpCost,
   estimateGunneryHit,
   evaluateArmorZone,
@@ -137,12 +138,10 @@ function makeShip(overrides: Partial<ShipState> = {}): ShipState {
     pending_turn: null,
     turning_cooldown_pulses: 0,
     primary_target: null,
-    secondary_target: null,
     straddle_target: null,
     straddle_bonus: 0,
     shell_pref: "Auto",
     fired_recently: false,
-    follow_leader_id: null,
     torpedo_salvos_left: 2,
     torpedo_reload_progress: 0,
     deck_reload_used: false,
@@ -323,10 +322,6 @@ describe("tacticalPreview rules parity", () => {
     const teleP = computeEmergencyPreview(dd, { ChangeTelegraph: "Flank" }, 2, CATALOG, enemies, 28, 20);
     expect(teleP?.kind).toBe("path");
     expect(teleP?.path?.length).toBeGreaterThan(1);
-
-    const smokeP = computeEmergencyPreview(dd, "PopSmoke", 2, CATALOG, enemies, 28, 20);
-    expect(smokeP?.kind).toBe("smoke");
-    expect(smokeP?.smokeHexes?.length).toBe(7);
 
     const shiftP = computeEmergencyPreview(dd, { ShiftFire: 99 }, 2, CATALOG, enemies, 28, 20);
     expect(shiftP?.kind).toBe("shift_fire");
@@ -664,7 +659,6 @@ describe("tacticalPreview rules parity", () => {
     expect(upgraded?.damage_buoyancy).toBeCloseTo(230, 5);
 
     const opts = computeEmergencyOptions(ship, 10, 0, mockCatalog);
-    expect(opts.canSmoke.enabled).toBe(false);
     expect(opts.canShiftFire.enabled).toBe(false);
     expect(opts.canTorpedo.enabled).toBe(false);
   });
@@ -805,8 +799,8 @@ describe("tacticalPreview rules parity", () => {
 
     expect(
       evaluateCarrierMissionBlockReasons({
-        ship: { ...cvShip, flight_deck_damaged_turns: 2, telegraph: "Stop" },
-        order: { ship_id: cvShip.id, follow_leader_id: 99 },
+        ship: { ...cvShip, flight_deck_damaged_turns: 2, telegraph: "Stop", pending_turn: ["Left", 6] },
+        order: { ship_id: cvShip.id },
         weather: "Clear",
         timeOfDay: "Day",
         canEdit: true,
@@ -1039,7 +1033,6 @@ describe("tacticalPreview rules parity", () => {
       fire_zones: [false, false, false, false],
       smoke_active: false,
       pending_turn: null,
-      follow_leader_id: null,
       pulses_since_turn: 6,
       rudder_jam_turns: 0,
       rudder_damaged_turns: 0,
@@ -1184,5 +1177,151 @@ describe("tacticalPreview rules parity", () => {
       expect(blockedPred.impact).toBeNull();
     }
   });
+
+  it("syncs estimateGunneryHit with Night cap, ready barrels, queued ConcFire, CV thin-hull, and planned telegraph", () => {
+    const gun203: GunDef = {
+      id: "gun_203_test",
+      name: "203mm",
+      nation: "RN",
+      caliber_mm: 203,
+      shell_mass_kg: 116,
+      muzzle_vel_mps: 850,
+      drag_coeff: 0.045,
+      krupp_factor: 2400,
+      max_range_hex: 16,
+      base_acc_near: 0.45,
+      base_acc_mid: 0.35,
+      base_acc_far: 0.25,
+      ap_damage: 20,
+      he_damage: 12,
+      he_fire_chance: 0.12,
+      reload_turns: 1,
+      shots_per_barrel: 2,
+      is_heavy: true,
+    };
+    const attacker = makeShip({
+      id: 1,
+      pos: { q: 5, r: 10 },
+      facing: 1,
+      telegraph: "Half",
+      speed_hex: 2,
+      design: {
+        ...makeShip().design,
+        has_radar_fc: false,
+        hull: { ...makeShip().design.hull, ship_class: "CA", max_speed_hex: 4 },
+      },
+      main_turrets: [
+        { id: 0, label: "A", mount: "Fore", barrels: 2, status: "Operational", trained_side: "Port", traverse_pulses_left: 0 },
+        { id: 1, label: "B", mount: "Fore", barrels: 2, status: "Operational", trained_side: "Starboard", traverse_pulses_left: 2 },
+      ],
+    });
+    const enemyCv: SpottedEnemyView = {
+      id: 2,
+      ship_class: "CV",
+      pos: { q: 9, r: 8 },
+      facing: 1,
+      approx_speed_hex: 2,
+      visible_fire: false,
+    };
+    const autoEst = estimateGunneryHit(attacker, gun203, enemyCv, "Clear", [], [], null, null, [], [], "Night", false);
+    expect(autoEst.activeBarrels).toBe(2);
+    expect(autoEst.expectedShell).toBe("HE");
+
+    const apEst = estimateGunneryHit(
+      { ...attacker, shell_pref: "PreferAP" },
+      gun203,
+      enemyCv,
+      "Rain",
+      [],
+      [],
+      null,
+      null,
+      [],
+      [],
+      "Night",
+      false,
+      { ship_id: 1, telegraph: "Flank" },
+      true,
+    );
+    expect(apEst.armorZone).toBe("overpen");
+    // Planned Half -> Flank steps only to Full for CA, so no Flank penalty; queued ConcFire adds +0.15 over Night+Rain capped at -0.35.
+    const dayBaseline = estimateGunneryHit(
+      { ...attacker, shell_pref: "PreferAP" },
+      gun203,
+      enemyCv,
+      "Clear",
+      [],
+      [],
+      null,
+      null,
+      [],
+      [],
+      "Day",
+      false,
+      { ship_id: 1, telegraph: "Full" },
+      false,
+    );
+    expect(apEst.hitChance - (dayBaseline.hitChance + 0.15)).toBeGreaterThanOrEqual(-0.36);
+  });
+
+  it("blocks propulsion on 3 destroyed boiler rooms, blocks emergency on stunned ships/merchants, and blocks air launch on stun/catapult loss", () => {
+    const crippled = makeShip({ boiler_rooms_destroyed: 3 });
+    expect(effectiveMaxSpeed(crippled)).toBe(0);
+
+    const mockCatalog: CatalogData = {
+      hulls: [],
+      guns: [],
+      torpedoes: [],
+      redlines: [],
+      equipment: [],
+      presets: [],
+      scenarios: [],
+    };
+    const stunned = makeShip({ collision_stun_pulses: 1, smoke_charges_left: 2 });
+    const stunOpts = computeEmergencyOptions(stunned, 10, 0, mockCatalog);
+    expect(stunOpts.canPort.enabled).toBe(false);
+    expect(stunOpts.canShiftFire.enabled).toBe(false);
+    expect(stunOpts.canTorpedo.enabled).toBe(false);
+
+    const merchantOpts = computeEmergencyOptions(makeShip({ is_merchant: true }), 10, 0, mockCatalog);
+    expect(merchantOpts.canPort.enabled).toBe(false);
+    expect(merchantOpts.canAccel.enabled).toBe(false);
+
+    const fpDestroyed = makeShip({
+      floatplanes_left: 1,
+      zone_hp: [100, 100, 20, 100, 100, 100],
+      design: {
+        ...makeShip().design,
+        catapults: 1,
+        floatplanes: 1,
+        hull: { ...makeShip().design.hull, ship_class: "CA", catapults: 1, floatplanes: 1 },
+      },
+    });
+    expect(
+      evaluateFloatplaneBlockReasons({
+        ship: fpDestroyed,
+        weather: "Clear",
+        timeOfDay: "Day",
+        canEdit: true,
+        dcLocked: false,
+        queuedCount: 0,
+        spottedEnemyCount: 1,
+        mission: "recon",
+      }),
+    ).toContain("catapult_damaged");
+
+    const cvStunned = makeShip({
+      collision_stun_pulses: 1,
+      telegraph: "Half",
+      speed_hex: 2,
+      recon_flights_left: 1,
+      design: {
+        ...makeShip().design,
+        hull: { ...makeShip().design.hull, ship_class: "CV", rudder_lag_pulses: 2, turn_interval_pulses: 3 },
+      },
+    });
+    expect(evaluateCarrierFlightDeck(cvStunned, undefined, "Clear", "Day").launchPulse).toBeNull();
+  });
 });
+
 

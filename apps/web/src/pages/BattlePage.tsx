@@ -13,7 +13,6 @@ import type {
   ReplayCommandEntry,
   RoomMemberState,
   RoomToClientMsg,
-  SalvoMode,
   SecondaryStance,
   ShellPreference,
   ShipBlueprintConfig,
@@ -51,6 +50,7 @@ import {
   areShipsChainConnected,
   buildTurnWeatherTransition,
   canMountFireDir12,
+  canTurnNow,
   collectVisibleTorpedoes,
   computeAirPreviewPath,
   computeCombinedWeatherEffects,
@@ -60,6 +60,7 @@ import {
   computePredictedTracks,
   computeReachableMoves,
   computeTorpedoPreview,
+  effectiveMaxSpeed,
   emergencyActionCpCost,
   estimateGunneryHit,
   evaluateCarrierFlightDeck,
@@ -77,9 +78,12 @@ import {
   getShipSecondaryState,
   getShipTorpedoMounts,
   groupTorpedoMounts,
+  planningMaxDelta,
   secondaryEffectiveRange,
   simulateShipPath,
   simulateTorpedoInterceptAnimation,
+  stepTelegraph,
+  telegraphSpeedHex,
   type AviationBlockReason,
   type EmergencyMapPreview,
   type GunneryHitEstimate,
@@ -570,13 +574,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         if (
           prev !== null &&
           step.view.friendly_ships.some(
-            (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
+            (s) => s.id === prev && s.alive && !s.disengaged,
           )
         ) {
           return prev;
         }
         return (
           step.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
+          step.view.friendly_ships.find((s) => s.alive && !s.disengaged)?.id ??
           step.view.friendly_ships[0]?.id ??
           null
         );
@@ -904,12 +909,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 lastDisplayedEventCountRef.current = msg.view.events.length;
                 const firstWarship =
                   msg.view.friendly_ships.find((s) => s.alive && !s.disengaged && !s.is_merchant)?.id ??
+                  msg.view.friendly_ships.find((s) => s.alive && !s.disengaged)?.id ??
                   null;
                 setSelectedShipId((prev) => {
                   if (
                     prev !== null &&
                     msg.view!.friendly_ships.some(
-                      (s) => s.id === prev && s.alive && !s.disengaged && !s.is_merchant,
+                      (s) => s.id === prev && s.alive && !s.disengaged,
                     )
                   ) {
                     return prev;
@@ -1046,7 +1052,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
   const selectedShip =
     view?.friendly_ships.find(
-      (s) => s.id === selectedShipId && s.alive && !s.disengaged && !s.is_merchant,
+      (s) => s.id === selectedShipId && s.alive && !s.disengaged,
     ) ?? null;
   const inspectedEnemy =
     inspectedEnemyId !== null
@@ -1058,10 +1064,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         telegraph: selectedShip.telegraph,
         turn: "None",
         primary_target: selectedShip.primary_target,
-        secondary_target: selectedShip.secondary_target,
         cease_fire: Boolean(selectedShip.cease_fire_active),
         shell_pref: selectedShip.shell_pref,
-        salvo_mode: selectedShip.salvo_mode,
         secondary_stance: selectedShip.secondary_stance,
         secondary_priority_target: selectedShip.secondary_priority_target,
         dc_priority: selectedShip.dc_priority,
@@ -1115,8 +1119,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         touchedGunnery:
           prev.touchedGunnery ||
           (patch.primary_target !== undefined && patch.primary_target !== null) ||
-          patch.shell_pref !== undefined ||
-          patch.salvo_mode !== undefined,
+          patch.shell_pref !== undefined,
         touchedSecondary:
           prev.touchedSecondary ||
           patch.secondary_stance !== undefined ||
@@ -1387,8 +1390,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   }, [view, phaseKind, shipOrders, catalog]);
 
   // Planned target lookup so clicking a friendly ship draws its current or queued target sightline
-  const plannedTargetsByShip = useMemo((): Record<number, { primary: number | null; secondary: number | null }> => {
-    const map: Record<number, { primary: number | null; secondary: number | null }> = {};
+  const plannedTargetsByShip = useMemo((): Record<number, { primary: number | null }> => {
+    const map: Record<number, { primary: number | null }> = {};
     if (!view) return map;
     const dcSet = new Set<number>();
     for (const a of coordActions) {
@@ -1396,7 +1399,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     }
     for (const s of view.friendly_ships) {
       if (dcSet.has(s.id) || s.dc_boost_this_turn) {
-        map[s.id] = { primary: null, secondary: null };
+        map[s.id] = { primary: null };
         continue;
       }
       const ord = shipOrders[s.id];
@@ -1410,11 +1413,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             : ord?.clear_primary_target
               ? null
               : s.primary_target,
-        secondary: ord?.clear_secondary_target
-          ? null
-          : ord?.secondary_target !== undefined
-            ? ord.secondary_target
-            : s.secondary_target,
       };
     }
     return map;
@@ -1637,7 +1635,14 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       });
     }
     return alive.filter((s) => {
-      if (lockedWallShips.has(s.id)) return false;
+      if (
+        s.is_merchant ||
+        lockedDcShips.has(s.id) ||
+        lockedWallShips.has(s.id) ||
+        (s.collision_stun_pulses ?? 0) > 0
+      ) {
+        return false;
+      }
       if (s.torpedo_salvos_left <= 0 || !s.design.hull.torpedo_id) return false;
       const mounts = getShipTorpedoMounts(s);
       return mounts.length === 0 || mounts.some((m) => m.loaded);
@@ -2231,15 +2236,25 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     const opts = computeEmergencyOptions(ship, view.cp, plannedOtherCp, catalog, view.weather, view.time_of_day);
     const dcBlocked = Boolean(ship.dc_boost_this_turn);
     const concBlocked = Boolean(ship.concentrated_fire_this_turn);
-    const canPort = !dcBlocked && !concBlocked && opts.canPort.enabled;
-    const canStarboard = !dcBlocked && !concBlocked && opts.canStarboard.enabled;
-    const canAccel = !dcBlocked && !concBlocked && opts.canAccel.enabled;
-    const canDecel = !dcBlocked && !concBlocked && opts.canDecel.enabled;
-    const canSmoke = !dcBlocked && opts.canSmoke.enabled;
-    const canShiftFire = !dcBlocked && !concBlocked && opts.canShiftFire.enabled;
-    const canTorpedo = !dcBlocked && opts.canTorpedo.enabled;
-    const canExtinguishLight = !dcBlocked && opts.canExtinguishSearchlight.enabled;
-    const canSweepLight = !dcBlocked && opts.canSweepSearchlight.enabled;
+    const alreadyUsedOrBlocked =
+      ship.is_merchant ||
+      (ship.collision_stun_pulses ?? 0) > 0 ||
+      (pulseNum > 0 && ship.emergency_used_pulse === pulseNum);
+    const gunCal = catalog.guns.find((g) => g.id === ship.design.main_gun_id)?.caliber_mm ?? 0;
+    const hasRemainingGunPulse =
+      pulseNum < 6 &&
+      !(gunCal >= 283 && pulseNum >= 3) &&
+      !(gunCal >= 180 && gunCal < 283 && pulseNum >= 5);
+    const shiftFireTimingOk = !view.interrupt_post_gunnery || hasRemainingGunPulse;
+    const canPort = !alreadyUsedOrBlocked && !dcBlocked && !concBlocked && opts.canPort.enabled;
+    const canStarboard = !alreadyUsedOrBlocked && !dcBlocked && !concBlocked && opts.canStarboard.enabled;
+    const canAccel = !alreadyUsedOrBlocked && !dcBlocked && !concBlocked && opts.canAccel.enabled;
+    const canDecel = !alreadyUsedOrBlocked && !dcBlocked && !concBlocked && opts.canDecel.enabled;
+    const canShiftFire =
+      !alreadyUsedOrBlocked && !dcBlocked && !concBlocked && shiftFireTimingOk && opts.canShiftFire.enabled;
+    const canTorpedo = !alreadyUsedOrBlocked && !dcBlocked && opts.canTorpedo.enabled;
+    const canExtinguishLight = !alreadyUsedOrBlocked && !dcBlocked && opts.canExtinguishSearchlight.enabled;
+    const canSweepLight = !alreadyUsedOrBlocked && !dcBlocked && opts.canSweepSearchlight.enabled;
     const upTele = getNextTelegraphUp(ship.telegraph);
     const downTele = getNextTelegraphDown(ship.telegraph);
 
@@ -2370,21 +2385,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </button>
               <button
                 className="popover-action-btn"
-                disabled={!canSmoke}
-                onClick={() => applyAction("PopSmoke")}
-                data-hint-title={dict.emergencyPopSmoke}
-                data-hint-tag={`1 ${dict.cpShort}`}
-                data-hint={dict.actionHints.emergencyPopSmoke}
-                data-hint-pos="left"
-                {...hoverProps("PopSmoke", canSmoke)}
-              >
-                <span>
-                  {dict.emergencyPopSmoke} ({ship.smoke_charges_left})
-                </span>
-                <span className="badge badge-brass">1 {dict.cpShort}</span>
-              </button>
-              <button
-                className="popover-action-btn"
                 disabled={!canShiftFire}
                 onClick={() => setInterruptSubMode("shift_fire")}
                 data-hint-title={dict.emergencyShiftFire}
@@ -2458,43 +2458,52 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             </div>
           )}
 
-          {interruptSubMode === "shift_fire" && (
-            <div className="ship-popover-list">
-              <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 4 }}>
-                {dict.emergencyPickTarget}
-              </div>
-              <button
-                className="popover-action-btn"
-                onClick={() => applyAction({ ShiftFire: null })}
-                data-hint-title={dict.emergencyCeaseFire}
-                data-hint-tag={`1 ${dict.cpShort}`}
-                data-hint={dict.actionHints.emergencyCeaseFire}
-                data-hint-pos="left"
-                {...hoverProps({ ShiftFire: null }, true)}
-              >
-                <span>{dict.emergencyCeaseFire}</span>
-              </button>
-              {view.spotted_enemies.map((en) => (
+          {interruptSubMode === "shift_fire" && (() => {
+            const alreadyCeased = Boolean(ship.cease_fire_active) || ship.primary_target == null;
+            return (
+              <div className="ship-popover-list">
+                <div style={{ fontSize: 11, color: "var(--eu-muted)", marginBottom: 4 }}>
+                  {dict.emergencyPickTarget}
+                </div>
                 <button
-                  key={en.id}
                   className="popover-action-btn"
-                  onClick={() => applyAction({ ShiftFire: en.id })}
-                  data-hint-title={`${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}`}
+                  disabled={alreadyCeased}
+                  onClick={() => applyAction({ ShiftFire: null })}
+                  data-hint-title={dict.emergencyCeaseFire}
                   data-hint-tag={`1 ${dict.cpShort}`}
-                  data-hint={dict.actionHints.emergencyShiftTarget}
+                  data-hint={dict.actionHints.emergencyCeaseFire}
                   data-hint-pos="left"
-                  {...hoverProps({ ShiftFire: en.id }, true)}
+                  {...hoverProps({ ShiftFire: null }, !alreadyCeased)}
                 >
-                  <span>
-                    {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
-                  </span>
+                  <span>{dict.emergencyCeaseFire}</span>
                 </button>
-              ))}
-              <button className="btn btn-sm" onClick={() => setInterruptSubMode("menu")}>
-                {dict.back}
-              </button>
-            </div>
-          )}
+                {view.spotted_enemies.map((en) => {
+                  const isCurrentTarget =
+                    en.id === ship.primary_target && !ship.cease_fire_active;
+                  return (
+                    <button
+                      key={en.id}
+                      className="popover-action-btn"
+                      disabled={isCurrentTarget}
+                      onClick={() => applyAction({ ShiftFire: en.id })}
+                      data-hint-title={`${dict.shipClasses[en.ship_class] ?? en.ship_class} #${en.id}`}
+                      data-hint-tag={`1 ${dict.cpShort}`}
+                      data-hint={dict.actionHints.emergencyShiftTarget}
+                      data-hint-pos="left"
+                      {...hoverProps({ ShiftFire: en.id }, !isCurrentTarget)}
+                    >
+                      <span>
+                        {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
+                      </span>
+                    </button>
+                  );
+                })}
+                <button className="btn btn-sm" onClick={() => setInterruptSubMode("menu")}>
+                  {dict.back}
+                </button>
+              </div>
+            );
+          })()}
 
           {interruptSubMode === "searchlight" && (
             <div className="ship-popover-list">
@@ -2682,7 +2691,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             <tbody>
               {members.map((m) => (
                 <tr key={m.user_id}>
-                  <td>{m.side === 0 ? dict.blueSide : dict.redSide}</td>
+                  <td>
+                    {m.side === null ? (
+                      <span className="badge badge-fog">{dict.randomSidePending}</span>
+                    ) : m.side === 0 ? (
+                      dict.blueSide
+                    ) : (
+                      dict.redSide
+                    )}
+                  </td>
                   <td><strong>{m.display_name}</strong></td>
                   <td className="mono">
                     {m.fleet_valid ? (m.fleet_tp > 0 ? `${m.fleet_tp} ${dict.tpUnit} ✓` : "✓") : "—"}
@@ -2824,7 +2841,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       phaseKind === "planning"
         ? {
             ...selectedShip,
-            telegraph: currentOrder.telegraph ?? selectedShip.telegraph,
             shell_pref: currentOrder.shell_pref ?? selectedShip.shell_pref,
           }
         : selectedShip;
@@ -2846,6 +2862,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       view.squall_cells,
       view.time_of_day,
       targetIlluminated,
+      phaseKind === "planning" ? currentOrder : null,
+      phaseKind === "planning" && lockedConcShips.has(selectedShip.id),
     );
   };
 
@@ -4268,6 +4286,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <div className="row" style={{ gap: 6 }}>
                   <span className="drag-grip" aria-hidden="true">⋮⋮</span>
                   <strong style={{ fontSize: 13, color: "#FFE28A" }}>{dict.interruptTitle}</strong>
+                  <span className={`badge ${view.interrupt_post_gunnery ? "badge-brass" : "badge-crimson"}`}>
+                    {view.interrupt_post_gunnery ? dict.interruptPostGunneryTag : dict.interruptPreGunneryTag}
+                  </span>
                   {secondsLeft !== null && <span className="badge badge-crimson">{secondsLeft}s</span>}
                 </div>
                 <span className="mono" style={{ fontSize: 11, color: "#E9D295" }}>
@@ -4920,7 +4941,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <ShipPixelHullPreview
                   ship={selectedShip}
                   dict={dict}
-                  salvoModeOverride={currentOrder.salvo_mode ?? selectedShip.salvo_mode ?? "FullSalvo"}
                   secondaryStanceOverride={
                     currentOrder.secondary_stance ?? selectedShip.secondary_stance ?? "Auto"
                   }
@@ -4932,6 +4952,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   onToggleTorpedoAim={
                     phaseKind === "planning" &&
                     !submittedWait &&
+                    !selectedShip.is_merchant &&
+                    !lockedDcShips.has(selectedShip.id) &&
                     Boolean(findShipTorpedoDef(selectedShip, catalog))
                       ? () =>
                           setPlanningAimMode((m) => (m === "torpedo" ? "move" : "torpedo"))
@@ -4940,6 +4962,8 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   onCycleSecondaryStance={
                     phaseKind === "planning" &&
                     !submittedWait &&
+                    !selectedShip.is_merchant &&
+                    !lockedDcShips.has(selectedShip.id) &&
                     selectedShip.design.hull.secondary_barrels > 0
                       ? () => {
                           const cur: SecondaryStance =
@@ -5125,206 +5149,243 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </div>
                 )}
 
-                <div className="grid-2">
-                  <div
-                    className="field"
-                    data-hint-title={dict.telegraphLabel}
-                    data-hint={buildSelectHint(
-                      dict.actionHints.telegraphHeader,
-                      ["Stop", "Slow", "Half", "Full", "Flank"] as const,
-                      (lockedDcShips.has(selectedShip.id) &&
-                      ((currentOrder.telegraph ?? selectedShip.telegraph) === "Full" ||
-                        (currentOrder.telegraph ?? selectedShip.telegraph) === "Flank")
-                        ? "Half"
-                        : (currentOrder.telegraph ?? selectedShip.telegraph)) as Telegraph,
-                      dict.telegraph,
-                      dict.actionHints.telegraphOptions,
-                    )}
-                    data-hint-pos="left"
-                  >
-                    <label className="label">{dict.telegraphLabel}</label>
-                    <select
-                      className="select"
-                      value={
-                        lockedDcShips.has(selectedShip.id) &&
-                        ((currentOrder.telegraph ?? selectedShip.telegraph) === "Full" ||
-                          (currentOrder.telegraph ?? selectedShip.telegraph) === "Flank")
-                          ? "Half"
-                          : (currentOrder.telegraph ?? selectedShip.telegraph)
-                      }
-                      onChange={(e) => patchOrder(selectedShip.id, { telegraph: e.target.value as Telegraph })}
-                    >
-                      {(["Stop", "Slow", "Half", "Full", "Flank"] as const).map((t) => (
-                        <option
-                          key={t}
-                          value={t}
-                          disabled={lockedDcShips.has(selectedShip.id) && (t === "Full" || t === "Flank")}
-                        >
-                          {dict.telegraph[t]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div
-                    className="field"
-                    data-hint-title={dict.turnCmdLabel}
-                    data-hint={buildSelectHint(
-                      dict.actionHints.turnHeader,
-                      ["None", "Left", "Right"] as const,
-                      (currentOrder.turn ?? "None") as TurnCmd,
-                      dict.turnCmd,
-                      dict.actionHints.turnOptions,
-                    )}
-                    data-hint-pos="left"
-                  >
-                    <label className="label">{dict.turnCmdLabel}</label>
-                    <select
-                      className="select"
-                      value={currentOrder.turn ?? "None"}
-                      onChange={(e) => patchOrder(selectedShip.id, { turn: e.target.value as TurnCmd })}
-                    >
-                      {(["None", "Left", "Right"] as const).map((t) => (
-                        <option key={t} value={t}>{dict.turnCmd[t]}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div
-                  className="field"
-                  data-hint-title={dict.primaryTargetLabel}
-                  data-hint={dict.actionHints.primaryTarget}
-                  data-hint-pos="left"
-                >
-                  <label className="label">{dict.primaryTargetLabel}</label>
-                  <select
-                    className="select"
-                    disabled={lockedDcShips.has(selectedShip.id) || lockedConcShips.has(selectedShip.id)}
-                    value={
-                      currentOrder.primary_target !== undefined && currentOrder.primary_target !== null
-                        ? currentOrder.primary_target
-                        : currentOrder.clear_primary_target
-                          ? ""
-                          : (selectedShip.primary_target ?? "")
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value ? Number(e.target.value) : null;
-                      patchOrder(
-                        selectedShip.id,
-                        val !== null
-                          ? { primary_target: val, clear_primary_target: false, cease_fire: false }
-                          : { primary_target: null, clear_primary_target: true },
-                      );
-                    }}
-                  >
-                    <option value="">{dict.noneOption}</option>
-                    {(view?.spotted_enemies ?? []).map((en) => (
-                      <option key={en.id} value={en.id}>
-                        {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="grid-2">
-                  <div
-                    className="field"
-                    data-hint-title={dict.shellPrefLabel}
-                    data-hint={buildSelectHint(
-                      dict.actionHints.shellPrefHeader,
-                      ["Auto", "PreferAP", "PreferHE"] as const,
-                      (currentOrder.shell_pref ?? selectedShip.shell_pref) as ShellPreference,
-                      dict.shellPref,
-                      dict.actionHints.shellPrefOptions,
-                    )}
-                    data-hint-pos="left"
-                  >
-                    <label className="label">{dict.shellPrefLabel}</label>
-                    <select
-                      className="select"
-                      value={currentOrder.shell_pref ?? selectedShip.shell_pref}
-                      onChange={(e) =>
-                        patchOrder(selectedShip.id, { shell_pref: e.target.value as ShellPreference })
-                      }
-                    >
-                      {(["Auto", "PreferAP", "PreferHE"] as const).map((p) => (
-                        <option key={p} value={p}>{dict.shellPref[p]}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div
-                    className="field"
-                    data-hint-title={dict.dcPriorityLabel}
-                    data-hint={buildSelectHint(
-                      dict.actionHints.dcPriorityHeader,
-                      ["Balanced", "Flooding", "Fire", "PropulsionAndFc"] as const,
-                      (currentOrder.dc_priority ?? selectedShip.dc_priority) as DcPriority,
-                      dict.dcPriority,
-                      dict.actionHints.dcPriorityOptions,
-                    )}
-                    data-hint-pos="left"
-                  >
-                    <label className="label">{dict.dcPriorityLabel}</label>
-                    <select
-                      className="select"
-                      value={currentOrder.dc_priority ?? selectedShip.dc_priority}
-                      onChange={(e) =>
-                        patchOrder(selectedShip.id, { dc_priority: e.target.value as DcPriority })
-                      }
-                    >
-                      {(["Balanced", "Flooding", "Fire", "PropulsionAndFc"] as const).map((p) => (
-                        <option key={p} value={p}>{dict.dcPriority[p]}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="row" style={{ marginBottom: 8 }}>
-                  <label
-                    className="row"
-                    style={{ cursor: "pointer" }}
-                    data-hint-title={dict.ceaseFireLabel}
-                    data-hint={dict.actionHints.ceaseFire}
-                    data-hint-pos="left"
-                  >
-                    <input
-                      type="checkbox"
-                      disabled={lockedDcShips.has(selectedShip.id) || lockedConcShips.has(selectedShip.id)}
-                      checked={
-                        lockedDcShips.has(selectedShip.id)
-                          ? true
-                          : lockedConcShips.has(selectedShip.id)
-                            ? false
-                            : currentOrder.cease_fire !== undefined
-                              ? Boolean(currentOrder.cease_fire)
-                              : Boolean(selectedShip.cease_fire_active)
-                      }
-                      onChange={(e) => patchOrder(selectedShip.id, { cease_fire: e.target.checked })}
-                    />
-                    {dict.ceaseFireLabel}
-                  </label>
-                  <label
-                    className="row"
-                    style={{ cursor: "pointer" }}
-                    data-hint-title={dict.emitSmokeLabel}
-                    data-hint-tag={`${selectedShip.smoke_charges_left}`}
-                    data-hint={dict.actionHints.emitSmoke}
-                    data-hint-pos="left"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(currentOrder.emit_smoke)}
-                      disabled={selectedShip.smoke_charges_left <= 0}
-                      onChange={(e) => patchOrder(selectedShip.id, { emit_smoke: e.target.checked })}
-                    />
-                    {dict.emitSmokeLabel}
-                  </label>
-                </div>
-
                 {(() => {
+                  const canEditMove = phaseKind === "planning" && !submittedWait;
+                  const dcLockedShip = lockedDcShips.has(selectedShip.id);
+                  const dcForcedHalf =
+                    dcLockedShip &&
+                    (selectedShip.telegraph === "Full" || selectedShip.telegraph === "Flank");
+                  const rawTele = currentOrder.telegraph ?? selectedShip.telegraph;
+                  const shownTele: Telegraph =
+                    dcLockedShip && (rawTele === "Full" || rawTele === "Flank")
+                      ? "Half"
+                      : rawTele;
+                  const effTele = dcForcedHalf
+                    ? "Half"
+                    : stepTelegraph(
+                        selectedShip.telegraph,
+                        shownTele,
+                        planningMaxDelta(selectedShip),
+                      );
+                  const effSpd = telegraphSpeedHex(effTele, effectiveMaxSpeed(selectedShip));
+                  const turnAllowedNow = canTurnNow(selectedShip, effTele, effSpd);
+                  const dcPriorityField = (
+                    <div
+                      className="field"
+                      data-hint-title={dict.dcPriorityLabel}
+                      data-hint={buildSelectHint(
+                        dict.actionHints.dcPriorityHeader,
+                        ["Balanced", "Flooding", "Fire", "PropulsionAndFc"] as const,
+                        (currentOrder.dc_priority ?? selectedShip.dc_priority) as DcPriority,
+                        dict.dcPriority,
+                        dict.actionHints.dcPriorityOptions,
+                      )}
+                      data-hint-pos="left"
+                    >
+                      <label className="label">{dict.dcPriorityLabel}</label>
+                      <select
+                        className="select"
+                        disabled={!canEditMove}
+                        value={currentOrder.dc_priority ?? selectedShip.dc_priority}
+                        onChange={(e) =>
+                          patchOrder(selectedShip.id, { dc_priority: e.target.value as DcPriority })
+                        }
+                      >
+                        {(["Balanced", "Flooding", "Fire", "PropulsionAndFc"] as const).map((p) => (
+                          <option key={p} value={p}>{dict.dcPriority[p]}</option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                  return (
+                    <>
+                      <div className="grid-2">
+                        <div
+                          className="field"
+                          data-hint-title={dict.telegraphLabel}
+                          data-hint={buildSelectHint(
+                            dict.actionHints.telegraphHeader,
+                            ["Stop", "Slow", "Half", "Full", "Flank"] as const,
+                            shownTele,
+                            dict.telegraph,
+                            dict.actionHints.telegraphOptions,
+                          )}
+                          data-hint-pos="left"
+                        >
+                          <label className="label">{dict.telegraphLabel}</label>
+                          <select
+                            className="select"
+                            disabled={!canEditMove}
+                            value={shownTele}
+                            onChange={(e) => patchOrder(selectedShip.id, { telegraph: e.target.value as Telegraph })}
+                          >
+                            {(["Stop", "Slow", "Half", "Full", "Flank"] as const).map((t) => {
+                              const optDisabled = dcForcedHalf
+                                ? t !== "Half"
+                                : stepTelegraph(
+                                    selectedShip.telegraph,
+                                    t,
+                                    planningMaxDelta(selectedShip),
+                                  ) !== t ||
+                                  (dcLockedShip && (t === "Full" || t === "Flank"));
+                              return (
+                                <option key={t} value={t} disabled={optDisabled}>
+                                  {dict.telegraph[t]}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                        <div
+                          className="field"
+                          data-hint-title={dict.turnCmdLabel}
+                          data-hint={buildSelectHint(
+                            dict.actionHints.turnHeader,
+                            ["None", "Left", "Right"] as const,
+                            (currentOrder.turn ?? "None") as TurnCmd,
+                            dict.turnCmd,
+                            dict.actionHints.turnOptions,
+                          )}
+                          data-hint-pos="left"
+                        >
+                          <label className="label">{dict.turnCmdLabel}</label>
+                          <select
+                            className="select"
+                            disabled={!canEditMove}
+                            value={currentOrder.turn ?? "None"}
+                            onChange={(e) => patchOrder(selectedShip.id, { turn: e.target.value as TurnCmd })}
+                          >
+                            {(["None", "Left", "Right"] as const).map((t) => (
+                              <option
+                                key={t}
+                                value={t}
+                                disabled={t !== "None" && !turnAllowedNow}
+                              >
+                                {dict.turnCmd[t]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {selectedShip.is_merchant ? (
+                        dcPriorityField
+                      ) : (
+                        <>
+                          <div
+                            className="field"
+                            data-hint-title={dict.primaryTargetLabel}
+                            data-hint={dict.actionHints.primaryTarget}
+                            data-hint-pos="left"
+                          >
+                            <label className="label">{dict.primaryTargetLabel}</label>
+                            <select
+                              className="select"
+                              disabled={dcLockedShip || lockedConcShips.has(selectedShip.id)}
+                              value={
+                                currentOrder.primary_target !== undefined && currentOrder.primary_target !== null
+                                  ? currentOrder.primary_target
+                                  : currentOrder.clear_primary_target
+                                    ? ""
+                                    : (selectedShip.primary_target ?? "")
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : null;
+                                patchOrder(
+                                  selectedShip.id,
+                                  val !== null
+                                    ? { primary_target: val, clear_primary_target: false, cease_fire: false }
+                                    : { primary_target: null, clear_primary_target: true },
+                                );
+                              }}
+                            >
+                              <option value="">{dict.noneOption}</option>
+                              {(view?.spotted_enemies ?? []).map((en) => (
+                                <option key={en.id} value={en.id}>
+                                  {dict.shipClasses[en.ship_class] ?? en.ship_class} #{en.id}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div className="grid-2">
+                            <div
+                              className="field"
+                              data-hint-title={dict.shellPrefLabel}
+                              data-hint={buildSelectHint(
+                                dict.actionHints.shellPrefHeader,
+                                ["Auto", "PreferAP", "PreferHE"] as const,
+                                (currentOrder.shell_pref ?? selectedShip.shell_pref) as ShellPreference,
+                                dict.shellPref,
+                                dict.actionHints.shellPrefOptions,
+                              )}
+                              data-hint-pos="left"
+                            >
+                              <label className="label">{dict.shellPrefLabel}</label>
+                              <select
+                                className="select"
+                                value={currentOrder.shell_pref ?? selectedShip.shell_pref}
+                                onChange={(e) =>
+                                  patchOrder(selectedShip.id, { shell_pref: e.target.value as ShellPreference })
+                                }
+                              >
+                                {(["Auto", "PreferAP", "PreferHE"] as const).map((p) => (
+                                  <option key={p} value={p}>{dict.shellPref[p]}</option>
+                                ))}
+                              </select>
+                            </div>
+                            {dcPriorityField}
+                          </div>
+
+                          <div className="row" style={{ marginBottom: 8 }}>
+                            <label
+                              className="row"
+                              style={{ cursor: "pointer" }}
+                              data-hint-title={dict.ceaseFireLabel}
+                              data-hint={dict.actionHints.ceaseFire}
+                              data-hint-pos="left"
+                            >
+                              <input
+                                type="checkbox"
+                                disabled={dcLockedShip || lockedConcShips.has(selectedShip.id)}
+                                checked={
+                                  dcLockedShip
+                                    ? true
+                                    : lockedConcShips.has(selectedShip.id)
+                                      ? false
+                                      : currentOrder.cease_fire !== undefined
+                                        ? Boolean(currentOrder.cease_fire)
+                                        : Boolean(selectedShip.cease_fire_active)
+                                }
+                                onChange={(e) => patchOrder(selectedShip.id, { cease_fire: e.target.checked })}
+                              />
+                              {dict.ceaseFireLabel}
+                            </label>
+                            <label
+                              className="row"
+                              style={{ cursor: "pointer" }}
+                              data-hint-title={dict.emitSmokeLabel}
+                              data-hint-tag={`${selectedShip.smoke_charges_left}`}
+                              data-hint={dict.actionHints.emitSmoke}
+                              data-hint-pos="left"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(currentOrder.emit_smoke)}
+                                disabled={selectedShip.smoke_charges_left <= 0 || dcLockedShip}
+                                onChange={(e) => patchOrder(selectedShip.id, { emit_smoke: e.target.checked })}
+                              />
+                              {dict.emitSmokeLabel}
+                            </label>
+                          </div>
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
+
+                {!selectedShip.is_merchant && (() => {
                   const mainTurrets = getShipMainTurrets(selectedShip);
-                  const activeSalvo: SalvoMode =
-                    currentOrder.salvo_mode ?? selectedShip.salvo_mode ?? "FullSalvo";
                   const secState = getShipSecondaryState(selectedShip);
                   const activeSecStance: SecondaryStance =
                     currentOrder.secondary_stance ?? selectedShip.secondary_stance ?? "Auto";
@@ -5336,6 +5397,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         ? null
                         : (selectedShip.secondary_priority_target ?? null);
                   const canEdit = phaseKind === "planning" && !submittedWait;
+                  if (mainTurrets.length === 0 && selectedShip.design.hull.secondary_barrels <= 0) {
+                    return null;
+                  }
 
                   return (
                     <div
@@ -5345,31 +5409,6 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         marginBottom: 8,
                       }}
                     >
-                      <div className="between" style={{ marginBottom: 4 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: "var(--eu-accent)" }}>
-                          {dict.salvoModeLabel}
-                        </span>
-                        <div className="fc-toggle-row" style={{ marginBottom: 0 }}>
-                          {(["FullSalvo", "HalfSalvo"] as const).map((mode) => (
-                            <button
-                              key={mode}
-                              type="button"
-                              className={`btn btn-sm ${activeSalvo === mode ? "btn-primary" : "btn-navy"}`}
-                              style={{ padding: "1px 6px", fontSize: 10.5 }}
-                              data-hint-title={dict.salvoModes[mode] ?? mode}
-                              data-hint={dict.actionHints.salvoModes[mode]}
-                              data-hint-pos="left"
-                              disabled={
-                                !canEdit || (mode === "HalfSalvo" && mainTurrets.length < 2)
-                              }
-                              onClick={() => patchOrder(selectedShip.id, { salvo_mode: mode })}
-                            >
-                              {dict.salvoModes[mode] ?? mode}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-
                       {mainTurrets.length > 0 && (
                         <div style={{ marginBottom: 6 }}>
                           <div style={{ fontSize: 10.5, fontWeight: 700, color: "var(--eu-muted)", marginBottom: 3 }}>
@@ -5524,7 +5563,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   );
                 })()}
 
-                {selectedShip && findShipTorpedoDef(selectedShip, catalog) && (() => {
+                {selectedShip && !selectedShip.is_merchant && findShipTorpedoDef(selectedShip, catalog) && (() => {
                   const mounts = getShipTorpedoMounts(selectedShip);
                   const queued = currentOrder.launch_torpedoes ?? [];
                   const readyCount = mounts.filter((m) => m.loaded).length;
@@ -5549,6 +5588,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                             phaseKind !== "planning" ||
                             submittedWait ||
                             readyCount === 0 ||
+                            lockedDcShips.has(selectedShip.id) ||
                             lockedWallShips.has(selectedShip.id)
                           }
                           onClick={() =>
@@ -5567,7 +5607,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 })()}
 
                 {/* Floatplane Catapult Panel & Early Carrier Flight Deck/Hangar Panel */}
-                {view && selectedShip && (() => {
+                {view && selectedShip && !selectedShip.is_merchant && (() => {
                   const isCv = selectedShip.design.hull.ship_class === "CV";
                   const myShipFlights = view.friendly_flights.filter(
                     (f) => f.active && f.home_ship_id === selectedShip.id,
@@ -6513,10 +6553,38 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 return turrets.length === 0 || turrets.some((t) => (t.status ?? "Operational") === "Operational");
               });
               const torpCapable = aliveFriendly.filter((s) => {
-                if (lockedWallShips.has(s.id) || s.torpedo_salvos_left <= 0 || !s.design.hull.torpedo_id) return false;
+                if (
+                  s.is_merchant ||
+                  lockedDcShips.has(s.id) ||
+                  lockedWallShips.has(s.id) ||
+                  (s.collision_stun_pulses ?? 0) > 0 ||
+                  s.torpedo_salvos_left <= 0 ||
+                  !s.design.hull.torpedo_id
+                ) {
+                  return false;
+                }
                 const mounts = getShipTorpedoMounts(s);
                 return mounts.length === 0 || mounts.some((m) => m.loaded);
               });
+              const selectedHasDcHazard = Boolean(
+                selectedShip &&
+                  (selectedShip.fire_stacks > 0 ||
+                    (selectedShip.fire_zones ?? []).some(Boolean) ||
+                    selectedShip.flooding_severity > 0 ||
+                    selectedShip.rudder_jam_turns > 0 ||
+                    (selectedShip.rudder_damaged_turns ?? 0) > 0 ||
+                    selectedShip.boiler_damage_turns > 0 ||
+                    selectedShip.fc_damage_turns > 0 ||
+                    selectedShip.flight_deck_damaged_turns > 0 ||
+                    getShipMainTurrets(selectedShip).some(
+                      (t) =>
+                        typeof t.status === "object" &&
+                        t.status !== null &&
+                        "Jammed" in t.status,
+                    ) ||
+                    getShipSecondaryState(selectedShip).port.jammed > 0 ||
+                    getShipSecondaryState(selectedShip).starboard.jammed > 0),
+              );
               const concOpen = coordDraft?.kind === "conc_fire";
               const wallOpen = coordDraft?.kind === "torp_wall";
               return (
@@ -6547,8 +6615,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                         !canEdit ||
                         availCp < 1 ||
                         !selectedShip ||
+                        selectedShip.is_merchant ||
+                        !selectedHasDcHazard ||
                         lockedDcShips.has(selectedShip.id) ||
-                        lockedConcShips.has(selectedShip.id)
+                        lockedConcShips.has(selectedShip.id) ||
+                        lockedWallShips.has(selectedShip.id)
                       }
                       onClick={() =>
                         selectedShip &&

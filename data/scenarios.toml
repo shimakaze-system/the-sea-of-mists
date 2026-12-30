@@ -29,7 +29,7 @@ turn_limit = 28
 tp_budget = 1000
 wind_dir = 2
 wind_strength = 2
-objective_vp_per_turn = 20
+objective_vp_per_turn = 0
 convoy_merchants = 4
 weather_schedule = [
     "1:LightMist",
@@ -53,7 +53,7 @@ weather_schedule = [
     "8:LightMist",
     "15:Clear",
 ]
-objective_vp_per_turn = 12
+objective_vp_per_turn = 0
 
 [[scenario]]
 id = "sea_control"

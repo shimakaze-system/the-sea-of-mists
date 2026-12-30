@@ -52,7 +52,6 @@ export type ShellType = "AP" | "HE";
 export type TurretMount = "Fore" | "Aft" | "Midship" | "PortWing" | "StarboardWing";
 export type TurretTrainedSide = "Center" | "Port" | "Starboard";
 export type TurretStatus = "Operational" | { Jammed: { turns_left: number } } | "Destroyed";
-export type SalvoMode = "FullSalvo" | "HalfSalvo";
 export type SecondaryStance = "Auto" | "PriorityTarget" | "HoldFire";
 
 export interface MainTurretSpec {
@@ -572,20 +571,17 @@ export interface ShipState {
   turning_cooldown_pulses: number;
   collision_stun_pulses?: number;
   primary_target: number | null;
-  secondary_target: number | null;
   straddle_target: number | null;
   straddle_bonus: number;
   shell_pref: ShellPreference;
   fired_recently: boolean;
   last_fired_target?: number | null;
   main_turrets?: MainTurretState[];
-  salvo_mode?: SalvoMode;
   secondary_battery?: SecondaryBatteryState;
   secondary_stance?: SecondaryStance;
   secondary_priority_target?: number | null;
   last_secondary_targets?: number[];
   cease_fire_active?: boolean;
-  follow_leader_id: number | null;
   torpedo_salvos_left: number;
   torpedo_reload_progress: number;
   deck_reload_used: boolean;
@@ -906,6 +902,7 @@ export interface PlayerView {
   star_shell_zones?: StarShellZone[];
   searchlight_beams?: SearchlightBeamView[];
   interrupt_pending_for_me: boolean;
+  interrupt_post_gunnery?: boolean;
   my_interrupt_triggers: InterruptTrigger[];
   events: PulseEvent[];
   finished: [number | null, string] | null;
@@ -950,17 +947,13 @@ export interface ShipOrder {
   primary_target?: number | null;
   clear_primary_target?: boolean;
   cease_fire?: boolean;
-  secondary_target?: number | null;
-  clear_secondary_target?: boolean;
   shell_pref?: ShellPreference | null;
-  salvo_mode?: SalvoMode | null;
   secondary_stance?: SecondaryStance | null;
   secondary_priority_target?: number | null;
   clear_secondary_priority_target?: boolean;
   launch_torpedo?: [number, TorpedoSpreadMode, number] | null;
   launch_torpedoes?: TorpedoLaunchOrder[];
   emit_smoke?: boolean | null;
-  follow_leader_id?: number | null | undefined;
   dc_priority?: DcPriority | null;
   launch_air?: AirMission | null;
   launch_air_missions?: AirMission[];
@@ -990,7 +983,6 @@ export interface TurnOrders {
 export type EmergencyAction =
   | { Turn: TurnCmd }
   | { ChangeTelegraph: Telegraph }
-  | "PopSmoke"
   | { ShiftFire: number | null }
   | { EmergencyTorpedo: { dir: number; mode: TorpedoSpreadMode; speed_setting?: TorpedoSpeedSetting } }
   | "ExtinguishSearchlight"
@@ -1120,7 +1112,7 @@ export type ClientToRoomMsg =
 export interface RoomMemberState {
   user_id: string;
   display_name: string;
-  side: number;
+  side: 0 | 1 | null;
   ready: boolean;
   connected: boolean;
   fleet_valid: boolean;

@@ -152,7 +152,7 @@ describe("buildReplayFrames", () => {
   it("handles out-of-order [side 1, side 0] turn_orders and simultaneous interrupt_orders", () => {
     const t1Red: TurnOrders = { ship_orders: [{ ship_id: 2, telegraph: "Full" }], coordinated_actions: [] };
     const t1Blue: TurnOrders = { ship_orders: [{ ship_id: 1, telegraph: "Slow" }], coordinated_actions: [] };
-    const redInt = [{ ship_id: 2, action: "PopSmoke" }];
+    const redInt = [{ ship_id: 2, action: { Turn: "Right" } }];
     const blueInt = [{ ship_id: 1, action: { Turn: "Left" } }];
 
     const commands: ReplayCommandEntry[] = [

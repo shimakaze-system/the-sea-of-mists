@@ -18,6 +18,7 @@ import { hashRoomPassword, verifyRoomPassword } from "../security";
 import { saveReplay } from "../storage/replayStore";
 import {
   MAX_WS_MESSAGE_BYTES,
+  RANKED_RANDOM_MAPS,
   calculateEloDelta,
   formatErrorMessage,
   isRecordObject,
@@ -333,7 +334,7 @@ export class BattleRoomDO extends DurableObject<Env> {
     const meta = this.meta!;
     const connectedIds = this.getConnectedUserIds();
     const myMember = meta.members.find((m) => m.user_id === userId) ?? null;
-    const mySide = myMember ? myMember.side : null;
+    const mySide = meta.status === "waiting" ? null : myMember ? myMember.side : null;
 
     const members: RoomMemberState[] = buildMaskedMemberStates(
       meta.members.map((m) => ({
@@ -365,7 +366,7 @@ export class BattleRoomDO extends DurableObject<Env> {
       }
     }
 
-    const opp = mySide !== null ? meta.members.find((m) => m.side !== mySide) : null;
+    const opp = myMember ? (meta.members.find((m) => m.user_id !== userId) ?? null) : null;
 
     return {
       type: "room_state",
@@ -417,8 +418,10 @@ export class BattleRoomDO extends DurableObject<Env> {
     ];
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
-      if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
-      const side = att.side;
+      if (!att?.userId) continue;
+      const member = this.meta.members.find((m) => m.user_id === att.userId);
+      if (!member || (member.side !== 0 && member.side !== 1)) continue;
+      const side = member.side;
       const isMasked = syncMaskSides[side];
       const jitterMs = isMasked ? 120 + Math.floor(Math.random() * 280) : 0;
       this.sendToSocket(ws, {
@@ -441,8 +444,10 @@ export class BattleRoomDO extends DurableObject<Env> {
     ];
     for (const ws of this.ctx.getWebSockets()) {
       const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
-      if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
-      const side = att.side;
+      if (!att?.userId) continue;
+      const member = this.meta.members.find((m) => m.user_id === att.userId);
+      if (!member || (member.side !== 0 && member.side !== 1)) continue;
+      const side = member.side;
       this.sendToSocket(ws, {
         type: "planning_ready",
         turn,
@@ -452,14 +457,40 @@ export class BattleRoomDO extends DurableObject<Env> {
     }
   }
 
-  private async startMatchIfReady(): Promise<void> {
+  private async startMatchIfReady(preserveSides = false): Promise<void> {
     if (!this.meta || this.meta.status !== "waiting") return;
     if (this.meta.members.length < 2) return;
-    const blue = this.meta.members.find((m) => m.side === 0);
-    const red = this.meta.members.find((m) => m.side === 1);
-    if (!blue || !red) return;
-    if (!blue.ready || !red.ready || !blue.fleet || !red.fleet || !blue.fleet_valid || !red.fleet_valid) {
+    const m0 = this.meta.members[0];
+    const m1 = this.meta.members[1];
+    if (!m0 || !m1) return;
+    if (!m0.ready || !m1.ready || !m0.fleet || !m1.fleet || !m0.fleet_valid || !m1.fleet_valid) {
       return;
+    }
+
+    // CSPRNG 50/50 random side assignment at match start (never by room join order).
+    const randBytes = new Uint32Array(2);
+    crypto.getRandomValues(randBytes);
+    if (!preserveSides) {
+      const swap = (randBytes[0] & 1) === 1;
+      m0.side = swap ? 1 : 0;
+      m1.side = swap ? 0 : 1;
+    }
+
+    const blue = this.meta.members.find((m) => m.side === 0)!;
+    const red = this.meta.members.find((m) => m.side === 1)!;
+
+    // Update all connected WebSocket attachments with finalized sides.
+    for (const ws of this.ctx.getWebSockets()) {
+      const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
+      if (!att?.userId) continue;
+      const member = this.meta.members.find((m) => m.user_id === att.userId);
+      if (member) {
+        ws.serializeAttachment({ userId: att.userId, side: member.side });
+      }
+    }
+
+    if (this.meta.is_ranked && (!this.meta.map_id || this.meta.map_id === "random")) {
+      this.meta.map_id = RANKED_RANDOM_MAPS[randBytes[1] % RANKED_RANDOM_MAPS.length];
     }
 
     ensureWasm();
@@ -666,8 +697,10 @@ export class BattleRoomDO extends DurableObject<Env> {
       ];
       for (const ws of this.ctx.getWebSockets()) {
         const att = ws.deserializeAttachment() as { userId?: string; side?: number | null } | null;
-        if (!att?.userId || (att.side !== 0 && att.side !== 1)) continue;
-        const side = att.side;
+        if (!att?.userId) continue;
+        const member = this.meta.members.find((m) => m.user_id === att.userId);
+        if (!member || (member.side !== 0 && member.side !== 1)) continue;
+        const side = member.side;
         this.sendToSocket(ws, {
           type: "match_finished",
           match_id: matchId,
@@ -922,7 +955,7 @@ export class BattleRoomDO extends DurableObject<Env> {
         members,
       };
       this.saveMeta();
-      await this.startMatchIfReady();
+      await this.startMatchIfReady(Array.isArray(body.preassigned) && body.preassigned.length >= 2);
       if (this.meta.status === "waiting") {
         await this.scheduleNextAlarm();
       }
@@ -1155,7 +1188,10 @@ export class BattleRoomDO extends DurableObject<Env> {
 
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      server.serializeAttachment({ userId, side: member.side });
+      server.serializeAttachment({
+        userId,
+        side: this.meta.status === "waiting" ? null : member.side,
+      });
       this.ctx.acceptWebSocket(server);
       this.broadcastRoomState();
       return new Response(null, { status: 101, webSocket: client });

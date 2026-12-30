@@ -655,15 +655,32 @@ pub fn build_detailed_forecast(
                     });
                 } else {
                     let conf = if offset == 3 { 70 } else { 55 };
+                    let alt = pick_alt_weather(plan.weather, seed, t);
+                    let mut h = seed
+                        ^ (t as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ 0xbf58_476d_1ce4_e5b9;
+                    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                    h ^= h >> 31;
+                    let wrong = (h % 100) as u8 >= conf;
+                    let (shown_weather, shown_alt, shown_wind) = if wrong {
+                        let shift = if (h >> 8) & 1 == 0 { -1i8 } else { 1i8 };
+                        (alt, plan.weather, plan.wind_dir.turn(shift))
+                    } else {
+                        (plan.weather, alt, plan.wind_dir)
+                    };
                     detailed.push(ForecastTurnView {
                         turn: t,
                         time_of_day: plan.time_of_day,
-                        weather: Some(plan.weather),
-                        alt_weather: Some(pick_alt_weather(plan.weather, seed, t)),
+                        weather: Some(shown_weather),
+                        alt_weather: Some(shown_alt),
                         confidence_pct: conf,
-                        wind_dir: Some(plan.wind_dir),
+                        wind_dir: Some(shown_wind),
                         wind_strength: None,
-                        air_ops: Some(air_ops),
+                        air_ops: Some(AirOpsForecast::from_conditions(
+                            shown_weather,
+                            plan.time_of_day,
+                        )),
                     });
                 }
             }
@@ -712,6 +729,8 @@ pub struct SmokeCell {
     pub density: CoverDensity,
     pub turns_remaining: u8,
     pub is_mist_band: bool,
+    #[serde(default)]
+    pub is_permanent_mist: bool,
 }
 
 mod smoke_cells_serde {
@@ -768,10 +787,13 @@ pub struct MistField {
 
 impl MistField {
     pub fn add_smoke(&mut self, pos: Hex, duration_turns: u8, is_mist_band: bool) {
-        // Never overwrite a permanent natural mist band with temporary ship smoke.
+        // Never overwrite a permanent/dense mist band with temporary ship smoke,
+        // but allow Dense ship smoke to thicken a Light mist/fog rim cell.
         if !is_mist_band {
             if let Some(existing) = self.cells.get(&pos) {
-                if existing.is_mist_band {
+                if existing.is_permanent_mist
+                    || (existing.is_mist_band && existing.density == CoverDensity::Dense)
+                {
                     return;
                 }
             }
@@ -781,11 +803,12 @@ impl MistField {
             density: CoverDensity::Dense,
             turns_remaining: duration_turns.max(1),
             is_mist_band,
+            is_permanent_mist: is_mist_band,
         };
         self.cells.insert(pos, cell);
     }
 
-    /// Spawns a multi-hex fog bank cluster (core `Dense`, rim `Light`).
+    /// Spawns a decaying multi-hex fog bank cluster (core `Dense`, rim `Light`).
     pub fn spawn_fog_bank(&mut self, hexes: &[Hex], duration_turns: u8) {
         let Some(&center) = hexes.first() else {
             return;
@@ -796,6 +819,11 @@ impl MistField {
             } else {
                 CoverDensity::Light
             };
+            if let Some(existing) = self.cells.get(&h) {
+                if existing.density == CoverDensity::Dense && density == CoverDensity::Light {
+                    continue;
+                }
+            }
             self.cells.insert(
                 h,
                 SmokeCell {
@@ -803,6 +831,7 @@ impl MistField {
                     density,
                     turns_remaining: duration_turns.max(2),
                     is_mist_band: true,
+                    is_permanent_mist: false,
                 },
             );
         }
@@ -857,12 +886,14 @@ impl MistField {
         let mut next: BTreeMap<Hex, SmokeCell> = BTreeMap::new();
         for mut cell in self.cells.values().cloned() {
             let in_squall = self.squall_cells.contains_key(&cell.pos);
-            let decay = if in_squall {
+            let decay = if cell.is_mist_band {
+                1
+            } else if in_squall {
                 base_rain_decay.max(2)
             } else {
                 base_rain_decay
             };
-            if !cell.is_mist_band {
+            if !cell.is_permanent_mist {
                 // Preserve Light transition even under Rain/Squall when decaying from Dense (2 -> 1 Light).
                 if cell.density == CoverDensity::Dense && cell.turns_remaining == 2 && decay >= 2 {
                     cell.turns_remaining = 1;
@@ -882,9 +913,17 @@ impl MistField {
             }
             if drifted.in_bounds(width, height) {
                 cell.pos = drifted;
-                // Natural mist bands take precedence over temporary ship smoke on overlap.
+                // Keep thicker cover on overlap; break ties in favor of permanent/mist bands.
                 match next.get(&drifted) {
-                    Some(existing) if existing.is_mist_band && !cell.is_mist_band => {}
+                    Some(existing)
+                        if (existing.density == CoverDensity::Dense
+                            && cell.density == CoverDensity::Light)
+                            || (existing.density == cell.density
+                                && existing.is_permanent_mist
+                                && !cell.is_permanent_mist)
+                            || (existing.density == cell.density
+                                && existing.is_mist_band
+                                && !cell.is_mist_band) => {}
                     _ => {
                         next.insert(drifted, cell);
                     }
@@ -920,8 +959,10 @@ impl MistField {
                 }
             }
         }
-        if let Some(CoverDensity::Dense) = self.density_at(from) {
-            return None;
+        match self.density_at(from) {
+            Some(CoverDensity::Dense) => return None,
+            Some(CoverDensity::Light) => light_count += 1,
+            None => {}
         }
         Some(light_count * 2)
     }
@@ -931,15 +972,17 @@ impl MistField {
         if self.squall_cells.is_empty() || from.distance(to) <= 1 {
             return 0;
         }
-        if self.is_in_squall(from) || self.is_in_squall(to) {
-            return 4;
-        }
         let count = from
             .line_to(to)
             .into_iter()
             .filter(|h| self.is_in_squall(*h))
             .count() as u32;
-        (count * 2).min(6)
+        let line_pen = (count * 2).min(6);
+        if self.is_in_squall(from) || self.is_in_squall(to) {
+            4.max(line_pen)
+        } else {
+            line_pen
+        }
     }
 
     /// Gunnery accuracy penalty from passing through or firing inside a local squall.

@@ -728,6 +728,27 @@ impl DataRegistry {
                     h.id, h.deck_armor_mm, rl.deck_min_mm, rl.deck_max_mm
                 ));
             }
+            if h.fore_turrets + h.aft_turrets > 0
+                && h.ship_class != ShipClass::Merchant
+                && (h.turret_armor_mm < rl.turret_min_mm || h.turret_armor_mm > rl.turret_max_mm)
+            {
+                return Err(format!(
+                    "hull '{}' turret armor {}mm outside class redline {}..={}mm",
+                    h.id, h.turret_armor_mm, rl.turret_min_mm, rl.turret_max_mm
+                ));
+            }
+            if h.stock_tds_level > rl.max_tds_level {
+                return Err(format!(
+                    "hull '{}' stock_tds_level {} exceeds class redline max_tds_level {}",
+                    h.id, h.stock_tds_level, rl.max_tds_level
+                ));
+            }
+            if h.equipment_slots > rl.equipment_slots {
+                return Err(format!(
+                    "hull '{}' equipment_slots {} exceeds class redline equipment_slots {}",
+                    h.id, h.equipment_slots, rl.equipment_slots
+                ));
+            }
             if h.max_speed_hex < rl.min_speed_hex || h.max_speed_hex > rl.max_speed_hex {
                 return Err(format!(
                     "hull '{}' max_speed_hex {} outside class redline {}..={}",

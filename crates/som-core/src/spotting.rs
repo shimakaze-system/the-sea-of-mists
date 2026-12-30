@@ -68,13 +68,22 @@ pub fn effective_spot_range_in(
         };
     }
     if target.searchlight_on && weather != WeatherKind::DenseFog && eff_time != TimeOfDay::Day {
-        action_bonus += 10.0;
+        action_bonus += match eff_time {
+            TimeOfDay::Night => 10.0,
+            TimeOfDay::Twilight => 5.0,
+            TimeOfDay::Day => 0.0,
+        };
     }
     if matches!(mist.density_at(target.pos), Some(CoverDensity::Light)) && !target.fired_recently {
         action_bonus -= 3.0;
     }
-    (wm.base_vis_hex as f64 * target.size_spot_mod + action_bonus + observer_bonus_hex as f64)
-        .max(1.0)
+    let raw = wm.base_vis_hex as f64 * target.size_spot_mod + action_bonus + observer_bonus_hex as f64;
+    let day_flash_cap = if target.searchlight_on {
+        24.0 * target.size_spot_mod + 4.0 + observer_bonus_hex as f64
+    } else {
+        f64::INFINITY
+    };
+    raw.min(day_flash_cap).max(1.0)
 }
 
 /// Evaluates detection tier from a surface observer to a target ship (open water helper).
@@ -111,8 +120,10 @@ pub fn detect_from_ship_in(
     let wm = combined_weather_modifiers(weather, eff_time);
 
     // Check terrain LOS and surface smoke/mist/squall optical LOS
-    if !terrain.blocks_surface_los(observer_pos, target.pos) {
-        if let Some(light_pen) = mist.los_penalty(observer_pos, target.pos) {
+    let terrain_blocked = terrain.blocks_surface_los(observer_pos, target.pos);
+    let mist_pen = mist.los_penalty(observer_pos, target.pos);
+    if !terrain_blocked {
+        if let Some(light_pen) = mist_pen {
             let squall_pen = mist.squall_los_penalty(observer_pos, target.pos);
             let base_eff = effective_spot_range_in(weather, eff_time, target, mist, 0);
             let max_pen = base_eff * 0.5;
@@ -136,10 +147,12 @@ pub fn detect_from_ship_in(
             return DetectionTier::Tier1Cue;
         }
     }
-    // Funnel smoke plumes at Flank speed are optically detectable outside DenseFog/Night.
+    // Funnel smoke plumes at Flank speed are optically detectable outside DenseFog/Night when LOS is unblocked.
     if target.is_flank_speed
         && weather != WeatherKind::DenseFog
         && eff_time != TimeOfDay::Night
+        && !terrain_blocked
+        && mist_pen.is_some()
         && dist <= wm.base_vis_hex + 4
     {
         return DetectionTier::Tier1Cue;
@@ -168,9 +181,11 @@ pub fn detect_from_aircraft(
         TimeOfDay::Day,
         target_size_spot_mod,
         target_beacon,
+        false,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn detect_from_aircraft_in(
     flight_pos: Hex,
     target_pos: Hex,
@@ -179,6 +194,7 @@ pub fn detect_from_aircraft_in(
     time_of_day: TimeOfDay,
     target_size_spot_mod: f64,
     target_beacon: bool,
+    in_squall: bool,
 ) -> bool {
     let wm = combined_weather_modifiers(weather, time_of_day);
     if wm.air_recon_mult <= 0.0 {
@@ -186,8 +202,15 @@ pub fn detect_from_aircraft_in(
     }
     let size_mult = target_size_spot_mod.clamp(0.75, 1.15);
     let beacon_bonus = if target_beacon { 1.0 } else { 0.0 };
-    let eff = ((base_recon_radius as f64 * wm.air_recon_mult * size_mult) + beacon_bonus).round()
+    let mut eff = ((base_recon_radius as f64 * wm.air_recon_mult * size_mult) + beacon_bonus).round()
         as u32;
+    if base_recon_radius >= 5 {
+        // Dedicated SectorRecon maintains a 3-hex floor in flyable weather so standoff orbit doesn't flicker.
+        eff = eff.max(3);
+    }
+    if in_squall {
+        eff = eff.saturating_sub(1).max(1);
+    }
     flight_pos.distance(target_pos) <= eff.max(1)
 }
 
@@ -203,6 +226,11 @@ pub fn in_searchlight_cone(
 ) -> bool {
     let dist = origin.distance(target);
     if dist == 0 || dist > range_hex {
+        return false;
+    }
+    if matches!(mist.density_at(origin), Some(CoverDensity::Dense))
+        || matches!(mist.density_at(target), Some(CoverDensity::Dense))
+    {
         return false;
     }
     let (x1, y1) = origin.to_pixel();

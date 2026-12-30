@@ -235,6 +235,7 @@ pub struct ShotContext {
     pub shell_pref: ShellPreference,
     pub concentrated_fire: bool,
     pub target_illuminated: bool,
+    pub target_midships_burning: bool,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -323,22 +324,33 @@ pub fn select_shell(gun: &GunDef, target_class: ShipClass, pref: ShellPreference
     }
 }
 
+/// Armor-scheme effective belt/turret multipliers shared between shot resolution, auto-shell selection, and previews.
+pub const fn armor_scheme_mults(scheme: ArmorScheme) -> (f64, f64) {
+    match scheme {
+        ArmorScheme::AllOrNothing => (1.08, 1.08),
+        ArmorScheme::Distributed => (0.95, 0.97),
+    }
+}
+
 /// Physics-aware automatic shell selection using current range, obliquity, and armor zone.
 pub fn select_shell_for_context(gun: &GunDef, ctx: &ShotContext) -> ShellType {
     match ctx.shell_pref {
         ShellPreference::PreferAP => ShellType::AP,
         ShellPreference::PreferHE => ShellType::HE,
         ShellPreference::Auto => {
-            if matches!(ctx.target_class, ShipClass::DD | ShipClass::Merchant)
-                || ctx.target_belt_mm <= 25.0
+            if matches!(
+                ctx.target_class,
+                ShipClass::DD | ShipClass::Merchant | ShipClass::CV
+            ) || ctx.target_belt_mm <= 25.0
             {
                 return ShellType::HE;
             }
             let obliq = ctx.aspect_obliquity_cos.clamp(0.45, 1.0);
+            let (belt_mult, _) = armor_scheme_mults(ctx.target_armor_scheme);
             match evaluate_armor_zone(
                 gun,
                 ctx.range_hex,
-                ctx.target_belt_mm,
+                ctx.target_belt_mm * belt_mult,
                 ctx.target_deck_mm,
                 obliq,
             ) {
@@ -512,10 +524,7 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
         false,
     );
 
-    let (eff_belt_mult, eff_turret_mult) = match ctx.target_armor_scheme {
-        ArmorScheme::AllOrNothing => (1.08, 1.08),
-        ArmorScheme::Distributed => (0.95, 0.97),
-    };
+    let (eff_belt_mult, eff_turret_mult) = armor_scheme_mults(ctx.target_armor_scheme);
     let eff_belt_mm = ctx.target_belt_mm * eff_belt_mult;
     let eff_turret_mm = ctx.target_turret_mm * eff_turret_mult;
     let has_zone_turrets = match zone {
@@ -588,11 +597,15 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
             }
         }
         ShellType::AP => {
-            // Superstructure / unarmored hulls are prone to overpenetration by large AP shells
+            // Superstructure / unarmored hulls (including thin-skinned CVs) are prone to overpenetration by large AP shells
             let thin_target = zone == HullZone::Superstructure
                 || (matches!(zone, HullZone::Bow | HullZone::Stern)
                     && !(ctx.target_armor_scheme == ArmorScheme::Distributed
                         && gun.caliber_mm <= 155.0))
+                || matches!(
+                    ctx.target_class,
+                    ShipClass::DD | ShipClass::Merchant | ShipClass::CV
+                )
                 || ctx.target_belt_mm <= 25.0;
             let overpen_prob = if thin_target && gun.caliber_mm >= 203.0 {
                 0.72
@@ -627,15 +640,24 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
             let obliq = ctx.aspect_obliquity_cos.clamp(0.45, 1.0);
             let variance = 0.85 + rng.next_f64() * 0.35;
 
-            let (arm_zone, check_armor_mm) = match zone {
+            let (arm_zone, check_armor_mm, eff_horiz_mm, min_roof_angle) = match zone {
                 HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => {
-                    (evaluate_turret_zone(gun, ctx.range_hex, eff_turret_mm, obliq), eff_turret_mm)
+                    let roof_mm = (eff_turret_mm * 0.42).max(12.0);
+                    (
+                        evaluate_turret_zone(gun, ctx.range_hex, eff_turret_mm, obliq),
+                        eff_turret_mm,
+                        roof_mm,
+                        16.0,
+                    )
                 }
                 HullZone::ForeTurrets | HullZone::AftTurrets => {
                     let upper_belt = (eff_belt_mm * 0.55).max(15.0);
+                    let upper_deck = ctx.target_deck_mm * 0.65;
                     (
-                        evaluate_armor_zone(gun, ctx.range_hex, upper_belt, ctx.target_deck_mm * 0.65, obliq),
+                        evaluate_armor_zone(gun, ctx.range_hex, upper_belt, upper_deck, obliq),
                         upper_belt,
+                        upper_deck,
+                        12.0,
                     )
                 }
                 HullZone::Bow | HullZone::Stern => {
@@ -647,12 +669,21 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                     (
                         evaluate_armor_zone(gun, ctx.range_hex, end_belt, 18.0, obliq),
                         end_belt,
+                        18.0,
+                        12.0,
                     )
                 }
-                HullZone::Superstructure => (ArmorZoneResult::BeltPenetrated, 16.0),
+                HullZone::Superstructure => (
+                    ArmorZoneResult::BeltPenetrated,
+                    16.0,
+                    ctx.target_deck_mm.max(8.0),
+                    12.0,
+                ),
                 HullZone::MidshipsCitadel => (
                     evaluate_armor_zone(gun, ctx.range_hex, eff_belt_mm, ctx.target_deck_mm, obliq),
                     eff_belt_mm,
+                    ctx.target_deck_mm,
+                    12.0,
                 ),
             };
 
@@ -666,8 +697,8 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                         _ => b.belt_pen_mm,
                     };
                     let belt_ratio = pen_ref / eff_plate;
-                    let deck_ratio = if b.angle_of_fall_deg >= 12.0 {
-                        b.deck_pen_mm / ctx.target_deck_mm.max(8.0)
+                    let deck_ratio = if b.angle_of_fall_deg >= min_roof_angle {
+                        b.deck_pen_mm / eff_horiz_mm.max(8.0)
                     } else {
                         0.0
                     };
@@ -699,7 +730,7 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                                 };
                                 pen_ref / (check_armor_mm.max(10.0) / obliq)
                             }
-                            _ => b.deck_pen_mm / ctx.target_deck_mm.max(8.0),
+                            _ => b.deck_pen_mm / eff_horiz_mm.max(8.0),
                         };
                         let max_cit = if check_armor_mm <= 5.0 { 0.15 } else { 0.72 };
                         let conc_cit = if ctx.concentrated_fire { 0.08 } else { 0.0 };
@@ -816,18 +847,37 @@ pub fn resolve_shell(rng: &mut DeterministicRng, gun: &GunDef, ctx: &ShotContext
                 PenOutcome::CitadelPenetration => {
                     let crit = match zone {
                         HullZone::ForeTurrets | HullZone::AftTurrets if has_zone_turrets => {
-                            roll_turret_zone_crit(
-                                rng,
-                                ctx.target_flash_protection,
-                                ctx.target_anti_flash_upgrade,
-                                gun.is_heavy,
-                            )
+                            if ctx.target_class == ShipClass::CV {
+                                // Early CVs only carry small wing defense guns; no main magazine detonation here.
+                                if rng.chance(0.42) {
+                                    CritKind::TurretBurnout
+                                } else {
+                                    CritKind::StandardCitadel
+                                }
+                            } else {
+                                roll_turret_zone_crit(
+                                    rng,
+                                    ctx.target_flash_protection,
+                                    ctx.target_anti_flash_upgrade,
+                                    gun.is_heavy,
+                                )
+                            }
                         }
-                        HullZone::MidshipsCitadel => roll_midships_citadel_crit(
-                            rng,
-                            ctx.target_has_loaded_deck_torps,
-                            ctx.target_has_oxygen_torps,
-                        ),
+                        HullZone::MidshipsCitadel => {
+                            if ctx.target_class == ShipClass::CV
+                                && ctx.target_midships_burning
+                                && rng.chance(if gun.is_heavy { 0.045 } else { 0.02 })
+                            {
+                                // Hangar aviation-fuel/ordnance sympathetic detonation (1.0x baseline risk).
+                                CritKind::MagazineDetonation
+                            } else {
+                                roll_midships_citadel_crit(
+                                    rng,
+                                    ctx.target_has_loaded_deck_torps,
+                                    ctx.target_has_oxygen_torps,
+                                )
+                            }
+                        }
                         _ => CritKind::StandardCitadel,
                     };
                     let cit_mult = 1.0 + rng.next_f64() * 0.50;

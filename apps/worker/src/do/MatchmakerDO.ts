@@ -106,6 +106,10 @@ export class MatchmakerDO extends DurableObject<Env> {
         const mapId = mapPool[Math.floor(Math.random() * mapPool.length)];
         const roomId = `r_${randomId(8)}`;
         const roomStub = this.env.BATTLE_ROOM.get(this.env.BATTLE_ROOM.idFromName(roomId));
+        const randByte = new Uint8Array(1);
+        crypto.getRandomValues(randByte);
+        const sideA: 0 | 1 = (randByte[0] & 1) === 0 ? 0 : 1;
+        const sideB: 0 | 1 = sideA === 0 ? 1 : 0;
         await roomStub.fetch("https://do/init", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -126,7 +130,7 @@ export class MatchmakerDO extends DurableObject<Env> {
                 display_name: a.display_name,
                 is_guest: a.is_guest,
                 elo: a.elo,
-                side: 0,
+                side: sideA,
                 fleet: a.fleet,
               },
               {
@@ -134,7 +138,7 @@ export class MatchmakerDO extends DurableObject<Env> {
                 display_name: b.display_name,
                 is_guest: b.is_guest,
                 elo: b.elo,
-                side: 1,
+                side: sideB,
                 fleet: b.fleet,
               },
             ],
