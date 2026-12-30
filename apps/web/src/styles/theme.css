@@ -2821,11 +2821,11 @@ canvas {
 }
 
 .turn-wx-stage.is-opening {
-  animation: turn-wx-open-fade 2.7s ease-out forwards;
+  animation: turn-wx-open-fade 2s ease-out forwards;
 }
 
 .turn-wx-stage.is-transition {
-  animation: turn-wx-stage-morph 3.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: turn-wx-stage-morph 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .turn-wx-frame {
@@ -2905,7 +2905,7 @@ canvas {
   transform: skewX(-10deg);
   opacity: 0;
   pointer-events: none;
-  animation: turn-wx-ghost-flash 3.85s ease-out forwards;
+  animation: turn-wx-ghost-flash 2s ease-out forwards;
 }
 
 .turn-wx-trails {
@@ -2922,12 +2922,12 @@ canvas {
 
 .turn-wx-trails.right {
   left: calc(100% + 4px);
-  animation: turn-wx-trails-right 3.85s ease-out forwards;
+  animation: turn-wx-trails-right 2s ease-out forwards;
 }
 
 .turn-wx-trails.left {
   right: calc(100% + 4px);
-  animation: turn-wx-trails-left 3.85s ease-out forwards;
+  animation: turn-wx-trails-left 2s ease-out forwards;
 }
 
 .turn-wx-trails .trail {
@@ -2963,7 +2963,7 @@ canvas {
   opacity: 0;
   pointer-events: none;
   filter: drop-shadow(0 0 6px rgba(245, 158, 11, 0.85));
-  animation: turn-wx-spark-flare 3.85s ease-out forwards;
+  animation: turn-wx-spark-flare 2s ease-out forwards;
 }
 
 .turn-wx-content {
@@ -2994,11 +2994,11 @@ canvas {
 }
 
 .turn-wx-slot.prev {
-  animation: turn-wx-slot-prev 3.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: turn-wx-slot-prev 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .turn-wx-slot.curr {
-  animation: turn-wx-slot-curr 3.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  animation: turn-wx-slot-curr 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 .turn-wx-arrow-wrap {
@@ -3010,7 +3010,7 @@ canvas {
   align-items: center;
   justify-content: center;
   pointer-events: none;
-  animation: turn-wx-arrow 3.85s ease-in-out forwards;
+  animation: turn-wx-arrow 2s ease-in-out forwards;
 }
 
 .turn-wx-pixel-arrow {

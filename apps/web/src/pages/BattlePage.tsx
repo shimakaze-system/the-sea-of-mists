@@ -822,7 +822,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
     const transition = buildTurnWeatherTransition(prevSnap, currSnap, turnBannerNonceRef.current);
     setTurnWeatherBanner(transition);
-    const durationMs = prevSnap ? 3900 : 2750;
+    const durationMs = 2050;
     const tid = window.setTimeout(() => {
       setTurnWeatherBanner((cur) => (cur && cur.nonce === transition.nonce ? null : cur));
     }, durationMs);
