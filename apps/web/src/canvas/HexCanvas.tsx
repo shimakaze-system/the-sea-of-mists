@@ -252,7 +252,7 @@ export interface HexCanvasProps {
   selectedShipId: number | null;
   inspectedEnemyId?: number | null;
   targetShipId?: number | null;
-  plannedTargetsByShip?: Record<number, { primary: number | null; secondary: number | null }>;
+  plannedTargetsByShip?: Record<number, { primary: number | null }>;
   plannedSecondaryTargetsByShip?: Record<number, { stance: SecondaryStance; priorityTarget: number | null }>;
   targetLockLabel?: string;
   secondaryLockLabel?: string;
@@ -3161,13 +3161,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
     if (selectedShip && interactionMode !== "torpedo" && interactionMode !== "interrupt_torpedo") {
       const planned = plannedTargetsByShip?.[selectedShip.id];
       const effPrimary = planned ? planned.primary : selectedShip.primary_target;
-      const effSecondary = planned ? planned.secondary : selectedShip.secondary_target;
-      if (effSecondary && effSecondary !== effPrimary) {
-        const secTgt = findVisibleShipPos(effSecondary);
-        if (secTgt) {
-          drawAttackSightline(selectedShip.pos, secTgt.pos, "rgba(255, 204, 102, 0.72)", true);
-        }
-      }
       if (effPrimary) {
         const priTgt = findVisibleShipPos(effPrimary);
         if (priTgt) {

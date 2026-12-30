@@ -207,16 +207,28 @@ pub fn compute_ballistics_json(
     belt_mm: f64,
     deck_mm: f64,
     turret_mm: f64,
+    armor_scheme: Option<String>,
 ) -> Result<String, JsValue> {
     let reg = load_reg()?;
     let gun = reg.gun(gun_id).map_err(to_js_err)?;
-    let eff_turret = if turret_mm > 0.0 { turret_mm } else { belt_mm * 0.9 };
-    let iz = compute_immunity_zone(gun, belt_mm, deck_mm);
+    let (belt_mult, turret_mult) = match armor_scheme.as_deref() {
+        Some("AllOrNothing") => som_core::combat::armor_scheme_mults(
+            som_core::refit::ArmorScheme::AllOrNothing,
+        ),
+        Some("Distributed") => som_core::combat::armor_scheme_mults(
+            som_core::refit::ArmorScheme::Distributed,
+        ),
+        _ => (1.0, 1.0),
+    };
+    let eff_belt = belt_mm * belt_mult;
+    let raw_turret = if turret_mm > 0.0 { turret_mm } else { belt_mm * 0.9 };
+    let eff_turret = raw_turret * turret_mult;
+    let iz = compute_immunity_zone(gun, eff_belt, deck_mm);
     let turret_iz = som_core::ballistics::compute_turret_immunity_zone(gun, eff_turret);
     let mut rows = Vec::new();
     for r in (2..=gun.max_range_hex).step_by(2) {
         let b = compute_ballistics(gun, r);
-        let z = match evaluate_armor_zone(gun, r, belt_mm, deck_mm, 0.94) {
+        let z = match evaluate_armor_zone(gun, r, eff_belt, deck_mm, 0.94) {
             ArmorZoneResult::BeltPenetrated => "belt_pen",
             ArmorZoneResult::DeckPenetrated => "deck_pen",
             ArmorZoneResult::Immune => "immune",
@@ -239,7 +251,8 @@ pub fn compute_ballistics_json(
         "gun_id": gun_id,
         "belt_mm": belt_mm,
         "deck_mm": deck_mm,
-        "turret_mm": eff_turret,
+        "turret_mm": raw_turret,
+        "armor_scheme": armor_scheme,
         "immunity_zone": iz,
         "turret_immunity_zone": turret_iz,
         "rows": rows,

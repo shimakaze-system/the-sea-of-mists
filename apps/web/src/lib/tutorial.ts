@@ -173,8 +173,7 @@ export function evaluateTutorialProgress(
   const hasGunneryOrder = orders.some(
     (o) =>
       (o.primary_target !== undefined && o.primary_target !== null) ||
-      (o.shell_pref !== undefined && o.shell_pref !== null) ||
-      (o.salvo_mode !== undefined && o.salvo_mode !== null),
+      (o.shell_pref !== undefined && o.shell_pref !== null),
   );
   const hasSecondaryOrder = orders.some(
     (o) =>

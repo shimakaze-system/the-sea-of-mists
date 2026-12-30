@@ -65,16 +65,21 @@ describe("Ch.02 anti-leak view and room-state masking", () => {
     const activeForAlice = buildMaskedMemberStates(members, "alice", "active");
     expect(activeForAlice[0].fleet_tp).toBe(985);
     expect(activeForAlice[0].submitted_this_phase).toBe(true);
+    expect(activeForAlice[0].side).toBe(0);
     expect(activeForAlice[1].fleet_tp).toBe(0);
     expect(activeForAlice[1].submitted_this_phase).toBe(false);
     expect(activeForAlice[1].fleet_valid).toBe(true);
+    expect(activeForAlice[1].side).toBe(1);
 
     const waitingForBob = buildMaskedMemberStates(members, "bob", "waiting");
     expect(waitingForBob[0].fleet_tp).toBe(0);
+    expect(waitingForBob[0].side).toBeNull();
     expect(waitingForBob[1].fleet_tp).toBe(960);
+    expect(waitingForBob[1].side).toBeNull();
 
     const finishedForAlice = buildMaskedMemberStates(members, "alice", "finished");
     expect(finishedForAlice[1].fleet_tp).toBe(960);
     expect(finishedForAlice[1].submitted_this_phase).toBe(false);
+    expect(finishedForAlice[1].side).toBe(1);
   });
 });

@@ -255,6 +255,9 @@ export const en: TranslationDict = {
   syncMaskTitle: "Synchronizing…",
   syncMaskDesc: "Calibrating mist observations and ballistic telemetry. Please wait.",
   interruptTitle: "Tactical Interrupt",
+  interruptPreGunneryTag: "Pre-Gunnery",
+  interruptPostGunneryTag: "Post-Gunnery",
+  randomSidePending: "Random Side",
   interruptClickShipHint: "Click a friendly ship on the map to issue emergency orders",
   interruptQueuedLabel: "Queued",
   interruptNoOrders: "No emergency orders queued",
@@ -918,8 +921,8 @@ export const en: TranslationDict = {
     },
     gunnery: {
       title: "Main Battery, Ballistics & Immunity Zone",
-      body: "Hover an enemy while a friendly ship is selected to see range and hit chance. AP penetrates belt/citadel; HE starts fires. Half-salvo staggers pulses to build straddle bonuses.",
-      task: "Lock a primary target or change shell preference / salvo mode.",
+      body: "Hover an enemy while a friendly ship is selected to see range and hit chance. AP penetrates belt/citadel; HE starts fires. Sustained fire on the same target builds straddle bonuses.",
+      task: "Lock a primary target or change shell preference.",
     },
     secondary: {
       title: "Secondary Battery Stances",

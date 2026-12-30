@@ -517,6 +517,48 @@ pub fn validate_campaign_fleet(
         }
     }
 
+    let check_new_hull_rules = |cfg: &ShipBlueprintConfig| -> Result<(), CampaignValidationError> {
+        let hull = reg.hulls.get(&cfg.hull_id).ok_or_else(|| {
+            CampaignValidationError::Refit(RefitError::UnknownHull(cfg.hull_id.clone()))
+        })?;
+        if !rules.allowed_new_hulls.is_empty()
+            && !rules.allowed_new_hulls.iter().any(|h| h == &hull.id)
+        {
+            return Err(CampaignValidationError::NewShipHullForbidden {
+                ship: cfg.name.clone(),
+                hull_id: hull.id.clone(),
+            });
+        }
+        if !rules.allowed_new_classes.is_empty()
+            && !rules.allowed_new_classes.contains(&hull.ship_class)
+        {
+            return Err(CampaignValidationError::NewShipClassForbidden {
+                ship: cfg.name.clone(),
+                class: hull.ship_class,
+            });
+        }
+        if !rules.allowed_new_nations.is_empty()
+            && !rules
+                .allowed_new_nations
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&hull.nation))
+        {
+            return Err(CampaignValidationError::NewShipNationForbidden {
+                ship: cfg.name.clone(),
+                nation: hull.nation.clone(),
+            });
+        }
+        Ok(())
+    };
+
+    for (cfg, slot_opt) in &entries {
+        if let Some(slot) = slot_opt {
+            if rules.allow_change_initial_hull && cfg.hull_id != slot.blueprint.hull_id {
+                check_new_hull_rules(cfg)?;
+            }
+        }
+    }
+
     if !added_ships.is_empty() {
         if !rules.allow_add_ships {
             return Err(CampaignValidationError::AddShipForbidden {
@@ -532,36 +574,7 @@ pub fn validate_campaign_fleet(
             }
         }
         for cfg in &added_ships {
-            let hull = reg.hulls.get(&cfg.hull_id).ok_or_else(|| {
-                CampaignValidationError::Refit(RefitError::UnknownHull(cfg.hull_id.clone()))
-            })?;
-            if !rules.allowed_new_hulls.is_empty()
-                && !rules.allowed_new_hulls.iter().any(|h| h == &hull.id)
-            {
-                return Err(CampaignValidationError::NewShipHullForbidden {
-                    ship: cfg.name.clone(),
-                    hull_id: hull.id.clone(),
-                });
-            }
-            if !rules.allowed_new_classes.is_empty()
-                && !rules.allowed_new_classes.contains(&hull.ship_class)
-            {
-                return Err(CampaignValidationError::NewShipClassForbidden {
-                    ship: cfg.name.clone(),
-                    class: hull.ship_class,
-                });
-            }
-            if !rules.allowed_new_nations.is_empty()
-                && !rules
-                    .allowed_new_nations
-                    .iter()
-                    .any(|n| n.eq_ignore_ascii_case(&hull.nation))
-            {
-                return Err(CampaignValidationError::NewShipNationForbidden {
-                    ship: cfg.name.clone(),
-                    nation: hull.nation.clone(),
-                });
-            }
+            check_new_hull_rules(cfg)?;
         }
     }
 

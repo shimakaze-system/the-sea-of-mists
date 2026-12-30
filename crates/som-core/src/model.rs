@@ -2,13 +2,13 @@
 //! and strictly isolated PvP Fog-of-War projection (`PlayerView`).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
 use crate::combat::{CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ZoneAppearance};
 use crate::data::{ScenarioMode, ShipClass, TimeOfDay, WeatherKind};
 use crate::gunnery::{
-    MainTurretState, SalvoMode, SecondaryBatteryState, SecondaryStance, TurretStatus,
+    MainTurretState, SecondaryBatteryState, SecondaryStance, TurretStatus,
     TurretTrainedSide,
 };
 use crate::hex::{DepthLayer, Dir12, Facing, Hex};
@@ -177,10 +177,11 @@ pub struct ShipState {
 
     // Gunnery & C2 state
     pub primary_target: Option<u32>,
-    pub secondary_target: Option<u32>,
     pub straddle_target: Option<u32>,
     pub straddle_bonus: f64,
     pub straddled_this_turn: bool,
+    #[serde(default)]
+    pub unseen_turn_pending_halve: [bool; 2],
     pub gun_reload_cooldown: u8,
     pub shell_pref: ShellPreference,
     pub fired_recently: bool,
@@ -189,8 +190,6 @@ pub struct ShipState {
     pub last_fired_target: Option<u32>,
     #[serde(default)]
     pub main_turrets: Vec<MainTurretState>,
-    #[serde(default)]
-    pub salvo_mode: SalvoMode,
     #[serde(default)]
     pub secondary_battery: SecondaryBatteryState,
     #[serde(default)]
@@ -201,7 +200,6 @@ pub struct ShipState {
     pub last_secondary_targets: Vec<u32>,
     #[serde(default)]
     pub cease_fire_active: bool,
-    pub follow_leader_id: Option<u32>,
 
     // Consumables & aviation
     pub torpedo_salvos_left: u8,
@@ -356,23 +354,21 @@ impl ShipState {
             turned_this_planning: false,
             turned_sharply_this_turn: false,
             primary_target: None,
-            secondary_target: None,
             straddle_target: None,
             straddle_bonus: 0.0,
             straddled_this_turn: false,
+            unseen_turn_pending_halve: [false; 2],
             gun_reload_cooldown: 0,
             shell_pref: ShellPreference::Auto,
             fired_recently: false,
             fired_flash_pulses: 0,
             last_fired_target: None,
             main_turrets,
-            salvo_mode: SalvoMode::FullSalvo,
             secondary_battery,
             secondary_stance: SecondaryStance::Auto,
             secondary_priority_target: None,
             last_secondary_targets: Vec::new(),
             cease_fire_active: false,
-            follow_leader_id: None,
             torpedo_salvos_left,
             torpedo_reload_progress: 0,
             deck_reload_used: false,
@@ -519,21 +515,28 @@ impl ShipState {
     pub fn extinguish_fire_zones(&mut self, count: u8, _prioritize_magazines: bool) {
         self.reconcile_fire_state();
         let mut order: Vec<usize> = Vec::with_capacity(4);
-        // Gunships always prioritize turret/magazine zones to avoid end-of-turn detonation;
-        // carriers without main turrets extinguish flight-deck zones (Midships/Superstructure) first.
-        if self.has_fore_turrets() {
+        // Carriers always prioritize flight-deck zones (Midships/Superstructure) even with wing defense mounts;
+        // gunships prioritize turret/magazine zones (Fore/Aft) to reduce detonation risk.
+        if self.design.hull.ship_class == ShipClass::CV {
+            order.push(FireZone::Midships.index());
+            order.push(FireZone::Superstructure.index());
             order.push(FireZone::Fore.index());
-        }
-        if self.has_aft_turrets() {
             order.push(FireZone::Aft.index());
-        }
-        order.push(FireZone::Midships.index());
-        order.push(FireZone::Superstructure.index());
-        if !order.contains(&FireZone::Fore.index()) {
-            order.push(FireZone::Fore.index());
-        }
-        if !order.contains(&FireZone::Aft.index()) {
-            order.push(FireZone::Aft.index());
+        } else {
+            if self.has_fore_turrets() {
+                order.push(FireZone::Fore.index());
+            }
+            if self.has_aft_turrets() {
+                order.push(FireZone::Aft.index());
+            }
+            order.push(FireZone::Midships.index());
+            order.push(FireZone::Superstructure.index());
+            if !order.contains(&FireZone::Fore.index()) {
+                order.push(FireZone::Fore.index());
+            }
+            if !order.contains(&FireZone::Aft.index()) {
+                order.push(FireZone::Aft.index());
+            }
         }
         let mut remaining = count;
         for idx in order {
@@ -631,8 +634,18 @@ impl ShipState {
         ]
     }
 
+    pub fn all_propulsion_destroyed(&self) -> bool {
+        self.boiler_rooms_destroyed >= 3
+    }
+
+    pub fn catapult_destroyed(&self) -> bool {
+        self.design.floatplanes > 0
+            && self.design.hull.ship_class != ShipClass::CV
+            && self.zone_hp[HullZone::Superstructure.index()] <= 25.0
+    }
+
     pub fn effective_max_speed(&self) -> u8 {
-        if self.has_severe_fire() {
+        if self.has_severe_fire() || self.all_propulsion_destroyed() {
             return 0;
         }
         let buoy_ratio = self.buoyancy / self.max_buoyancy.max(1.0);
@@ -758,16 +771,8 @@ pub struct ShipOrder {
     /// Explicitly hold fire / clear `primary_target` during Planning (Ch. 05 L14).
     #[serde(default)]
     pub cease_fire: bool,
-    /// Optional secondary target fallback if `primary_target` is dead/unspotted/out of range.
-    #[serde(default)]
-    pub secondary_target: Option<u32>,
-    /// Explicitly clear `secondary_target` fallback.
-    #[serde(default)]
-    pub clear_secondary_target: bool,
     #[serde(default)]
     pub shell_pref: Option<ShellPreference>,
-    #[serde(default)]
-    pub salvo_mode: Option<SalvoMode>,
     #[serde(default)]
     pub secondary_stance: Option<SecondaryStance>,
     #[serde(default)]
@@ -781,8 +786,6 @@ pub struct ShipOrder {
     pub launch_torpedoes: Vec<TorpedoLaunchOrder>,
     #[serde(default)]
     pub emit_smoke: Option<bool>,
-    #[serde(default)]
-    pub follow_leader_id: Option<Option<u32>>,
     #[serde(default)]
     pub dc_priority: Option<DcPriority>,
     #[serde(default)]
@@ -811,17 +814,13 @@ impl ShipOrder {
             primary_target: None,
             clear_primary_target: false,
             cease_fire: false,
-            secondary_target: None,
-            clear_secondary_target: false,
             shell_pref: None,
-            salvo_mode: None,
             secondary_stance: None,
             secondary_priority_target: None,
             clear_secondary_priority_target: false,
             launch_torpedo: None,
             launch_torpedoes: Vec::new(),
             emit_smoke: None,
-            follow_leader_id: None,
             dc_priority: None,
             launch_air: None,
             launch_air_missions: Vec::new(),
@@ -875,7 +874,6 @@ pub struct TurnOrders {
 pub enum EmergencyAction {
     Turn(TurnCmd),
     ChangeTelegraph(Telegraph),
-    PopSmoke,
     ShiftFire(Option<u32>),
     EmergencyTorpedo {
         dir: Dir12,
@@ -1303,7 +1301,9 @@ pub struct BattleState {
     pub scheduled_torpedoes: Vec<ScheduledTorpedo>,
     pub flights: Vec<AirFlight>,
     #[serde(default)]
-    pub aa_engaged_broadsides: BTreeMap<u32, [u8; 2]>,
+    pub turn_capital_targets: BTreeMap<u32, BTreeSet<u32>>,
+    #[serde(default)]
+    pub new_spotted_this_turn: [BTreeSet<u32>; 2],
     pub intel: [BTreeMap<u32, DetectionTier>; 2],
     pub last_interrupt_triggers: [Vec<InterruptTrigger>; 2],
     pub next_entity_id: u32,
@@ -1495,6 +1495,8 @@ pub struct PlayerView {
     #[serde(default)]
     pub searchlight_beams: Vec<SearchlightBeamView>,
     pub interrupt_pending_for_me: bool,
+    #[serde(default)]
+    pub interrupt_post_gunnery: bool,
     pub my_interrupt_triggers: Vec<InterruptTrigger>,
     pub events: Vec<PulseEvent>,
     pub finished: Option<(Option<usize>, String)>,

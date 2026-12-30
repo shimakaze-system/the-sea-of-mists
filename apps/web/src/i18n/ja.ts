@@ -255,6 +255,9 @@ export const ja: TranslationDict = {
   syncMaskTitle: "戦術同期中…",
   syncMaskDesc: "海霧観測と弾道計算データを同期しています。",
   interruptTitle: "緊急割込発生",
+  interruptPreGunneryTag: "砲撃前",
+  interruptPostGunneryTag: "砲撃後",
+  randomSidePending: "ランダム配属",
   interruptClickShipHint: "海図上の味方艦をクリックして緊急命令を入力",
   interruptQueuedLabel: "設定済",
   interruptNoOrders: "緊急命令は未設定",
@@ -918,8 +921,8 @@ export const ja: TranslationDict = {
     },
     gunnery: {
       title: "主砲射撃・弾道・免疫帯",
-      body: "味方艦選択中に敵艦へホバーすると距離と命中率が表示されます。APは装甲帯／バイタル、HEは火災向け。半斉射は夾叉ボーナスを高めます。",
-      task: "主砲目標を指定するか、弾種／斉射モードを変更してください。",
+      body: "味方艦選択中に敵艦へホバーすると距離と命中率が表示されます。APは装甲帯／バイタル、HEは火災向け。同一目標への継続射撃で夾叉ボーナスが蓄積します。",
+      task: "主砲目標を指定するか、弾種を変更してください。",
     },
     secondary: {
       title: "副砲交戦モード",

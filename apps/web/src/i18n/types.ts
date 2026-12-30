@@ -229,6 +229,9 @@ export interface TranslationDict {
   syncMaskTitle: string;
   syncMaskDesc: string;
   interruptTitle: string;
+  interruptPreGunneryTag: string;
+  interruptPostGunneryTag: string;
+  randomSidePending: string;
   interruptClickShipHint: string;
   interruptQueuedLabel: string;
   interruptNoOrders: string;

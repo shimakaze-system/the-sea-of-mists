@@ -429,6 +429,10 @@ fn nation_heavy_secondary(nation: &str) -> &'static str {
     }
 }
 
+pub fn is_heavy_secondary_redundant(hull: &HullDef) -> bool {
+    hull.secondary_gun_id == nation_heavy_secondary(&hull.nation) && hull.secondary_barrels >= 8
+}
+
 fn nation_dp_secondary(nation: &str) -> &'static str {
     match nation {
         "RN" => "gun_114_rn_dp",
@@ -674,6 +678,12 @@ pub fn validate_ship_design(
                 return Err(RefitError::InvalidSubsystemForHull {
                     ship: cfg.name.clone(),
                     subsystem: "secondary_heavy",
+                });
+            }
+            if is_heavy_secondary_redundant(&stock_hull) {
+                return Err(RefitError::InvalidSubsystemForHull {
+                    ship: cfg.name.clone(),
+                    subsystem: "secondary_heavy_redundant",
                 });
             }
             let gid = nation_heavy_secondary(&stock_hull.nation);

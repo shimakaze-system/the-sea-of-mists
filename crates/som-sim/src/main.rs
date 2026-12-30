@@ -156,13 +156,7 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
     };
     let pulses_per_turn = (1u8..=6)
         .filter(|&p| {
-            som_core::gunnery::main_firing_group_for_pulse(
-                gun.caliber_mm,
-                som_core::gunnery::SalvoMode::FullSalvo,
-                att.main_turrets.len(),
-                p,
-            )
-            .is_some()
+            som_core::gunnery::main_firing_group_for_pulse(gun.caliber_mm, p).is_some()
         })
         .count() as u32;
     let flash_prot = def.default_flash_protection;
@@ -216,6 +210,7 @@ fn run_monte_carlo(reg: &DataRegistry, args: &[String], as_json: bool) {
                 shell_pref: ShellPreference::Auto,
                 concentrated_fire: false,
                 target_illuminated: false,
+                target_midships_burning: false,
             };
 
             let mut det_now = false;

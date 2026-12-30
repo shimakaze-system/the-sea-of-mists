@@ -255,6 +255,9 @@ export const zhTW: TranslationDict = {
   syncMaskTitle: "戰術同步中…",
   syncMaskDesc: "正在校準海霧觀測與彈道解算資料，請稍候。",
   interruptTitle: "突發戰況 · 緊急中斷",
+  interruptPreGunneryTag: "炮擊前",
+  interruptPostGunneryTag: "炮擊後",
+  randomSidePending: "隨機分配",
   interruptClickShipHint: "點擊海圖上的我方艦艇以下達緊急指令",
   interruptQueuedLabel: "已排程",
   interruptNoOrders: "尚未指定緊急指令",
@@ -918,8 +921,8 @@ export const zhTW: TranslationDict = {
     },
     gunnery: {
       title: "主砲射控與免疫區",
-      body: "選中己方艦後滑鼠懸停敵艦可查看距離與命中率。AP 彈適合穿透裝甲帶／核心區，HE 彈可引發火災。半齊射可錯開脈衝提高跨射修正。",
-      task: "鎖定主砲目標，或調整彈種偏好／齊射模式。",
+      body: "選中己方艦後滑鼠懸停敵艦可查看距離與命中率。AP 彈適合穿透裝甲帶／核心區，HE 彈可引發火災。連續鎖定同一目標可累積跨射修正。",
+      task: "鎖定主砲目標，或調整彈種偏好。",
     },
     secondary: {
       title: "副砲接戰姿態",
