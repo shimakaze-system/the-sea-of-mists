@@ -520,7 +520,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                 >
                   {campaignValidation.ok ? dict.fleetValidBadge : dict.fleetInvalidBadge}
                 </span>
-                <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                <span className="mono" style={{ fontSize: 13 }}>
                   {dict.tpUsedLabel}: {campaignValidation.total_tp ?? "—"} /{" "}
                   {selectedStage.blue_tp_budget} TP
                 </span>
