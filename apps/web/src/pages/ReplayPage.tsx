@@ -141,7 +141,8 @@ export const ReplayPage: React.FC<ReplayPageProps> = ({ dict, evaTheme = "modern
             </span>
           </div>
           <div style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "#E2E8F0", marginBottom: 3 }}>
-            {dict.aircraftTooltipMeta.missionLabel}: {ctx.missionTag} · {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
+            {ctx.missionTag ? `${dict.aircraftTooltipMeta.missionLabel}: ${ctx.missionTag} · ` : ""}
+            {dict.aircraftTooltipMeta.strengthLabel}: {ctx.strength}/{ctx.maxStrength}
             {ctx.enduranceTurns !== undefined ? ` · ${dict.aircraftTooltipMeta.enduranceLabel}: ${ctx.enduranceTurns}T` : ""}
           </div>
           <div style={{ fontSize: 10.5, color: "#CBD5E1" }}>{dict.aircraftTypeEffects[typeKey]}</div>

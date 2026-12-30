@@ -1503,6 +1503,7 @@ mod tests {
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![target_pos],
+                spotted_trail: Default::default(),
                 tested_ships: vec![],
             });
         }
@@ -1581,6 +1582,7 @@ mod tests {
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![obs_pos.step(Facing::new(0))],
+                spotted_trail: Default::default(),
                 tested_ships: vec![],
             });
         }
@@ -2287,11 +2289,12 @@ mod tests {
             .view_for(0)
             .events
             .into_iter()
-            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == mn_dd2_id))
+            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { ship_id: 0, .. })))
             .expect("attacker should still hear blind torpedo sinking");
         assert!(matches!(
             att_ev.payload,
             Some(LogEventPayload::ShipSunk {
+                ship_id: 0,
                 ship_class: None,
                 ..
             })
@@ -4050,6 +4053,7 @@ hull_id = "dd_raubtier"
             is_wall: false,
             spotted_by: [false; 2],
             trail: vec![dd_pos],
+            spotted_trail: Default::default(),
             tested_ships: Vec::new(),
             active: true,
         };
@@ -4554,5 +4558,386 @@ hull_id = "dd_raubtier"
         );
         assert!(p_illum_rain > p_dark_rain, "illumination must remove Night darkness penalty");
         assert!((p_illum_rain - p_day_rain).abs() < 1e-9, "illumination must match Day+Rain accuracy");
+    }
+
+    #[test]
+    fn fow_audit_prevents_aircraft_torpedo_starshell_and_log_id_leaks() {
+        use crate::aviation::{AirFlight, AirKind, AirMission};
+        use crate::combat::ShellType;
+        use crate::hex::{DepthLayer, Dir12};
+        use crate::model::{CpChangeReason, StarShellZone};
+        use crate::spotting::DetectionTier;
+        use crate::torpedo::{TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode};
+
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new_with_budgets(
+            reg,
+            "meeting",
+            &km_raider_squadron_fleet(),
+            &mn_force_de_raid_fleet(),
+            600,
+            600,
+            4242,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Night;
+
+        let blue_ship_id = eng.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+        let blue_pos = eng.state.ships.iter().find(|s| s.side == 0).unwrap().pos;
+        let red_flag_idx = eng
+            .state
+            .ships
+            .iter()
+            .position(|s| s.side == 1 && s.is_flagship)
+            .unwrap();
+        let red_flag_id = eng.state.ships[red_flag_idx].id;
+        let red_pos = eng.state.ships[red_flag_idx].pos;
+        // Move red flagship far from blue so night distance prevents accidental spotting
+        eng.state.ships[red_flag_idx].pos = Hex::new(blue_pos.q + 28, blue_pos.r);
+        let far_red_pos = eng.state.ships[red_flag_idx].pos;
+        eng.state.intel[0].insert(red_flag_id, DetectionTier::Undetected);
+        eng.state.intel[1].insert(blue_ship_id, DetectionTier::Undetected);
+        eng.state.sides[0].spotted_ships_ever.insert(red_flag_id, true);
+
+        // 1. Enemy aircraft JSON must never expose mission_tag or target metadata
+        eng.state.flights.push(AirFlight {
+            id: 5001,
+            owner_side: 1,
+            home_ship_id: red_flag_id,
+            is_floatplane: true,
+            kind: AirKind::Recon,
+            pos: Hex::new(blue_pos.q + 2, blue_pos.r),
+            last_known_dest: blue_pos,
+            speed_hex_per_turn: 6,
+            recon_radius: 4,
+            endurance_turns: 3,
+            mission: AirMission::ArtillerySpotting {
+                target_ship_id: blue_ship_id,
+                spot_for_ship_id: Some(red_flag_id),
+            },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+
+        // 2. Friendly torpedo hides enemy spotted_by & tested_ships; enemy torpedo trail hides launch origin
+        eng.state.torpedoes.push(TorpedoSpread {
+            id: 6001,
+            salvo_id: 6000,
+            owner_side: 0,
+            source_ship_id: blue_ship_id,
+            pos: Hex::new(blue_pos.q + 1, blue_pos.r),
+            dir: Dir12(2),
+            step_parity: 0,
+            depth_layer: DepthLayer::Shallow,
+            mode: TorpedoSpreadMode::Narrow,
+            speed_setting: TorpedoSpeedSetting::Standard,
+            speed_hex_per_turn: 4,
+            range_remaining: 10,
+            distance_traveled: 2,
+            armed: true,
+            count: 1,
+            damage_structure: 100.0,
+            damage_buoyancy: 100.0,
+            crit_chance: 0.1,
+            is_wall: false,
+            spotted_by: [true, true],
+            active: true,
+            trail: vec![blue_pos, Hex::new(blue_pos.q + 1, blue_pos.r)],
+            spotted_trail: [
+                vec![blue_pos, Hex::new(blue_pos.q + 1, blue_pos.r)],
+                vec![Hex::new(blue_pos.q + 1, blue_pos.r)],
+            ],
+            tested_ships: vec![red_flag_id],
+        });
+        let launch_origin = Hex::new(blue_pos.q + 6, blue_pos.r);
+        let spotted_hex = Hex::new(blue_pos.q + 2, blue_pos.r);
+        eng.state.torpedoes.push(TorpedoSpread {
+            id: 6002,
+            salvo_id: 6003,
+            owner_side: 1,
+            source_ship_id: red_flag_id,
+            pos: spotted_hex,
+            dir: Dir12(8),
+            step_parity: 0,
+            depth_layer: DepthLayer::Shallow,
+            mode: TorpedoSpreadMode::Narrow,
+            speed_setting: TorpedoSpeedSetting::Standard,
+            speed_hex_per_turn: 4,
+            range_remaining: 6,
+            distance_traveled: 4,
+            armed: true,
+            count: 1,
+            damage_structure: 100.0,
+            damage_buoyancy: 100.0,
+            crit_chance: 0.1,
+            is_wall: false,
+            spotted_by: [true, true],
+            active: true,
+            trail: vec![launch_origin, Hex::new(blue_pos.q + 4, blue_pos.r), spotted_hex],
+            spotted_trail: [vec![spotted_hex], vec![launch_origin, spotted_hex]],
+            tested_ships: vec![],
+        });
+
+        // 3. Friendly sunk_spotted_by_enemy must be masked
+        let blue_idx = eng.state.ships.iter().position(|s| s.id == blue_ship_id).unwrap();
+        eng.state.ships[blue_idx].sunk_spotted_by_enemy = true;
+
+        // 4. Distant enemy star shell zone & StarShell log must be hidden from blue
+        eng.state.star_shell_zones.push(StarShellZone {
+            id: 7001,
+            owner_side: 1,
+            center: far_red_pos,
+            radius: 3,
+            turns_left: 2,
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 1,
+            kind: "star_shell".into(),
+            message: "secret flare".into(),
+            ship_id: Some(red_flag_id),
+            target_id: None,
+            detail: String::new(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::StarShell {
+                ship_id: red_flag_id,
+                radius: 3,
+            }),
+        });
+
+        // 5. Unspotted GunSalvo, TorpedoDud, TorpedoHit, AirShotDownByAa, MagazineDetonation, ShipSunk
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "gun_salvo".into(),
+            message: "boom".into(),
+            ship_id: Some(red_flag_id),
+            target_id: Some(blue_ship_id),
+            detail: "main".into(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::GunSalvo {
+                attacker_id: red_flag_id,
+                target_id: blue_ship_id,
+                attacker_pos: None,
+                target_pos: blue_pos,
+                shots: 4,
+                hits: 1,
+                is_secondary: false,
+                caliber_mm: 0,
+                shell_type: Some(ShellType::AP),
+                citadels: 0,
+                bounces: 0,
+                overpens: 0,
+            }),
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "torpedo_dud".into(),
+            message: "dud".into(),
+            ship_id: Some(6000),
+            target_id: Some(red_flag_id),
+            detail: String::new(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::TorpedoDud {
+                spread_id: 6000,
+                target_ship_id: red_flag_id,
+                friendly_fire: false,
+            }),
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "torpedo_hit".into(),
+            message: "hit".into(),
+            ship_id: Some(6000),
+            target_id: Some(red_flag_id),
+            detail: String::new(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::TorpedoHit {
+                spread_id: 6000,
+                target_ship_id: red_flag_id,
+                hits: 1,
+                friendly_fire: false,
+            }),
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "air_shot_down_by_aa".into(),
+            message: "aa".into(),
+            ship_id: Some(5001),
+            target_id: Some(red_flag_id),
+            detail: String::new(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::AirShotDownByAa {
+                flight_id: 5001,
+                target_ship_id: red_flag_id,
+                is_floatplane: true,
+            }),
+        });
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 2,
+            kind: "magazine_detonation".into(),
+            message: "mag".into(),
+            ship_id: Some(red_flag_id),
+            target_id: Some(red_flag_id),
+            detail: "hood_event".into(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::MagazineDetonation {
+                ship_id: red_flag_id,
+                ship_name: "SecretFlag".into(),
+                attacker_id: Some(red_flag_id),
+                from_fire: false,
+            }),
+        });
+        // Ship was previously spotted (spotted_ships_ever == true) but NOT spotted at sinking
+        eng.state.ships[red_flag_idx].alive = false;
+        eng.state.ships[red_flag_idx].sunk_spotted_by_enemy = false;
+        eng.state.events.push(PulseEvent {
+            turn: 1,
+            pulse: 3,
+            kind: "ship_sunk".into(),
+            message: "sunk".into(),
+            ship_id: Some(red_flag_id),
+            target_id: Some(red_flag_id),
+            detail: "torpedo".into(),
+            visible_to_side: None,
+            payload: Some(LogEventPayload::ShipSunk {
+                ship_id: red_flag_id,
+                ship_class: Some(ShipClass::CA),
+                cause: "torpedo".into(),
+            }),
+        });
+
+        let v0 = eng.view_for(0);
+        // 1. Flight view omits mission_tag
+        assert_eq!(v0.spotted_enemy_flights.len(), 1);
+        let fl_json = serde_json::to_string(&v0.spotted_enemy_flights[0]).unwrap();
+        assert!(!fl_json.contains("mission_tag"), "flight JSON must not leak mission_tag: {fl_json}");
+        assert!(!fl_json.contains("SPOT"), "flight JSON must not leak mission tag value: {fl_json}");
+
+        // 2. Friendly torpedo hides enemy spotted_by & tested_ships; enemy torpedo trail hides launch origin
+        let ft = v0.friendly_torpedoes.iter().find(|t| t.id == 6001).unwrap();
+        assert_eq!(ft.spotted_by, [true, false]);
+        assert!(ft.tested_ships.is_empty());
+        assert!(ft.spotted_trail[1].is_empty());
+
+        let et = v0.spotted_torpedo_details.iter().find(|t| t.id == 6002).unwrap();
+        assert_eq!(et.trail, vec![spotted_hex]);
+        assert!(!et.trail.contains(&launch_origin));
+
+        // 3. Friendly ship hides sunk_spotted_by_enemy
+        assert!(v0.friendly_ships.iter().all(|s| !s.sunk_spotted_by_enemy));
+
+        // 4. Distant star shell zone is filtered out and StarShell log is sanitized
+        assert!(v0.star_shell_zones.is_empty());
+        let ss_ev = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::StarShell { .. })))
+            .unwrap();
+        assert_eq!(ss_ev.ship_id, None);
+        assert!(matches!(ss_ev.payload, Some(LogEventPayload::StarShell { ship_id: 0, .. })));
+
+        // 5. Combat log event sanitization
+        let gs = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::GunSalvo { .. })))
+            .unwrap();
+        assert_eq!(gs.ship_id, None);
+        assert!(matches!(
+            gs.payload,
+            Some(LogEventPayload::GunSalvo {
+                attacker_id: 0,
+                attacker_pos: None,
+                caliber_mm: 0,
+                shell_type: None,
+                ..
+            })
+        ));
+        assert!(v0
+            .events
+            .iter()
+            .all(|e| !matches!(e.payload, Some(LogEventPayload::TorpedoDud { .. }))));
+        let th = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::TorpedoHit { .. })))
+            .unwrap();
+        assert_eq!(th.target_id, None);
+        assert!(matches!(
+            th.payload,
+            Some(LogEventPayload::TorpedoHit { target_ship_id: 0, .. })
+        ));
+        let aa = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::AirShotDownByAa { .. })))
+            .unwrap();
+        assert_eq!(aa.target_id, None);
+        assert!(matches!(
+            aa.payload,
+            Some(LogEventPayload::AirShotDownByAa { target_ship_id: 0, .. })
+        ));
+        let md = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::MagazineDetonation { .. })))
+            .unwrap();
+        assert_eq!(md.ship_id, None);
+        assert_eq!(md.target_id, None);
+        assert!(matches!(
+            &md.payload,
+            Some(LogEventPayload::MagazineDetonation {
+                ship_id: 0,
+                ship_name,
+                attacker_id: None,
+                ..
+            }) if ship_name.is_empty()
+        ));
+        let ss = v0
+            .events
+            .iter()
+            .find(|e| matches!(e.payload, Some(LogEventPayload::ShipSunk { .. })))
+            .unwrap();
+        assert_eq!(ss.ship_id, None);
+        assert!(matches!(
+            ss.payload,
+            Some(LogEventPayload::ShipSunk {
+                ship_id: 0,
+                ship_class: None,
+                ..
+            })
+        ));
+
+        // 6. Blind flagship sink emits generic EnemySunk (+2), never EnemyFlagshipSunk (+3)
+        let _ = red_pos;
+        eng.state.sides[0].cp = 0;
+        let red_flag_class = eng.state.ships[red_flag_idx].design.hull.ship_class;
+        eng.emit_ship_sunk_ext(4, red_flag_id, 1, red_flag_class, "SecretFlag", "torpedo", false);
+        assert_eq!(eng.state.sides[0].cp, 2);
+        assert!(eng.view_for(0).events.iter().any(|e| matches!(
+            e.payload,
+            Some(LogEventPayload::CpChanged {
+                side: 0,
+                delta: 2,
+                reason: CpChangeReason::EnemySunk,
+                ..
+            })
+        )));
+        assert!(eng.view_for(0).events.iter().all(|e| !matches!(
+            e.payload,
+            Some(LogEventPayload::CpChanged {
+                reason: CpChangeReason::EnemyFlagshipSunk,
+                ..
+            })
+        )));
     }
 }

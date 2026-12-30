@@ -548,6 +548,7 @@ export const en: TranslationDict = {
     grounding: "{ship} ran aground on {terrain}, taking {damage} damage",
     weather_shift: "Weather shift: {time} · {weather}, wind {wind} (force {strength})",
     unknown_ship: "Ship #{id}",
+    unknown_contact: "Unknown Contact",
   },
   hulls: {
     bb_queen_elizabeth: "Queen Elizabeth-class BB (RN)",

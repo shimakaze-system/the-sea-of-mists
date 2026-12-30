@@ -196,6 +196,54 @@ describe("formatPulseEvent structured combat logs", () => {
       ENEMIES,
     );
     expect(sunkMasked).toBe("艦艇 #99 遭魚雷擊沉！");
+
+    const sunkUnknown = formatPulseEvent(
+      zh,
+      wrap({ type: "ship_sunk", ship_id: 0, ship_class: null, cause: "torpedo" }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(sunkUnknown).toBe("不明艦艇 遭魚雷擊沉！");
+
+    const gunUnknown = formatPulseEvent(
+      zh,
+      wrap({
+        type: "gun_salvo",
+        attacker_id: 0,
+        attacker_pos: null,
+        target_id: 1,
+        target_pos: { q: 1, r: 1 },
+        shots: 4,
+        hits: 1,
+      }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(gunUnknown).toBe("不明艦艇 射擊 HMS Warspite（1/4 發命中）");
+
+    const torpUnknown = formatPulseEvent(
+      zh,
+      wrap({ type: "torpedo_hit", spread_id: 7, target_ship_id: 0, hits: 1, friendly_fire: false }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(torpUnknown).toBe("魚雷齊射 #7 命中 不明艦艇");
+
+    const magUnknown = formatPulseEvent(
+      zh,
+      wrap({ type: "magazine_detonation", ship_id: 0, ship_name: "", attacker_id: null, from_fire: false }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(magUnknown).toBe("不明艦艇 發生災難性彈藥庫殉爆並沉沒！");
+
+    const aaUnknown = formatPulseEvent(
+      zh,
+      wrap({ type: "air_shot_down_by_aa", flight_id: 55, target_ship_id: 0, is_floatplane: true }),
+      FRIENDLY,
+      ENEMIES,
+    );
+    expect(aaUnknown).toBe("水上飛機 #55 遭 不明艦艇 防空火力擊落");
   });
 
   it("falls back to ev.message for legacy events without payload", () => {

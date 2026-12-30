@@ -1,23 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { PlayerView } from "@som/protocol";
+import { buildMaskedMemberStates, maskViewForWaitingSide } from "./antiLeak";
 
-function maskViewForWaitingSide(view: PlayerView): PlayerView {
-  return {
-    ...view,
-    interrupt_pending_for_me: false,
-    my_interrupt_triggers: [],
-  };
-}
-
-describe("Ch.02 anti-leak view masking", () => {
-  it("strips interrupt triggers and pending flag for the waiting side", () => {
+describe("Ch.02 anti-leak view and room-state masking", () => {
+  it("strips interrupt triggers, pending flag, and InterruptPause label for the waiting side", () => {
     const raw = {
       side: 0,
       turn: 3,
       turn_limit: 12,
       map_width: 30,
       map_height: 20,
-      phase_label: "InterruptPause",
+      phase_label: "InterruptPause:P3",
       cp: 4,
       vp: 10,
       enemy_vp: 5,
@@ -42,5 +35,46 @@ describe("Ch.02 anti-leak view masking", () => {
     const masked = maskViewForWaitingSide(raw);
     expect(masked.interrupt_pending_for_me).toBe(false);
     expect(masked.my_interrupt_triggers).toEqual([]);
+    expect(masked.phase_label).toBe("Resolving:P3");
+  });
+
+  it("masks opponent submitted_this_phase and fleet_tp until match finishes", () => {
+    const members = [
+      {
+        user_id: "alice",
+        display_name: "Alice",
+        side: 0 as const,
+        ready: true,
+        connected: true,
+        fleet_valid: true,
+        fleet_tp: 985,
+        submitted_this_phase: true,
+      },
+      {
+        user_id: "bob",
+        display_name: "Bob",
+        side: 1 as const,
+        ready: true,
+        connected: true,
+        fleet_valid: true,
+        fleet_tp: 960,
+        submitted_this_phase: true,
+      },
+    ];
+
+    const activeForAlice = buildMaskedMemberStates(members, "alice", "active");
+    expect(activeForAlice[0].fleet_tp).toBe(985);
+    expect(activeForAlice[0].submitted_this_phase).toBe(true);
+    expect(activeForAlice[1].fleet_tp).toBe(0);
+    expect(activeForAlice[1].submitted_this_phase).toBe(false);
+    expect(activeForAlice[1].fleet_valid).toBe(true);
+
+    const waitingForBob = buildMaskedMemberStates(members, "bob", "waiting");
+    expect(waitingForBob[0].fleet_tp).toBe(0);
+    expect(waitingForBob[1].fleet_tp).toBe(960);
+
+    const finishedForAlice = buildMaskedMemberStates(members, "alice", "finished");
+    expect(finishedForAlice[1].fleet_tp).toBe(960);
+    expect(finishedForAlice[1].submitted_this_phase).toBe(false);
   });
 });

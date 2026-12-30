@@ -732,6 +732,10 @@ impl BattleEngine {
             .iter()
             .filter(|s| s.side == side)
             .cloned()
+            .map(|mut s| {
+                s.sunk_spotted_by_enemy = false;
+                s
+            })
             .collect();
 
         // Ch. 03 L90: Bridge/FC damage disrupts meteorological station forecasting.
@@ -888,6 +892,12 @@ impl BattleEngine {
             .iter()
             .filter(|t| t.active && t.owner_side == side)
             .cloned()
+            .map(|mut ft| {
+                ft.spotted_by = [side == 0, side == 1];
+                ft.tested_ships.clear();
+                ft.spotted_trail[enemy_side].clear();
+                ft
+            })
             .collect();
 
         let spotted_enemy_torpedoes = self
@@ -914,7 +924,11 @@ impl BattleEngine {
                 speed_hex_per_turn: t.speed_hex_per_turn,
                 armed: t.armed,
                 count: t.count,
-                trail: t.trail.clone(),
+                trail: if t.spotted_trail[side].is_empty() {
+                    vec![t.pos]
+                } else {
+                    t.spotted_trail[side].clone()
+                },
             })
             .collect();
 
@@ -947,7 +961,6 @@ impl BattleEngine {
                 is_floatplane: f.is_floatplane,
                 kind: f.kind,
                 pos: f.pos,
-                mission_tag: f.mission_tag().to_string(),
                 strength: f.strength,
                 max_strength: f.max_strength,
             })
@@ -986,40 +999,62 @@ impl BattleEngine {
             .events
             .iter()
             .filter(|e| e.visible_to_side.is_none() || e.visible_to_side == Some(side))
-            .map(|e| {
-                if let Some(LogEventPayload::GunSalvo {
-                    attacker_id,
-                    target_id,
-                    attacker_pos,
-                    target_pos,
-                    shots,
-                    hits,
-                    is_secondary,
-                    caliber_mm,
-                    shell_type,
-                    citadels,
-                    bounces,
-                    overpens,
-                }) = &e.payload
-                {
-                    let attacker_is_enemy = self
+            .filter_map(|e| {
+                let ship_is_enemy = |sid: u32| {
+                    self.state
+                        .ships
+                        .iter()
+                        .find(|s| s.id == sid)
+                        .map(|s| s.side == enemy_side)
+                        .unwrap_or(false)
+                };
+                let ship_is_spotted_now = |sid: u32| {
+                    !ship_is_enemy(sid)
+                        || self.state.intel[side]
+                            .get(&sid)
+                            .copied()
+                            .unwrap_or(DetectionTier::Undetected)
+                            == DetectionTier::Tier2Spotted
+                };
+                let ship_spotted_at_sunk = |sid: u32| {
+                    if !ship_is_enemy(sid) {
+                        return true;
+                    }
+                    let currently_spotted = self.state.intel[side]
+                        .get(&sid)
+                        .copied()
+                        .unwrap_or(DetectionTier::Undetected)
+                        == DetectionTier::Tier2Spotted;
+                    let sunk_in_sight = self
                         .state
                         .ships
                         .iter()
-                        .find(|s| s.id == *attacker_id)
-                        .map(|s| s.side == enemy_side)
+                        .find(|s| s.id == sid)
+                        .map(|s| s.sunk_spotted_by_enemy)
                         .unwrap_or(false);
-                    let attacker_spotted = !attacker_is_enemy
-                        || self.state.intel[side]
-                            .get(attacker_id)
-                            .copied()
-                            .unwrap_or(DetectionTier::Undetected)
-                            == DetectionTier::Tier2Spotted;
-                    if !attacker_spotted && (attacker_pos.is_some() || *caliber_mm > 0) {
+                    currently_spotted || sunk_in_sight
+                };
+                match &e.payload {
+                    Some(LogEventPayload::GunSalvo {
+                        attacker_id,
+                        target_id,
+                        attacker_pos: _,
+                        target_pos,
+                        shots,
+                        hits,
+                        is_secondary,
+                        caliber_mm: _,
+                        shell_type: _,
+                        citadels,
+                        bounces,
+                        overpens,
+                    }) if !ship_is_spotted_now(*attacker_id) => {
                         let mut sanitized = e.clone();
-                        sanitized.message = "Incoming shell splashes from unseen bearing!".to_string();
+                        sanitized.ship_id = None;
+                        sanitized.message =
+                            "Incoming shell splashes from unseen bearing!".to_string();
                         sanitized.payload = Some(LogEventPayload::GunSalvo {
-                            attacker_id: *attacker_id,
+                            attacker_id: 0,
                             target_id: *target_id,
                             attacker_pos: None,
                             target_pos: *target_pos,
@@ -1027,91 +1062,149 @@ impl BattleEngine {
                             hits: *hits,
                             is_secondary: *is_secondary,
                             caliber_mm: 0,
-                            shell_type: *shell_type,
+                            shell_type: None,
                             citadels: *citadels,
                             bounces: *bounces,
                             overpens: *overpens,
                         });
-                        return sanitized;
+                        Some(sanitized)
                     }
-                }
-                if let Some(LogEventPayload::ShipSunk {
-                    ship_id,
-                    ship_class,
-                    cause,
-                }) = &e.payload
-                {
-                    let is_enemy = self
-                        .state
-                        .ships
-                        .iter()
-                        .find(|s| s.id == *ship_id)
-                        .map(|s| s.side == enemy_side)
-                        .unwrap_or(false);
-                    let ever_spotted = !is_enemy
-                        || self.state.intel[side]
-                            .get(ship_id)
-                            .copied()
-                            .unwrap_or(DetectionTier::Undetected)
-                            == DetectionTier::Tier2Spotted
-                        || self.state.sides[side]
-                            .spotted_ships_ever
-                            .get(ship_id)
-                            .copied()
-                            .unwrap_or(false);
-                    if !ever_spotted {
-                        let mut sanitized = e.clone();
-                        sanitized.message = format!("Distant explosion heard ({cause}).");
-                        sanitized.payload = if ship_class.is_some() {
-                            Some(LogEventPayload::ShipSunk {
-                                ship_id: *ship_id,
-                                ship_class: None,
-                                cause: cause.clone(),
-                            })
+                    Some(LogEventPayload::TorpedoDud {
+                        target_ship_id,
+                        friendly_fire,
+                        ..
+                    }) if ship_is_enemy(*target_ship_id)
+                        && (*friendly_fire || !ship_is_spotted_now(*target_ship_id)) =>
+                    {
+                        None
+                    }
+                    Some(LogEventPayload::TorpedoHit {
+                        spread_id,
+                        target_ship_id,
+                        hits,
+                        friendly_fire,
+                    }) if ship_is_enemy(*target_ship_id) && !ship_is_spotted_now(*target_ship_id) =>
+                    {
+                        if *friendly_fire {
+                            None
                         } else {
-                            sanitized.payload
-                        };
-                        return sanitized;
+                            let mut sanitized = e.clone();
+                            sanitized.target_id = None;
+                            sanitized.message = format!(
+                                "Torpedo from salvo #{spread_id} detonated on an unseen contact!"
+                            );
+                            sanitized.payload = Some(LogEventPayload::TorpedoHit {
+                                spread_id: *spread_id,
+                                target_ship_id: 0,
+                                hits: *hits,
+                                friendly_fire: false,
+                            });
+                            Some(sanitized)
+                        }
                     }
-                }
-                if let Some(LogEventPayload::MagazineDetonation {
-                    ship_id,
-                    ship_name: _,
-                    attacker_id,
-                    from_fire,
-                }) = &e.payload
-                {
-                    let is_enemy = self
-                        .state
-                        .ships
-                        .iter()
-                        .find(|s| s.id == *ship_id)
-                        .map(|s| s.side == enemy_side)
-                        .unwrap_or(false);
-                    let ever_spotted = !is_enemy
-                        || self.state.intel[side]
-                            .get(ship_id)
-                            .copied()
-                            .unwrap_or(DetectionTier::Undetected)
-                            == DetectionTier::Tier2Spotted
-                        || self.state.sides[side]
-                            .spotted_ships_ever
-                            .get(ship_id)
-                            .copied()
-                            .unwrap_or(false);
-                    if !ever_spotted {
+                    Some(LogEventPayload::AirShotDownByAa {
+                        flight_id,
+                        target_ship_id,
+                        is_floatplane,
+                    }) if !ship_is_spotted_now(*target_ship_id) => {
                         let mut sanitized = e.clone();
-                        sanitized.message = "Unknown Contact suffered catastrophic MAGAZINE DETONATION!".to_string();
-                        sanitized.payload = Some(LogEventPayload::MagazineDetonation {
-                            ship_id: *ship_id,
-                            ship_name: "Unknown Contact".to_string(),
-                            attacker_id: *attacker_id,
-                            from_fire: *from_fire,
+                        sanitized.target_id = None;
+                        sanitized.payload = Some(LogEventPayload::AirShotDownByAa {
+                            flight_id: *flight_id,
+                            target_ship_id: 0,
+                            is_floatplane: *is_floatplane,
                         });
-                        return sanitized;
+                        Some(sanitized)
                     }
+                    Some(LogEventPayload::AirDamagedByAa {
+                        flight_id,
+                        target_ship_id,
+                        is_floatplane,
+                    }) if !ship_is_spotted_now(*target_ship_id) => {
+                        let mut sanitized = e.clone();
+                        sanitized.target_id = None;
+                        sanitized.payload = Some(LogEventPayload::AirDamagedByAa {
+                            flight_id: *flight_id,
+                            target_ship_id: 0,
+                            is_floatplane: *is_floatplane,
+                        });
+                        Some(sanitized)
+                    }
+                    Some(LogEventPayload::AirRepelledByAa {
+                        flight_id,
+                        target_ship_id,
+                        is_floatplane,
+                    }) if !ship_is_spotted_now(*target_ship_id) => {
+                        let mut sanitized = e.clone();
+                        sanitized.target_id = None;
+                        sanitized.payload = Some(LogEventPayload::AirRepelledByAa {
+                            flight_id: *flight_id,
+                            target_ship_id: 0,
+                            is_floatplane: *is_floatplane,
+                        });
+                        Some(sanitized)
+                    }
+                    Some(LogEventPayload::StarShell { ship_id, radius })
+                        if !ship_is_spotted_now(*ship_id) =>
+                    {
+                        let mut sanitized = e.clone();
+                        sanitized.ship_id = None;
+                        sanitized.payload = Some(LogEventPayload::StarShell {
+                            ship_id: 0,
+                            radius: *radius,
+                        });
+                        Some(sanitized)
+                    }
+                    Some(LogEventPayload::ShipSunk {
+                        ship_id,
+                        ship_class: _,
+                        cause,
+                    }) if !ship_spotted_at_sunk(*ship_id) => {
+                        let mut sanitized = e.clone();
+                        sanitized.ship_id = None;
+                        sanitized.target_id = None;
+                        sanitized.message = format!("Distant explosion heard ({cause}).");
+                        sanitized.payload = Some(LogEventPayload::ShipSunk {
+                            ship_id: 0,
+                            ship_class: None,
+                            cause: cause.clone(),
+                        });
+                        Some(sanitized)
+                    }
+                    Some(LogEventPayload::MagazineDetonation {
+                        ship_id,
+                        ship_name,
+                        attacker_id,
+                        from_fire,
+                    }) => {
+                        let victim_ok = ship_spotted_at_sunk(*ship_id);
+                        let masked_attacker = attacker_id.filter(|aid| ship_is_spotted_now(*aid));
+                        if !victim_ok || masked_attacker != *attacker_id {
+                            let mut sanitized = e.clone();
+                            if !victim_ok {
+                                sanitized.ship_id = None;
+                                sanitized.target_id = None;
+                                sanitized.message =
+                                    "Unknown Contact suffered catastrophic MAGAZINE DETONATION!"
+                                        .to_string();
+                            }
+                            sanitized.payload = Some(LogEventPayload::MagazineDetonation {
+                                ship_id: if victim_ok { *ship_id } else { 0 },
+                                ship_name: if victim_ok {
+                                    ship_name.clone()
+                                } else {
+                                    String::new()
+                                },
+                                attacker_id: masked_attacker,
+                                from_fire: *from_fire,
+                            });
+                            Some(sanitized)
+                        } else {
+                            Some(e.clone())
+                        }
+                    }
+                    _ => Some(e.clone()),
                 }
-                e.clone()
             })
             .collect();
 
@@ -1180,7 +1273,17 @@ impl BattleEngine {
             Vec::new()
         };
         let star_shell_zones = if self.can_use_illumination() {
-            self.state.star_shell_zones.clone()
+            self.state
+                .star_shell_zones
+                .iter()
+                .filter(|z| {
+                    z.owner_side == side
+                        || friendly_observers
+                            .iter()
+                            .any(|obs| obs.distance(z.center) <= smoke_vis_range + z.radius + 6)
+                })
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };
@@ -2095,7 +2198,7 @@ impl BattleEngine {
                 Some(sid),
                 None,
                 "",
-                None,
+                Some(side),
                 Some(LogEventPayload::StarShell {
                     ship_id: sid,
                     radius,
@@ -3197,6 +3300,8 @@ impl BattleEngine {
             self.state.next_entity_id += 1;
             let mut spotted_by = [false; 2];
             spotted_by[side] = true;
+            let mut spotted_trail: [Vec<Hex>; 2] = [Vec::new(), Vec::new()];
+            spotted_trail[side].push(pos);
 
             self.state.torpedoes.push(TorpedoSpread {
                 id,
@@ -3221,6 +3326,7 @@ impl BattleEngine {
                 spotted_by,
                 active: true,
                 trail: vec![pos],
+                spotted_trail,
                 tested_ships: Vec::new(),
             });
         }
@@ -3268,6 +3374,8 @@ impl BattleEngine {
             self.state.next_entity_id += 1;
             let mut spotted_by = [false; 2];
             spotted_by[owner_side] = true;
+            let mut spotted_trail: [Vec<Hex>; 2] = [Vec::new(), Vec::new()];
+            spotted_trail[owner_side].push(pos);
             self.state.torpedoes.push(TorpedoSpread {
                 id,
                 salvo_id,
@@ -3291,6 +3399,7 @@ impl BattleEngine {
                 spotted_by,
                 active: true,
                 trail: vec![pos],
+                spotted_trail,
                 tested_ships: Vec::new(),
             });
         }
@@ -3332,6 +3441,15 @@ impl BattleEngine {
             }
             if self.state.terrain.kind_at(t.pos) != TerrainKind::DeepWater {
                 t.trail.push(t.pos);
+                for s in 0..2 {
+                    if t.spotted_by[s] {
+                        t.spotted_trail[s].push(t.pos);
+                        if t.spotted_trail[s].len() > 6 {
+                            let overflow = t.spotted_trail[s].len() - 6;
+                            t.spotted_trail[s].drain(0..overflow);
+                        }
+                    }
+                }
                 t.active = false;
                 continue;
             }
@@ -3339,6 +3457,15 @@ impl BattleEngine {
             if t.trail.len() > 6 {
                 let overflow = t.trail.len() - 6;
                 t.trail.drain(0..overflow);
+            }
+            for s in 0..2 {
+                if t.spotted_by[s] {
+                    t.spotted_trail[s].push(t.pos);
+                    if t.spotted_trail[s].len() > 6 {
+                        let overflow = t.spotted_trail[s].len() - 6;
+                        t.spotted_trail[s].drain(0..overflow);
+                    }
+                }
             }
         }
 
@@ -3454,6 +3581,13 @@ impl BattleEngine {
                     target_id,
                     friendly_fire,
                 } => {
+                    let target_side = self
+                        .state
+                        .ships
+                        .iter()
+                        .find(|s| s.id == target_id)
+                        .map(|s| s.side);
+                    let visible_to_side = if friendly_fire { target_side } else { None };
                     self.log_event(
                         pulse,
                         "torpedo_dud",
@@ -3461,7 +3595,7 @@ impl BattleEngine {
                         Some(salvo_id),
                         Some(target_id),
                         if friendly_fire { "friendly_fire" } else { "" },
-                        None,
+                        visible_to_side,
                         Some(LogEventPayload::TorpedoDud {
                             spread_id: salvo_id,
                             target_ship_id: target_id,
@@ -3486,7 +3620,9 @@ impl BattleEngine {
                     let mut sunk_cause = "torpedo";
                     let mut torp_mag_det: Option<(u32, Hex, f64, String)> = None;
                     let mut torp_turret_dmg: Option<(usize, String, bool)> = None;
+                    let mut target_side_opt: Option<usize> = None;
                     if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == target_id && s.alive) {
+                        target_side_opt = Some(s.side);
                         let mit = 1.0 - s.design.torpedo_defense;
                         let aspect_end = torp_impact_aspect_end(torp_dir, s.facing);
                         let zone = sample_hit_zone(&mut self.rng, aspect_end, 0.0, ShellType::AP, true);
@@ -3646,6 +3782,16 @@ impl BattleEngine {
                     if sunk_merchant {
                         self.state.convoy_sunk_count += 1;
                     }
+                    let ff_spotted_by_opp = target_side_opt
+                        .map(|ts| {
+                            self.state.intel[1 - ts]
+                                .get(&target_id)
+                                .copied()
+                                .unwrap_or(DetectionTier::Undetected)
+                                == DetectionTier::Tier2Spotted
+                        })
+                        .unwrap_or(false);
+                    let hit_vis = if friendly_fire { target_side_opt } else { None };
                     self.log_event(
                         pulse,
                         "torpedo_hit",
@@ -3657,7 +3803,7 @@ impl BattleEngine {
                         Some(salvo_id),
                         Some(target_id),
                         if friendly_fire { "friendly_fire" } else { "" },
-                        None,
+                        hit_vis,
                         Some(LogEventPayload::TorpedoHit {
                             spread_id: salvo_id,
                             target_ship_id: target_id,
@@ -3683,6 +3829,11 @@ impl BattleEngine {
                     }
                     if let Some((tid, pos, max_s, name)) = torp_mag_det {
                         self.apply_magazine_shockwave(pulse, tid, pos, max_s);
+                        let mag_vis = if friendly_fire && !ff_spotted_by_opp {
+                            target_side_opt
+                        } else {
+                            None
+                        };
                         self.log_event(
                             pulse,
                             "magazine_detonation",
@@ -3690,7 +3841,7 @@ impl BattleEngine {
                             Some(salvo_id),
                             Some(tid),
                             "hood_event",
-                            None,
+                            mag_vis,
                             Some(LogEventPayload::MagazineDetonation {
                                 ship_id: tid,
                                 ship_name: name,
@@ -3700,7 +3851,15 @@ impl BattleEngine {
                         );
                     }
                     if let Some((tid, s_side, s_cls, s_name)) = sunk_ship {
-                        self.emit_ship_sunk(pulse, tid, s_side, s_cls, &s_name, sunk_cause);
+                        self.emit_ship_sunk_ext(
+                            pulse,
+                            tid,
+                            s_side,
+                            s_cls,
+                            &s_name,
+                            sunk_cause,
+                            friendly_fire,
+                        );
                     }
                 }
             }
@@ -4767,6 +4926,13 @@ impl BattleEngine {
                     });
                 if by_ship || by_air {
                     t.spotted_by[obs_side] = true;
+                    if t.spotted_trail[obs_side].last() != Some(&t.pos) {
+                        t.spotted_trail[obs_side].push(t.pos);
+                        if t.spotted_trail[obs_side].len() > 6 {
+                            let overflow = t.spotted_trail[obs_side].len() - 6;
+                            t.spotted_trail[obs_side].drain(0..overflow);
+                        }
+                    }
                     // Ch. 02 L83: Interrupt triggers when wake is within 3 hexes of any friendly ship
                     let near_friendly = obs_positions
                         .iter()
@@ -6293,6 +6459,11 @@ impl BattleEngine {
         for (sid, s_side, s_cls, pos, max_struct, name) in eot_detonations {
             self.state.stats.magazine_detonations += 1;
             self.apply_magazine_shockwave(6, sid, pos, max_struct);
+            let spotted_by_opp = self.state.intel[1 - s_side]
+                .get(&sid)
+                .copied()
+                .unwrap_or(DetectionTier::Undetected)
+                == DetectionTier::Tier2Spotted;
             self.log_event(
                 6,
                 "magazine_detonation",
@@ -6300,7 +6471,7 @@ impl BattleEngine {
                 Some(sid),
                 Some(sid),
                 "fire_detonation",
-                None,
+                if spotted_by_opp { None } else { Some(s_side) },
                 Some(LogEventPayload::MagazineDetonation {
                     ship_id: sid,
                     ship_name: name.clone(),
@@ -6856,22 +7027,39 @@ impl BattleEngine {
         ship_name: &str,
         cause: &str,
     ) {
+        self.emit_ship_sunk_ext(pulse, ship_id, ship_side, ship_class, ship_name, cause, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_ship_sunk_ext(
+        &mut self,
+        pulse: u8,
+        ship_id: u32,
+        ship_side: usize,
+        ship_class: ShipClass,
+        ship_name: &str,
+        cause: &str,
+        friendly_fire: bool,
+    ) {
         let opp = 1 - ship_side;
         let spotted_by_opp = self.state.intel[opp]
             .get(&ship_id)
             .copied()
             .unwrap_or(DetectionTier::Undetected)
             == DetectionTier::Tier2Spotted;
+        let mut is_merchant = false;
         if let Some(s) = self.state.ships.iter_mut().find(|s| s.id == ship_id) {
             s.sunk_spotted_by_enemy = spotted_by_opp;
+            is_merchant = s.is_merchant;
         }
         self.sync_true_vp();
-        let visible_to_side =
-            if matches!(cause, "gunfire" | "torpedo" | "shockwave") || spotted_by_opp {
-                None
-            } else {
-                Some(ship_side)
-            };
+        let visible_to_side = if friendly_fire && !spotted_by_opp {
+            Some(ship_side)
+        } else if matches!(cause, "gunfire" | "torpedo" | "shockwave") || spotted_by_opp {
+            None
+        } else {
+            Some(ship_side)
+        };
         self.log_event(
             pulse,
             "ship_sunk",
@@ -6886,8 +7074,13 @@ impl BattleEngine {
                 cause: cause.to_string(),
             }),
         );
-        if visible_to_side.is_none() {
-            self.award_sink_cp_for_ship(pulse, ship_id);
+        if !friendly_fire && visible_to_side.is_none() {
+            if spotted_by_opp {
+                self.award_sink_cp_for_ship(pulse, ship_id);
+            } else if !is_merchant {
+                // Blind kill in fog: award generic +2 EnemySunk so CP delta/reason never reveals flagship status.
+                self.grant_cp_with_reason(pulse, opp, 2, CpChangeReason::EnemySunk, false);
+            }
         }
     }
 }

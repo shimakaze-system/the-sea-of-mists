@@ -138,7 +138,7 @@ export type CursorTooltipContext =
       flightId: number;
       aircraftKind: AirKind;
       isFloatplane: boolean;
-      missionTag: string;
+      missionTag?: string;
       strength: number;
       maxStrength: number;
       enduranceTurns?: number;
@@ -935,7 +935,6 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
               flightId: ef.id,
               aircraftKind: ef.kind,
               isFloatplane: ef.is_floatplane,
-              missionTag: ef.mission_tag,
               strength: ef.strength,
               maxStrength: Math.max(1, ef.max_strength),
             },
