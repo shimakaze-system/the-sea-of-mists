@@ -4654,8 +4654,11 @@ hull_id = "dd_raubtier"
             tested_ships: vec![red_flag_id],
         });
         let launch_origin = Hex::new(blue_pos.q + 6, blue_pos.r);
+        let h1 = Hex::new(blue_pos.q + 5, blue_pos.r);
+        let h2 = Hex::new(blue_pos.q + 4, blue_pos.r);
+        let h3 = Hex::new(blue_pos.q + 3, blue_pos.r);
         let spotted_hex = Hex::new(blue_pos.q + 2, blue_pos.r);
-        eng.state.torpedoes.push(TorpedoSpread {
+        let mut enemy_torp_far = TorpedoSpread {
             id: 6002,
             salvo_id: 6003,
             owner_side: 1,
@@ -4677,10 +4680,43 @@ hull_id = "dd_raubtier"
             is_wall: false,
             spotted_by: [true, true],
             active: true,
-            trail: vec![launch_origin, Hex::new(blue_pos.q + 4, blue_pos.r), spotted_hex],
-            spotted_trail: [vec![spotted_hex], vec![launch_origin, spotted_hex]],
+            trail: vec![launch_origin, h1, h2, h3, spotted_hex],
+            spotted_trail: [vec![], vec![launch_origin, h1, h2, h3, spotted_hex]],
             tested_ships: vec![],
-        });
+        };
+        enemy_torp_far.seed_spotted_trail(0);
+        eng.state.torpedoes.push(enemy_torp_far);
+
+        let short_launch = Hex::new(blue_pos.q + 4, blue_pos.r);
+        let short_h1 = Hex::new(blue_pos.q + 3, blue_pos.r);
+        let mut enemy_torp_short = TorpedoSpread {
+            id: 6004,
+            salvo_id: 6005,
+            owner_side: 1,
+            source_ship_id: red_flag_id,
+            pos: spotted_hex,
+            dir: Dir12(8),
+            step_parity: 0,
+            depth_layer: DepthLayer::Shallow,
+            mode: TorpedoSpreadMode::Narrow,
+            speed_setting: TorpedoSpeedSetting::Standard,
+            speed_hex_per_turn: 4,
+            range_remaining: 8,
+            distance_traveled: 2,
+            armed: true,
+            count: 1,
+            damage_structure: 100.0,
+            damage_buoyancy: 100.0,
+            crit_chance: 0.1,
+            is_wall: false,
+            spotted_by: [true, true],
+            active: true,
+            trail: vec![short_launch, short_h1, spotted_hex],
+            spotted_trail: [vec![], vec![short_launch, short_h1, spotted_hex]],
+            tested_ships: vec![],
+        };
+        enemy_torp_short.seed_spotted_trail(0);
+        eng.state.torpedoes.push(enemy_torp_short);
 
         // 3. Friendly sunk_spotted_by_enemy must be masked
         let blue_idx = eng.state.ships.iter().position(|s| s.id == blue_ship_id).unwrap();
@@ -4829,8 +4865,12 @@ hull_id = "dd_raubtier"
         assert!(ft.spotted_trail[1].is_empty());
 
         let et = v0.spotted_torpedo_details.iter().find(|t| t.id == 6002).unwrap();
-        assert_eq!(et.trail, vec![spotted_hex]);
+        assert_eq!(et.trail, vec![h2, h3, spotted_hex]);
         assert!(!et.trail.contains(&launch_origin));
+
+        let et_short = v0.spotted_torpedo_details.iter().find(|t| t.id == 6004).unwrap();
+        assert_eq!(et_short.trail, vec![short_h1, spotted_hex]);
+        assert!(!et_short.trail.contains(&short_launch));
 
         // 3. Friendly ship hides sunk_spotted_by_enemy
         assert!(v0.friendly_ships.iter().all(|s| !s.sunk_spotted_by_enemy));

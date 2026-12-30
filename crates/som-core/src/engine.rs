@@ -925,7 +925,7 @@ impl BattleEngine {
                 armed: t.armed,
                 count: t.count,
                 trail: if t.spotted_trail[side].is_empty() {
-                    vec![t.pos]
+                    t.initial_foamed_wake_slice()
                 } else {
                     t.spotted_trail[side].clone()
                 },
@@ -4926,13 +4926,7 @@ impl BattleEngine {
                     });
                 if by_ship || by_air {
                     t.spotted_by[obs_side] = true;
-                    if t.spotted_trail[obs_side].last() != Some(&t.pos) {
-                        t.spotted_trail[obs_side].push(t.pos);
-                        if t.spotted_trail[obs_side].len() > 6 {
-                            let overflow = t.spotted_trail[obs_side].len() - 6;
-                            t.spotted_trail[obs_side].drain(0..overflow);
-                        }
-                    }
+                    t.seed_spotted_trail(obs_side);
                     // Ch. 02 L83: Interrupt triggers when wake is within 3 hexes of any friendly ship
                     let near_friendly = obs_positions
                         .iter()
