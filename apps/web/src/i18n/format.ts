@@ -111,6 +111,7 @@ export function getPulseEventTone(ev: PulseEvent): PulseEventTone {
     case "air_shot_down_by_aa":
     case "air_damaged_by_aa":
     case "flight_lost":
+    case "flight_launch_aborted":
     case "fighter_shot_down_flight":
     case "turret_damaged":
     case "secondary_damaged":
@@ -323,6 +324,13 @@ export function formatPulseEvent(
       return interpolate(tpl, {
         flight: p.flight_id,
         ship: p.ship_id != null ? resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies) : "",
+      });
+    }
+    case "flight_launch_aborted": {
+      const reasonLabel = dict.airBlockReasons[p.reason] ?? p.reason;
+      return interpolate(dict.logEvents.flight_launch_aborted, {
+        ship: resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies),
+        reason: reasonLabel,
       });
     }
     case "fighter_shot_down_flight":

@@ -837,9 +837,10 @@ pub fn validate_ship_design(
                 subsystem: "cv_air_wing",
             });
         }
-        let capacity = stock_hull.carrier_recon_flights
+        let capacity = (stock_hull.carrier_recon_flights
             + stock_hull.carrier_fighter_flights
-            + stock_hull.carrier_torpedo_flights;
+            + stock_hull.carrier_torpedo_flights)
+            .min(6);
         let requested = wing
             .recon
             .saturating_add(wing.fighter)
@@ -1104,14 +1105,14 @@ pub fn iron_mist_sample_fleet() -> Vec<ShipBlueprintConfig> {
     ]
 }
 
-/// Canonical 1,000 TP IJN Combined Fleet task force.
-/// 335 (Kongo) + 210 (Hosho) + 185 (Myoko) + 120 (Sendai) + 75 (Fubuki) + 75 (Shirayuki) = 1,000 TP.
+/// Canonical 995 TP IJN Combined Fleet task force.
+/// 335 (Kongo) + 205 (Hosho) + 185 (Myoko) + 120 (Sendai) + 75 (Fubuki) + 75 (Shirayuki) = 995 TP.
 pub fn swift_shadow_sample_fleet() -> Vec<ShipBlueprintConfig> {
     vec![
         ShipBlueprintConfig::stock("IJN Kongō", "bc_kongo")
             .with_equipment(&["anti_flash"])
             .as_flagship(),
-        ShipBlueprintConfig::stock("IJN Hōshō", "cv_hosho").with_equipment(&["met_station"]),
+        ShipBlueprintConfig::stock("IJN Hōshō", "cv_hosho"),
         ShipBlueprintConfig::stock("IJN Myōkō", "ca_myoko"),
         ShipBlueprintConfig::stock("IJN Sendai", "cl_sendai").with_equipment(&["star_shells"]),
         ShipBlueprintConfig::stock("IJN Fubuki", "dd_fubuki"),

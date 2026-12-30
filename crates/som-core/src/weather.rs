@@ -317,54 +317,54 @@ fn next_weather_markov(rng: &mut DeterministicRng, cur: WeatherKind, scenario_mo
     match cur {
         WeatherKind::Clear => match scenario_mode {
             "breakthrough" => {
-                if r < 0.45 { WeatherKind::Clear } else if r < 0.80 { WeatherKind::LightMist } else { WeatherKind::DenseFog }
+                if r < 0.50 { WeatherKind::Clear } else if r < 0.90 { WeatherKind::LightMist } else { WeatherKind::DenseFog }
             }
             "convoy" => {
-                if r < 0.45 { WeatherKind::Clear } else if r < 0.72 { WeatherKind::LightMist } else if r < 0.88 { WeatherKind::Rain } else { WeatherKind::Rough }
+                if r < 0.50 { WeatherKind::Clear } else if r < 0.80 { WeatherKind::LightMist } else if r < 0.94 { WeatherKind::Rain } else { WeatherKind::Rough }
             }
             _ => {
-                if r < 0.55 { WeatherKind::Clear } else if r < 0.80 { WeatherKind::LightMist } else if r < 0.92 { WeatherKind::Rain } else { WeatherKind::Rough }
+                if r < 0.58 { WeatherKind::Clear } else if r < 0.84 { WeatherKind::LightMist } else if r < 0.96 { WeatherKind::Rain } else { WeatherKind::Rough }
             }
         },
         WeatherKind::LightMist => {
-            if r < 0.42 {
+            if r < 0.45 {
                 WeatherKind::LightMist
-            } else if r < 0.65 {
+            } else if r < 0.73 {
                 WeatherKind::Clear
             } else if r < 0.82 {
                 WeatherKind::DenseFog
-            } else if r < 0.94 {
+            } else if r < 0.97 {
                 WeatherKind::Rain
             } else {
                 WeatherKind::Rough
             }
         }
         WeatherKind::DenseFog => {
-            if r < 0.45 {
+            if r < 0.24 {
                 WeatherKind::DenseFog
-            } else if r < 0.88 {
+            } else if r < 0.82 {
                 WeatherKind::LightMist
             } else {
                 WeatherKind::Rain
             }
         }
         WeatherKind::Rain => {
-            if r < 0.40 {
+            if r < 0.42 {
                 WeatherKind::Rain
-            } else if r < 0.65 {
+            } else if r < 0.70 {
                 WeatherKind::LightMist
-            } else if r < 0.82 {
+            } else if r < 0.78 {
                 WeatherKind::Rough
             } else {
                 WeatherKind::Clear
             }
         }
         WeatherKind::Rough => {
-            if r < 0.40 {
+            if r < 0.20 {
                 WeatherKind::Rough
-            } else if r < 0.70 {
+            } else if r < 0.55 {
                 WeatherKind::Rain
-            } else if r < 0.88 {
+            } else if r < 0.82 {
                 WeatherKind::Clear
             } else {
                 WeatherKind::LightMist

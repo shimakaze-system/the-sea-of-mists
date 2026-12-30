@@ -480,7 +480,7 @@ export type AirKind = "Recon" | "Fighter" | "Torpedo";
 export type AirMission =
   | { SectorRecon: { center: Hex } }
   | { ArtillerySpotting: { target_ship_id: number; spot_for_ship_id?: number | null } }
-  | { FighterIntercept: { center: Hex } }
+  | { FighterIntercept: { center: Hex; escort_ship_id?: number | null } }
   | { TorpedoHarassment: { target_ship_id: number } }
   | "ReturnToCarrier";
 
@@ -600,6 +600,7 @@ export interface ShipState {
   fighter_flights_left: number;
   rearming_flights: [AirKind, number][];
   rearming_floatplanes?: number[];
+  pending_air_launch?: [number, AirMission] | null;
   dc_priority: DcPriority;
   dc_boost_this_turn: boolean;
   concentrated_fire_this_turn: boolean;
@@ -699,6 +700,7 @@ export type LogEventPayload =
   | { type: "flight_launched"; ship_id: number; flight_id: number; is_floatplane: boolean; mission_kind: string }
   | { type: "flight_recovered"; ship_id: number; flight_id: number; is_floatplane: boolean }
   | { type: "flight_lost"; ship_id?: number | null; flight_id: number; is_floatplane: boolean; reason: string }
+  | { type: "flight_launch_aborted"; ship_id: number; reason: string }
   | { type: "fighter_shot_down_flight"; fighter_id: number; target_flight_id: number }
   | { type: "fighter_drove_off_flight"; fighter_id: number; target_flight_id: number }
   | {

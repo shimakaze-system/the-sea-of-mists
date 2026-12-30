@@ -298,20 +298,36 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
 
         if ship.design.hull.ship_class == ShipClass::CV {
             let eff_tel = ord.telegraph.unwrap_or(ship.telegraph);
+            let launch_pulse: Option<u8> = if ord.follow_leader_id.is_some()
+                || (ship.follow_leader_id.is_some() && ord.turn == TurnCmd::None)
+            {
+                None
+            } else if let Some((_, rem)) = ship.pending_turn {
+                let p = rem.max(1).saturating_add(1);
+                if p <= 6 { Some(p) } else { None }
+            } else if ord.turn != TurnCmd::None && ship.can_turn_now() {
+                let lag = ship.design.hull.rudder_lag_pulses;
+                if lag == 0 {
+                    Some(1)
+                } else {
+                    let p = lag.saturating_add(1);
+                    if p <= 6 { Some(p) } else { None }
+                }
+            } else {
+                Some(1)
+            };
             let can_cv_launch = ship.flight_deck_damaged_turns == 0
                 && ship.fire_stacks < 2
                 && !ship.smoke_active
-                && !ship.turned_sharply_this_turn
-                && ship.pending_turn.is_none()
-                && matches!(ord.turn, TurnCmd::None)
+                && launch_pulse.is_some()
                 && matches!(eff_tel, Telegraph::Half | Telegraph::Full);
             if can_cv_launch {
-                let flagship_id = view
+                let flagship_ship = view
                     .friendly_ships
                     .iter()
-                    .find(|s| s.is_flagship && s.alive && !s.disengaged && !s.is_merchant)
-                    .map(|s| s.id)
-                    .unwrap_or(ship.id);
+                    .find(|s| s.is_flagship && s.alive && !s.disengaged && !s.is_merchant);
+                let flagship_id = flagship_ship.map(|s| s.id).unwrap_or(ship.id);
+                let flagship_pos = flagship_ship.map(|s| s.pos).unwrap_or(ship.pos);
                 let mission = if ship.torpedo_flights_left > 0 {
                     nearest.map(|(eid, _)| AirMission::TorpedoHarassment { target_ship_id: eid })
                 } else if ship.recon_flights_left > 0 {
@@ -324,7 +340,10 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                         Some(AirMission::SectorRecon { center: obj })
                     }
                 } else if ship.fighter_flights_left > 0 {
-                    Some(AirMission::FighterIntercept { center: obj })
+                    Some(AirMission::FighterIntercept {
+                        center: flagship_pos,
+                        escort_ship_id: Some(flagship_id),
+                    })
                 } else {
                     None
                 };

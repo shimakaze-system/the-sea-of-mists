@@ -223,6 +223,8 @@ pub struct ShipState {
     pub rearming_flights: Vec<(AirKind, u8)>,
     #[serde(default)]
     pub rearming_floatplanes: Vec<u8>,
+    #[serde(default)]
+    pub pending_air_launch: Option<(u8, AirMission)>,
 
     // Damage control
     pub dc_priority: DcPriority,
@@ -385,6 +387,7 @@ impl ShipState {
             fighter_flights_left,
             rearming_flights: Vec::new(),
             rearming_floatplanes: Vec::new(),
+            pending_air_launch: None,
             dc_priority: DcPriority::Balanced,
             dc_boost_this_turn: false,
             concentrated_fire_this_turn: false,
@@ -1080,6 +1083,10 @@ pub enum LogEventPayload {
         ship_id: Option<u32>,
         flight_id: u32,
         is_floatplane: bool,
+        reason: String,
+    },
+    FlightLaunchAborted {
+        ship_id: u32,
         reason: String,
     },
     FighterShotDownFlight {
