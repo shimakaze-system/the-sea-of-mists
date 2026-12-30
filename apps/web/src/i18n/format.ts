@@ -320,7 +320,9 @@ export function formatPulseEvent(
           ? dict.logEvents.flight_lost_heavy_fire
           : p.reason === "weather"
             ? dict.logEvents.flight_lost_weather
-            : dict.logEvents.flight_lost_no_home;
+            : p.reason === "out_of_fuel"
+              ? dict.logEvents.flight_lost_out_of_fuel
+              : dict.logEvents.flight_lost_no_home;
       return interpolate(tpl, {
         flight: p.flight_id,
         ship: p.ship_id != null ? resolveShipLabel(dict, p.ship_id, friendlyShips, spottedEnemies) : "",

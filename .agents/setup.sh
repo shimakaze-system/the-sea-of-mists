@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TYPST_VERSION="0.15.1"
 JJ_VERSION="0.48.0"
 
 # Ensure non-interactive bash shells load ~/.bashrc exports and ~/.local/bin is on PATH.
@@ -24,20 +23,6 @@ case "$(uname -m)" in
     ;;
 esac
 
-# Install required fonts (Noto CJK + Fira Code) and xz-utils via apt if missing.
-MISSING_PKGS=()
-for pkg in fonts-noto-cjk fonts-firacode xz-utils; do
-  if ! dpkg -s "$pkg" >/dev/null 2>&1; then
-    MISSING_PKGS+=("$pkg")
-  fi
-done
-
-if [ "${#MISSING_PKGS[@]}" -gt 0 ]; then
-  sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq
-  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING_PKGS[@]}"
-  fc-cache -f >/dev/null 2>&1 || true
-fi
-
 TMP_DIR=""
 cleanup() {
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
@@ -51,15 +36,6 @@ ensure_tmp_dir() {
     TMP_DIR="$(mktemp -d)"
   fi
 }
-
-# Install Typst (pinned to match docs/rules/template.typ).
-if ! command -v typst >/dev/null 2>&1 || [ "$(typst --version | awk '{print $2}')" != "$TYPST_VERSION" ]; then
-  ensure_tmp_dir
-  curl -fsSL "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/typst-${ARCH}-unknown-linux-musl.tar.xz" \
-    -o "$TMP_DIR/typst.tar.xz"
-  tar -xf "$TMP_DIR/typst.tar.xz" -C "$TMP_DIR"
-  install -m 0755 "$TMP_DIR/typst-${ARCH}-unknown-linux-musl/typst" "$HOME/.local/bin/typst"
-fi
 
 # Install Jujutsu (jj).
 if ! command -v jj >/dev/null 2>&1 || ! jj --version | grep -q "^jj ${JJ_VERSION}"; then

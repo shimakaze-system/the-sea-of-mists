@@ -1040,13 +1040,22 @@ describe("tacticalPreview rules parity", () => {
       smoke_active: false,
       pending_turn: null,
       follow_leader_id: null,
+      pulses_since_turn: 6,
+      rudder_jam_turns: 0,
+      rudder_damaged_turns: 0,
+      collision_stun_pulses: 0,
+      buoyancy: 100,
+      max_buoyancy: 100,
       recon_flights_left: 1,
       fighter_flights_left: 2,
       torpedo_flights_left: 1,
       design: {
+        max_speed_hex: 3,
+        severe_turn_penalty_pulses: 1,
         hull: {
           ship_class: "CV",
           rudder_lag_pulses: 2,
+          turn_interval_pulses: 3,
         },
       },
     } as unknown as ShipState;
@@ -1062,6 +1071,17 @@ describe("tacticalPreview rules parity", () => {
     expect(turningDeck.launchPulse).toBe(3);
     expect(turningDeck.hasLaunchWindow).toBe(true);
     expect(turningDeck.canLaunchAny).toBe(true);
+
+    // [27] CV with unmet min turn interval ignores turn in engine -> frontend predicts P1 launch
+    const cooldownCv = { ...cv, telegraph: "Half", speed_hex: 2, pulses_since_turn: 1 } as unknown as ShipState;
+    const cooldownDeck = evaluateCarrierFlightDeck(
+      cooldownCv,
+      { ship_id: 1, turn: "Right" },
+      "Clear",
+      "Day",
+    );
+    expect(cooldownDeck.launchPulse).toBe(1);
+    expect(cooldownDeck.hasLaunchWindow).toBe(true);
 
     // Pending turn finishing too late (rem=6 -> pulse 7 > 6) blocks launch with cv_turning
     const overflowCv = { ...cv, telegraph: "Half", pending_turn: ["Left", 6] } as unknown as ShipState;
@@ -1080,6 +1100,89 @@ describe("tacticalPreview rules parity", () => {
       mission: "cap",
     });
     expect(reasons).toContain("cv_turning");
+  });
+
+  it("fixes torpedo intercept prediction for head-on swaps [25], aerial arming [26], and terrain [28]", () => {
+    // [25] Head-on ship/torpedo hex swap (A <-> B) caught by Step 2b collision check.
+    const southTorp: CanvasTorpedo = {
+      id: 901,
+      salvoId: 900,
+      ownerSide: 0,
+      isMine: true,
+      pos: { q: 10, r: 5 },
+      dir: 6, // South (+0, +1)
+      stepParity: 0,
+      mode: "Narrow",
+      speedSetting: "Standard",
+      speedHexPerTurn: 4, // moves on [1, 3, 4, 6]
+      armed: true,
+      isAerial: false,
+      distanceTraveled: 3,
+      isWall: false,
+      count: 1,
+      rangeRemaining: 8,
+      trail: [{ q: 10, r: 5 }],
+    };
+    const headOnEnemy: SpottedEnemyView = {
+      id: 501,
+      ship_class: "DD",
+      pos: { q: 10, r: 6 },
+      facing: 0, // North (0, -1), moves on [1, 3, 4, 6] at speed 4
+      approx_speed_hex: 4,
+      visible_fire: false,
+    };
+    const swapPred = simulateTorpedoInterceptAnimation(southTorp, 0, [], [headOnEnemy], 28, 20, 4, 0);
+    expect(swapPred.impact).toBeTruthy();
+    expect(swapPred.impact?.targetShipId).toBe(501);
+    expect(swapPred.impact?.pulsesAhead).toBe(1);
+
+    // [26] Aerial torpedo stays armed at distanceTraveled = 1 and hits a ship 1 hex away.
+    const airTorp: CanvasTorpedo = {
+      ...southTorp,
+      id: 902,
+      salvoId: 902,
+      speedHexPerTurn: 3, // moves on [2, 4, 6]
+      armed: true,
+      isAerial: true,
+      distanceTraveled: 0,
+      rangeRemaining: 5,
+    };
+    const oneHexTarget: SpottedEnemyView = {
+      id: 502,
+      ship_class: "BB",
+      pos: { q: 10, r: 6 },
+      facing: 2,
+      approx_speed_hex: 0,
+      visible_fire: false,
+    };
+    const airPred = simulateTorpedoInterceptAnimation(airTorp, 0, [], [oneHexTarget], 28, 20, 4, 0);
+    expect(airPred.impact).toBeTruthy();
+    expect(airPred.impact?.targetShipId).toBe(502);
+    expect(airPred.impact?.pulsesAhead).toBe(2);
+
+    // [28] Torpedo hitting LowIsland, HighIsland, or Shoal stops before reaching a ship behind it.
+    const behindShip: SpottedEnemyView = {
+      id: 503,
+      ship_class: "BB",
+      pos: { q: 10, r: 8 },
+      facing: 2,
+      approx_speed_hex: 0,
+      visible_fire: false,
+    };
+    for (const blocker of ["LowIsland", "HighIsland", "Shoal"] as const) {
+      const blockedPred = simulateTorpedoInterceptAnimation(
+        southTorp,
+        0,
+        [],
+        [behindShip],
+        28,
+        20,
+        10,
+        0,
+        [[{ q: 10, r: 6 }, blocker]],
+      );
+      expect(blockedPred.impact).toBeNull();
+    }
   });
 });
 

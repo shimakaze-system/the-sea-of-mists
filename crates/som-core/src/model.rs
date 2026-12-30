@@ -170,6 +170,8 @@ pub struct ShipState {
     pub pulses_since_turn: u8,
     pub pending_turn: Option<(TurnCmd, u8)>, // (dir, pulses_remaining)
     pub turning_cooldown_pulses: u8,
+    #[serde(default)]
+    pub collision_stun_pulses: u8,
     pub turned_this_planning: bool,
     pub turned_sharply_this_turn: bool,
 
@@ -350,6 +352,7 @@ impl ShipState {
             pulses_since_turn: 6, // Ready to turn on battle start
             pending_turn: None,
             turning_cooldown_pulses: 0,
+            collision_stun_pulses: 0,
             turned_this_planning: false,
             turned_sharply_this_turn: false,
             primary_target: None,
@@ -513,23 +516,25 @@ impl ShipState {
         self.fire_stacks = self.burning_zone_count();
     }
 
-    pub fn extinguish_fire_zones(&mut self, count: u8, prioritize_magazines: bool) {
+    pub fn extinguish_fire_zones(&mut self, count: u8, _prioritize_magazines: bool) {
         self.reconcile_fire_state();
-        let order = if prioritize_magazines {
-            [
-                FireZone::Fore.index(),
-                FireZone::Aft.index(),
-                FireZone::Midships.index(),
-                FireZone::Superstructure.index(),
-            ]
-        } else {
-            [
-                FireZone::Superstructure.index(),
-                FireZone::Midships.index(),
-                FireZone::Aft.index(),
-                FireZone::Fore.index(),
-            ]
-        };
+        let mut order: Vec<usize> = Vec::with_capacity(4);
+        // Gunships always prioritize turret/magazine zones to avoid end-of-turn detonation;
+        // carriers without main turrets extinguish flight-deck zones (Midships/Superstructure) first.
+        if self.has_fore_turrets() {
+            order.push(FireZone::Fore.index());
+        }
+        if self.has_aft_turrets() {
+            order.push(FireZone::Aft.index());
+        }
+        order.push(FireZone::Midships.index());
+        order.push(FireZone::Superstructure.index());
+        if !order.contains(&FireZone::Fore.index()) {
+            order.push(FireZone::Fore.index());
+        }
+        if !order.contains(&FireZone::Aft.index()) {
+            order.push(FireZone::Aft.index());
+        }
         let mut remaining = count;
         for idx in order {
             if remaining == 0 {
@@ -691,6 +696,7 @@ impl ShipState {
             && self.telegraph != Telegraph::Stop
             && self.speed_hex > 0
             && self.rudder_jam_turns == 0
+            && self.collision_stun_pulses == 0
             && self.pending_turn.is_none()
             && self.pulses_since_turn >= self.effective_turn_interval()
     }
@@ -704,6 +710,7 @@ impl ShipState {
             && self.telegraph != Telegraph::Stop
             && self.speed_hex > 0
             && self.rudder_jam_turns == 0
+            && self.collision_stun_pulses == 0
             && self.pulses_since_turn >= self.effective_turn_interval()
     }
 
@@ -1295,6 +1302,8 @@ pub struct BattleState {
     pub torpedoes: Vec<TorpedoSpread>,
     pub scheduled_torpedoes: Vec<ScheduledTorpedo>,
     pub flights: Vec<AirFlight>,
+    #[serde(default)]
+    pub aa_engaged_broadsides: BTreeMap<u32, [u8; 2]>,
     pub intel: [BTreeMap<u32, DetectionTier>; 2],
     pub last_interrupt_triggers: [Vec<InterruptTrigger>; 2],
     pub next_entity_id: u32,
@@ -1360,6 +1369,8 @@ pub struct SpottedTorpedoView {
     pub speed_hex_per_turn: u8,
     #[serde(default)]
     pub armed: bool,
+    #[serde(default)]
+    pub is_aerial: bool,
     pub count: u8,
     #[serde(default)]
     pub trail: Vec<Hex>,
