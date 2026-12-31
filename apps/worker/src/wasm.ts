@@ -3,6 +3,7 @@ import {
   get_catalog_json,
   validate_ship_json,
   validate_fleet_json,
+  validate_campaign_fleet_json,
   compute_ballistics_json,
   WasmBattleEngine,
 } from "../../../packages/som-wasm-pkg/som_wasm.js";
@@ -33,6 +34,7 @@ export {
   get_catalog_json,
   validate_ship_json,
   validate_fleet_json,
+  validate_campaign_fleet_json,
   compute_ballistics_json,
   WasmBattleEngine,
 };

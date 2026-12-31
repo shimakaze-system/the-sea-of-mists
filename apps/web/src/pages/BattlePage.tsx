@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AirMission,
+  CampaignClearProof,
+  CampaignRadioTransmission,
+  CampaignRewardSummary,
   CatalogData,
   CoordinatedAction,
   DcPriority,
@@ -108,9 +111,12 @@ import {
   shouldShowBattleCueOverlay,
 } from "../lib/battleFrameCue";
 import {
+  applyLocalStageVictory,
+  enqueuePendingCampaignProof,
   getNextCampaignStage,
-  loadCampaignProgress,
+  loadLocalCampaignSave,
   markCampaignStageCompleted,
+  persistLocalCampaignSave,
 } from "../lib/campaign";
 import type { EvaTheme } from "../lib/evaTheme";
 import {
@@ -167,6 +173,11 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 }) => {
   const [view, setView] = useState<PlayerView | null>(null);
   const [campaignCleared, setCampaignCleared] = useState(false);
+  const [campaignRewards, setCampaignRewards] = useState<CampaignRewardSummary | null>(null);
+  const [campaignVerifyBusy, setCampaignVerifyBusy] = useState(false);
+  const [commsQueue, setCommsQueue] = useState<CampaignRadioTransmission[]>([]);
+  const seenCommsSeqRef = useRef(0);
+  const commsModalPausedRef = useRef(false);
   const [campaignNextStage, setCampaignNextStage] = useState<
     NonNullable<CatalogData["campaign_stages"]>[number] | null
   >(null);
@@ -535,7 +546,30 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     };
   }, []);
 
+  const ingestCampaignTransmissions = (nextView: PlayerView) => {
+    const txs = nextView.campaign_transmissions;
+    if (!txs || txs.length === 0) return;
+    let maxSeq = seenCommsSeqRef.current;
+    const modalAdditions: CampaignRadioTransmission[] = [];
+    for (const tx of txs) {
+      if (tx.seq > seenCommsSeqRef.current) {
+        if (tx.seq > maxSeq) maxSeq = tx.seq;
+        if (tx.modal_pause) {
+          modalAdditions.push(tx);
+        }
+      }
+    }
+    if (maxSeq > seenCommsSeqRef.current) {
+      seenCommsSeqRef.current = maxSeq;
+    }
+    if (modalAdditions.length > 0) {
+      commsModalPausedRef.current = true;
+      setCommsQueue((prev) => [...prev, ...modalAdditions]);
+    }
+  };
+
   const applyPlaybackStep = (step: PlaybackStep) => {
+    ingestCampaignTransmissions(step.view);
     if (step.kind === "pulse") {
       setPulseNum(step.pulse);
       setPhaseKind("resolving");
@@ -602,17 +636,54 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     setSyncMask(false);
     setInterruptMenuShipId(null);
     if (step.isLocal && localConfig?.campaignStageId && step.winner === 0) {
-      const nextProg = markCampaignStageCompleted(
-        localConfig.campaignStageId,
-        step.view.turn,
-        step.view.vp,
-      );
-      setCampaignCleared(true);
+      const stageId = localConfig.campaignStageId;
       const allStages = catalog.campaign_stages ?? [];
-      const curStage = allStages.find((st) => st.id === localConfig.campaignStageId);
+      const curStage = allStages.find((st) => st.id === stageId);
+      const campaignId = localConfig.campaignId ?? curStage?.campaign_id ?? "chapter_1";
+      const proof: CampaignClearProof = {
+        stage_id: stageId,
+        seed: localSeedRef.current,
+        blue_fleet: localConfig.blueFleet,
+        sortie_roster_ids: localConfig.sortieRosterIds,
+        commands: localCmdsRef.current.filter((c) => c.side === 0),
+        claimed_turns: step.view.turn,
+        claimed_vp: step.view.vp,
+        recorded_at: Date.now(),
+      };
+      const localSave = curStage ? loadLocalCampaignSave(catalog, campaignId) : null;
+      if (localSave && curStage) {
+        const localRes = applyLocalStageVictory(localSave, curStage, step.view.turn, step.view.vp);
+        setCampaignRewards(localRes.rewards);
+      } else {
+        markCampaignStageCompleted(stageId, step.view.turn, step.view.vp);
+      }
+      setCampaignCleared(true);
       setCampaignNextStage(
-        curStage ? getNextCampaignStage(allStages, curStage, nextProg) : null,
+        curStage ? getNextCampaignStage(allStages, curStage, { [stageId]: { completed: true, best_turns: step.view.turn, best_vp: step.view.vp, completed_at: Date.now() } }) : null,
       );
+      if (user) {
+        setCampaignVerifyBusy(true);
+        api
+          .completeCampaignStage(campaignId, {
+            stage_id: proof.stage_id,
+            seed: proof.seed,
+            blue_fleet: proof.blue_fleet,
+            sortie_roster_ids: proof.sortie_roster_ids,
+            commands: proof.commands,
+          })
+          .then((res) => {
+            persistLocalCampaignSave(res.save);
+            setCampaignRewards(res.rewards);
+          })
+          .catch(() => {
+            enqueuePendingCampaignProof(campaignId, proof);
+          })
+          .finally(() => {
+            setCampaignVerifyBusy(false);
+          });
+      } else {
+        enqueuePendingCampaignProof(campaignId, proof);
+      }
     }
     setMatchResult({
       matchId: step.matchId,
@@ -635,6 +706,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
 
     const prevEventCount = lastDisplayedEventCountRef.current;
     applyPlaybackStep(next);
+
+    if (commsModalPausedRef.current) {
+      playbackTimerRef.current = null;
+      playbackRunningRef.current = false;
+      setIsPlayingPulses(false);
+      return;
+    }
 
     if (next.kind === "pulse") {
       playbackRunningRef.current = true;
@@ -661,6 +739,25 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     playbackTimerRef.current = null;
     playbackRunningRef.current = false;
     setIsPlayingPulses(false);
+  };
+
+  const handleAcknowledgeCommsModal = () => {
+    setCommsQueue((prev) => {
+      const rest = prev.slice(1);
+      if (rest.length === 0) {
+        commsModalPausedRef.current = false;
+        window.setTimeout(() => {
+          if (
+            !commsModalPausedRef.current &&
+            playbackQueueRef.current.length > 0 &&
+            !playbackRunningRef.current
+          ) {
+            stepPlaybackQueue();
+          }
+        }, 0);
+      }
+      return rest;
+    });
   };
 
   const enqueueSteps = (steps: ReadonlyArray<PlaybackStep>) => {
@@ -735,7 +832,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
       redFleet: catalog.presets[1]?.ships ?? catalog.presets[0].ships,
     };
     setCampaignCleared(false);
+    setCampaignRewards(null);
+    setCampaignVerifyBusy(false);
     setCampaignNextStage(null);
+    seenCommsSeqRef.current = 0;
+    commsModalPausedRef.current = false;
+    setCommsQueue([]);
     try {
       const seed = cfg.seed != null ? String(cfg.seed) : String(Math.floor(Math.random() * 1_000_000_000));
       localSeedRef.current = seed;
@@ -767,6 +869,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         : undefined;
       setMySide(0);
       setView(v);
+      ingestCampaignTransmissions(v);
       lastDisplayedEventCountRef.current = v.events.length;
       setPhaseKind("planning");
       setPlanningAimMode("move");
@@ -3776,6 +3879,15 @@ export const BattlePage: React.FC<BattlePageProps> = ({
         </div>
       )}
 
+      {view?.campaign_objective_key && (
+        <div className="campaign-objective-bar" role="status">
+          <span className="campaign-objective-tag">{dict.campaignObjectiveLabel}</span>
+          <span className="campaign-objective-text">
+            {dict.campaignObjectives[view.campaign_objective_key] ?? view.campaign_objective_key}
+          </span>
+        </div>
+      )}
+
       {/* Main Split: Canvas + Command Dock */}
       <div className="battle-main">
         <div ref={canvasFrameRef} className="canvas-frame">
@@ -4457,9 +4569,49 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   </span>
                 </div>
                 <div className="mono" style={{ fontSize: 13, marginBottom: 8 }}>
-                  {dict.vpLabel} {matchResult.blueVp} : {matchResult.redVp} ({matchResult.reason})
+                  {dict.vpLabel} {matchResult.blueVp} : {matchResult.redVp} (
+                  {dict.matchEndReasons[matchResult.reason] ?? matchResult.reason})
                 </div>
-                {campaignCleared && (
+                {campaignVerifyBusy && (
+                  <div className="badge badge-warn" style={{ marginBottom: 8, fontSize: 12 }}>
+                    {dict.campaignVerifyInProgress}
+                  </div>
+                )}
+                {campaignCleared && campaignRewards && (
+                  <div className="campaign-reward-box">
+                    <div className="campaign-reward-title">
+                      {campaignRewards.first_clear
+                        ? dict.campaignFirstClearRewardsTitle
+                        : dict.campaignRepeatClearNote}
+                    </div>
+                    {campaignRewards.first_clear && (
+                      <div className="campaign-reward-chips mono">
+                        {campaignRewards.supply_awarded > 0 && (
+                          <span className="badge badge-ok">
+                            +{campaignRewards.supply_awarded} {dict.campaignSupplyLabel}
+                          </span>
+                        )}
+                        {campaignRewards.tp_cap_unlocked != null && (
+                          <span className="badge badge-warn">
+                            {dict.campaignTpCapLabel} {campaignRewards.tp_cap_unlocked} TP
+                          </span>
+                        )}
+                        {campaignRewards.dockyard_unlocked_now && (
+                          <span className="badge badge-ok">
+                            {dict.campaignDockyardUnlockedBadge}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {campaignRewards.ships_marked_damaged.length > 0 && (
+                      <div className="badge badge-danger">
+                        {dict.campaignDamagedAfterBattleNote}{" "}
+                        {campaignRewards.ships_marked_damaged.length}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {campaignCleared && !campaignRewards && (
                   <div className="badge badge-green" style={{ marginBottom: 10, fontSize: 12 }}>
                     {dict.campaignVictoryUnlockedNotice}
                   </div>
@@ -4501,6 +4653,38 @@ export const BattlePage: React.FC<BattlePageProps> = ({
               </div>
             </div>
           )}
+
+          {commsQueue.length > 0 && (() => {
+            const activeComms = commsQueue[0];
+            return (
+              <div className="campaign-comms-modal-backdrop" role="dialog" aria-modal="true">
+                <div className="campaign-comms-modal" data-tone={activeComms.tone}>
+                  <div className="campaign-comms-head">
+                    <span>{dict.campaignCommsLabel}</span>
+                    <span>
+                      T{activeComms.turn}
+                      {activeComms.pulse > 0 ? ` · P${activeComms.pulse}` : ""}
+                    </span>
+                  </div>
+                  <div className="campaign-comms-speaker">
+                    {dict.campaignSpeakers[activeComms.speaker_key] ?? activeComms.speaker_key}
+                  </div>
+                  <p className="campaign-comms-body">
+                    {dict.campaignDialogues[activeComms.text_key] ?? activeComms.text_key}
+                  </p>
+                  <div className="campaign-comms-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleAcknowledgeCommsModal}
+                    >
+                      {dict.campaignCommsAckBtn}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {isTutorial && (
             <TutorialOverlay

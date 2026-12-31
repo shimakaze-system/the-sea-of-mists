@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::aviation::{AirFlight, AirKind, AirMission};
-use crate::campaign::validate_campaign_fleet;
+use crate::campaign::{
+    parse_telegraph, validate_campaign_fleet, CampaignRuntimeState, CampaignSpawnSpec,
+};
 use crate::combat::{
     is_severe_fire_shutdown, resolve_shell, sample_hit_zone, secondary_fire_detonation_chance,
     CritKind, DcPriority, FireZone, HullZone, ShellPreference, ShellType, ShotContext,
@@ -19,9 +21,9 @@ use crate::gunnery::{
 use crate::hex::{DepthLayer, Dir12, Facing, FiringArc, Hex};
 use crate::model::*;
 use crate::refit::{
-    validate_fleet, validate_fleet_with_options, ArmorScheme, PropulsionPackage, RefitError,
-    SecondaryPackage, ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign,
-    BLUEPRINT_SCHEMA_VERSION,
+    validate_campaign_npc_fleet, validate_fleet, validate_ship_design_with_options, ArmorScheme,
+    PropulsionPackage, RefitError, SecondaryPackage, ShipBlueprintConfig, TorpedoPackage,
+    ValidatedShipDesign, BLUEPRINT_SCHEMA_VERSION,
 };
 use crate::rng::DeterministicRng;
 use crate::spotting::{
@@ -152,22 +154,118 @@ impl BattleEngine {
             .get(stage_id)
             .ok_or_else(|| format!("UnknownStage: unknown campaign stage '{stage_id}'"))?
             .clone();
+        if stage.placeholder_locked {
+            return Err(format!(
+                "StageLocked: campaign stage '{stage_id}' is not yet available"
+            ));
+        }
         let scenario = reg.scenario(&stage.scenario_id)?.clone();
         let blue_designs = validate_campaign_fleet(&reg, stage_id, fleet_blue)
             .map_err(|e| format!("{e}"))?;
         let red_designs =
-            validate_fleet_with_options(&reg, &stage.red_fleet, stage.red_tp_budget, false)
+            validate_campaign_npc_fleet(&reg, &stage.red_fleet, stage.red_tp_budget)
                 .map_err(|e: RefitError| format!("Red fleet invalid: {e}"))?;
-        Self::from_validated_designs(
+        let blue_count = blue_designs.len();
+        let red_count = red_designs.len();
+        let mut engine = Self::from_validated_designs(
             reg,
             &scenario,
             blue_designs,
             red_designs,
             seed,
-            "open_ocean",
-            "default",
+            &stage.map_id,
+            &stage.time_schedule_id,
             true,
-        )
+        )?;
+
+        // Apply custom spawn positions, facing, initial telegraph, script tags, and AI directives.
+        let mut spawn_specs: Vec<Option<CampaignSpawnSpec>> = vec![None; engine.state.ships.len()];
+        let mut hero_ship_id: Option<u32> = None;
+        for (idx, cfg) in fleet_blue.iter().take(blue_count).enumerate() {
+            if let Some(slot_id) = cfg.campaign_slot_id.as_deref() {
+                if let Some(slot) = stage
+                    .initial_blue_fleet
+                    .iter()
+                    .find(|s| s.slot_id == slot_id)
+                {
+                    if idx < spawn_specs.len() {
+                        spawn_specs[idx] = slot.spawn.clone();
+                    }
+                    if slot.is_hero
+                        || stage.hero_slot_id.as_deref() == Some(slot_id)
+                    {
+                        hero_ship_id = Some(engine.state.ships[idx].id);
+                    }
+                }
+            }
+        }
+        for idx in 0..red_count {
+            let ship_idx = blue_count + idx;
+            if ship_idx < spawn_specs.len() {
+                spawn_specs[ship_idx] = stage.red_spawns.get(idx).cloned().flatten();
+            }
+        }
+
+        let has_any_custom_spawn = spawn_specs.iter().any(|s| s.is_some());
+        if has_any_custom_spawn {
+            let map_w = engine.state.map_width;
+            let map_h = engine.state.map_height;
+            let mut used: BTreeSet<Hex> = BTreeSet::new();
+            let terrain = engine.state.terrain.clone();
+
+            // Place ships with explicit coordinates first to guarantee zero overlap.
+            for (idx, spec_opt) in spawn_specs.iter().enumerate() {
+                if let Some(spec) = spec_opt {
+                    if let (Some(col), Some(row)) = (spec.col, spec.row) {
+                        let preferred = Hex::from_offset(
+                            col.clamp(1, map_w - 2),
+                            row.clamp(1, map_h - 2),
+                        );
+                        let pos = find_free_deploy_hex(preferred, map_w, map_h, &mut used, &terrain);
+                        engine.state.ships[idx].pos = pos;
+                    }
+                    if let Some(facing) = spec.facing {
+                        engine.state.ships[idx].facing = Facing::new(facing % 6);
+                    }
+                    if let Some(ref tg) = spec.telegraph {
+                        if let Ok(telegraph) = parse_telegraph(tg) {
+                            engine.state.ships[idx].telegraph = telegraph;
+                            engine.state.ships[idx].sync_speed();
+                        }
+                    }
+                    engine.state.ships[idx].script_tag = spec.script_tag.clone();
+                    engine.state.ships[idx].ai_directive = spec.ai_directive.clone();
+                }
+            }
+            for (idx, spec_opt) in spawn_specs.iter().enumerate() {
+                let has_explicit_xy = spec_opt
+                    .as_ref()
+                    .map(|s| s.col.is_some() && s.row.is_some())
+                    .unwrap_or(false);
+                if !has_explicit_xy {
+                    let preferred = engine.state.ships[idx].pos;
+                    let pos = find_free_deploy_hex(preferred, map_w, map_h, &mut used, &terrain);
+                    engine.state.ships[idx].pos = pos;
+                }
+            }
+        }
+
+        engine.state.campaign_runtime = Some(CampaignRuntimeState {
+            stage_id: stage.id,
+            hero_ship_id,
+            hero_defeat_on_sink: stage.hero_defeat_on_sink,
+            require_all_red_eliminated: stage.require_all_red_eliminated,
+            objective_key: stage.initial_objective_key,
+            fired_script_ids: BTreeSet::new(),
+            flags: BTreeSet::new(),
+            transmissions: Vec::new(),
+            next_transmission_seq: 1,
+            scripts: stage.scripts,
+        });
+
+        engine.refresh_spotting(0, false, false);
+        engine.evaluate_campaign_scripts(true, 0);
+        Ok(engine)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -380,6 +478,7 @@ impl BattleEngine {
             next_entity_id: next_id,
             events: Vec::new(),
             stats: BattleStats::default(),
+            campaign_runtime: None,
         };
 
         let mut engine = Self {
@@ -712,6 +811,15 @@ impl BattleEngine {
             Phase::Finished { .. } => Ok(&self.state.phase),
             Phase::Resolving { pulse } => {
                 self.run_pulse_pre_interrupt(pulse);
+                if self.check_hero_ship_sunk() {
+                    let _ = self.compute_final_vp_result();
+                    self.state.flights.retain(|f| f.active);
+                    self.state.phase = Phase::Finished {
+                        winner: Some(1),
+                        reason: "hero_ship_sunk".into(),
+                    };
+                    return Ok(&self.state.phase);
+                }
                 for side in 0..2 {
                     self.state.last_interrupt_triggers[side].retain(|tr| {
                         let tid = match tr {
@@ -1374,6 +1482,23 @@ impl BattleEngine {
             },
             events,
             finished,
+            campaign_objective_key: if side == 0 {
+                self.state
+                    .campaign_runtime
+                    .as_ref()
+                    .and_then(|rt| rt.objective_key.clone())
+            } else {
+                None
+            },
+            campaign_transmissions: if side == 0 {
+                self.state
+                    .campaign_runtime
+                    .as_ref()
+                    .map(|rt| rt.transmissions.clone())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -2850,6 +2975,11 @@ impl BattleEngine {
 
         // Immediately refresh spotting so gunfire muzzle flashes reveal shooters right away (no flash tick).
         self.refresh_spotting(pulse, true, false);
+
+        self.evaluate_campaign_scripts(false, pulse);
+        if matches!(self.state.phase, Phase::Finished { .. }) {
+            return;
+        }
 
         // Filter out dead or disengaged victims so sunk ships do not trigger post-gunnery interrupts.
         let alive_ships: BTreeSet<u32> = self
@@ -7746,11 +7876,57 @@ impl BattleEngine {
         // 5. Prune inactive torpedoes (flights are pruned after EoT Step 7 recovery/ditching)
         self.state.torpedoes.retain(|t| t.active);
 
-        // 6. Check victory / turn limit
-        if self.state.turn >= self.state.turn_limit || self.check_early_victory().is_some() {
+        // 6. Check campaign scripts, early victory, and turn limit
+        self.evaluate_campaign_scripts(false, 6);
+        if matches!(self.state.phase, Phase::Finished { .. }) {
             self.state.flights.retain(|f| f.active);
-            let (winner, reason) = self.compute_final_vp_result();
-            self.state.phase = Phase::Finished { winner, reason };
+            return;
+        }
+        if let Some((early_winner, early_reason)) = self.check_early_victory() {
+            self.state.flights.retain(|f| f.active);
+            if self.state.campaign_runtime.is_some() {
+                let _ = self.compute_final_vp_result();
+                let final_reason = if early_reason == "hero_ship_sunk" {
+                    early_reason
+                } else if early_winner == Some(0) {
+                    "campaign_objective_complete".into()
+                } else {
+                    early_reason
+                };
+                self.state.phase = Phase::Finished {
+                    winner: early_winner,
+                    reason: final_reason,
+                };
+            } else {
+                let (winner, reason) = self.compute_final_vp_result();
+                self.state.phase = Phase::Finished { winner, reason };
+            }
+            return;
+        }
+        if self.state.turn >= self.state.turn_limit {
+            self.state.flights.retain(|f| f.active);
+            let require_elim = self
+                .state
+                .campaign_runtime
+                .as_ref()
+                .map(|rt| rt.require_all_red_eliminated)
+                .unwrap_or(false);
+            let red_remaining = self
+                .state
+                .ships
+                .iter()
+                .any(|s| s.side == 1 && s.alive && !s.disengaged)
+                || self.has_pending_red_reinforcements();
+            if require_elim && red_remaining {
+                let _ = self.compute_final_vp_result();
+                self.state.phase = Phase::Finished {
+                    winner: Some(1),
+                    reason: "mission_timeout".into(),
+                };
+            } else {
+                let (winner, reason) = self.compute_final_vp_result();
+                self.state.phase = Phase::Finished { winner, reason };
+            }
             return;
         }
 
@@ -8114,9 +8290,357 @@ impl BattleEngine {
         }
 
         self.state.phase = Phase::Planning;
+        self.evaluate_campaign_scripts(false, 0);
+    }
+
+    pub(crate) fn check_hero_ship_sunk(&self) -> bool {
+        let Some(rt) = &self.state.campaign_runtime else {
+            return false;
+        };
+        if !rt.hero_defeat_on_sink {
+            return false;
+        }
+        let Some(hid) = rt.hero_ship_id else {
+            return false;
+        };
+        self.state
+            .ships
+            .iter()
+            .find(|s| s.id == hid)
+            .map(|s| !s.alive)
+            .unwrap_or(false)
+    }
+
+    fn has_pending_red_reinforcements_excluding(&self, exclude_script_id: Option<&str>) -> bool {
+        let Some(rt) = &self.state.campaign_runtime else {
+            return false;
+        };
+        rt.scripts.iter().any(|rule| {
+            if Some(rule.id.as_str()) == exclude_script_id {
+                return false;
+            }
+            !rt.fired_script_ids.contains(&rule.id)
+                && rule.spawns.iter().any(|sp| sp.side == 1)
+        })
+    }
+
+    pub(crate) fn has_pending_red_reinforcements(&self) -> bool {
+        self.has_pending_red_reinforcements_excluding(None)
+    }
+
+    fn evaluate_campaign_scripts(&mut self, is_battle_start: bool, current_pulse: u8) {
+        if self.state.campaign_runtime.is_none()
+            || matches!(self.state.phase, Phase::Finished { .. })
+        {
+            return;
+        }
+        if self.check_hero_ship_sunk() {
+            let _ = self.compute_final_vp_result();
+            self.state.flights.retain(|f| f.active);
+            self.state.phase = Phase::Finished {
+                winner: Some(1),
+                reason: "hero_ship_sunk".into(),
+            };
+            return;
+        }
+
+        for _pass in 0..8 {
+            let rules = match &self.state.campaign_runtime {
+                Some(rt) => rt.scripts.clone(),
+                None => return,
+            };
+            let mut fired_any = false;
+            for rule in rules {
+                if matches!(self.state.phase, Phase::Finished { .. }) {
+                    return;
+                }
+                if rule.on_battle_start != is_battle_start {
+                    continue;
+                }
+                let (already_fired, flags_ok) = match &self.state.campaign_runtime {
+                    Some(rt) => (
+                        !rule.repeatable && rt.fired_script_ids.contains(&rule.id),
+                        rule.required_flags.iter().all(|f| rt.flags.contains(f)),
+                    ),
+                    None => return,
+                };
+                if already_fired || !flags_ok {
+                    continue;
+                }
+
+                let has_trigger = rule.on_battle_start
+                    || rule.min_turn.is_some()
+                    || rule.min_pulse.is_some()
+                    || rule.on_any_enemy_spotted
+                    || rule.min_turn_or_spotted.is_some()
+                    || rule.red_sunk_at_least.is_some()
+                    || rule.tag_sunk.is_some()
+                    || rule.tag_hp_below_pct.is_some()
+                    || (rule.ship_entered_hex_col.is_some() && rule.ship_entered_hex_row.is_some())
+                    || rule.all_red_eliminated;
+                if !has_trigger {
+                    continue;
+                }
+
+                let any_enemy_spotted = self.state.ships.iter().any(|s| {
+                    s.side == 1
+                        && s.alive
+                        && !s.disengaged
+                        && self.state.intel[0]
+                            .get(&s.id)
+                            .copied()
+                            .unwrap_or(DetectionTier::Undetected)
+                            == DetectionTier::Tier2Spotted
+                });
+
+                let mut matched = true;
+                if let Some(min_turn) = rule.min_turn {
+                    matched &= self.state.turn >= min_turn;
+                }
+                if let Some(min_pulse) = rule.min_pulse {
+                    matched &= current_pulse >= min_pulse;
+                }
+                if rule.on_any_enemy_spotted {
+                    matched &= any_enemy_spotted;
+                }
+                if let Some(min_t) = rule.min_turn_or_spotted {
+                    matched &= self.state.turn >= min_t || any_enemy_spotted;
+                }
+                if let Some(n) = rule.red_sunk_at_least {
+                    let red_sunk = self
+                        .state
+                        .ships
+                        .iter()
+                        .filter(|s| s.side == 1 && !s.alive)
+                        .count() as u32;
+                    matched &= red_sunk >= n;
+                }
+                if let Some(ref tag) = rule.tag_sunk {
+                    let tagged: Vec<&ShipState> = self
+                        .state
+                        .ships
+                        .iter()
+                        .filter(|s| s.script_tag.as_deref() == Some(tag.as_str()))
+                        .collect();
+                    matched &= !tagged.is_empty() && tagged.iter().all(|s| !s.alive);
+                }
+                if let Some(ref hp_spec) = rule.tag_hp_below_pct {
+                    let mut ok = false;
+                    if let Some((tag, pct_str)) = hp_spec.split_once(':') {
+                        if let Ok(pct) = pct_str.trim().parse::<f64>() {
+                            ok = self.state.ships.iter().any(|s| {
+                                s.script_tag.as_deref() == Some(tag.trim())
+                                    && (!s.alive
+                                        || (s.structure / s.max_structure.max(1.0)) * 100.0 <= pct)
+                            });
+                        }
+                    }
+                    matched &= ok;
+                }
+                if let (Some(col), Some(row)) =
+                    (rule.ship_entered_hex_col, rule.ship_entered_hex_row)
+                {
+                    let target = Hex::from_offset(col, row);
+                    let radius = rule.ship_entered_radius.unwrap_or(2).max(0) as u32;
+                    let req_side = rule.ship_entered_side.unwrap_or(0) as usize;
+                    matched &= self.state.ships.iter().any(|s| {
+                        s.side == req_side
+                            && s.alive
+                            && !s.disengaged
+                            && s.pos.distance(target) <= radius
+                    });
+                }
+                if rule.all_red_eliminated {
+                    let any_red_alive = self
+                        .state
+                        .ships
+                        .iter()
+                        .any(|s| s.side == 1 && s.alive && !s.disengaged);
+                    matched &= !any_red_alive
+                        && !self.has_pending_red_reinforcements_excluding(Some(&rule.id));
+                }
+
+                if !matched {
+                    continue;
+                }
+
+                fired_any = true;
+                if let Some(rt) = &mut self.state.campaign_runtime {
+                    rt.fired_script_ids.insert(rule.id.clone());
+                    if let Some(ref flag) = rule.set_flag {
+                        rt.flags.insert(flag.clone());
+                    }
+                    if let Some(ref obj_key) = rule.set_objective_key {
+                        rt.objective_key = Some(obj_key.clone());
+                    }
+                }
+
+                let mut spawned_any = false;
+                for sp in &rule.spawns {
+                    let Ok(design) =
+                        validate_ship_design_with_options(&self.reg, &sp.blueprint, true)
+                    else {
+                        continue;
+                    };
+                    let mut used: BTreeSet<Hex> = self
+                        .state
+                        .ships
+                        .iter()
+                        .filter(|s| s.alive && !s.disengaged)
+                        .map(|s| s.pos)
+                        .collect();
+                    let map_w = self.state.map_width;
+                    let map_h = self.state.map_height;
+                    let default_col = if sp.side == 0 { 3 } else { map_w - 4 };
+                    let pref_col = sp.spawn.col.unwrap_or(default_col).clamp(1, map_w - 2);
+                    let pref_row = sp.spawn.row.unwrap_or(map_h / 2).clamp(1, map_h - 2);
+                    let pos = find_free_deploy_hex(
+                        Hex::from_offset(pref_col, pref_row),
+                        map_w,
+                        map_h,
+                        &mut used,
+                        &self.state.terrain,
+                    );
+                    let facing = Facing::new(
+                        sp.spawn
+                            .facing
+                            .unwrap_or(if sp.side == 0 { 1 } else { 5 })
+                            % 6,
+                    );
+                    let id = self.state.next_entity_id;
+                    self.state.next_entity_id += 1;
+                    let ship_name = design.name.clone();
+                    let hull_id = design.hull.id.clone();
+                    let mut ship = ShipState::new(id, sp.side, design, pos, facing);
+                    if let Some(ref tg) = sp.spawn.telegraph {
+                        if let Ok(telegraph) = parse_telegraph(tg) {
+                            ship.telegraph = telegraph;
+                            ship.sync_speed();
+                        }
+                    }
+                    ship.script_tag = sp.spawn.script_tag.clone();
+                    ship.ai_directive = sp.spawn.ai_directive.clone();
+                    let has_flagship = self
+                        .state
+                        .ships
+                        .iter()
+                        .any(|s| s.side == sp.side && s.is_flagship);
+                    if !has_flagship {
+                        ship.is_flagship = true;
+                    }
+                    self.state.ships.push(ship);
+                    spawned_any = true;
+                    // FoW-clean log: never include unseen coordinates or entity IDs.
+                    self.log_event(
+                        current_pulse,
+                        "reinforcement_arrived",
+                        format!("Reinforcement arrived: {ship_name}"),
+                        None,
+                        None,
+                        "",
+                        Some(0),
+                        Some(LogEventPayload::ReinforcementArrived {
+                            side: sp.side as u8,
+                            ship_name,
+                            hull_id,
+                        }),
+                    );
+                }
+                if spawned_any {
+                    self.refresh_spotting(current_pulse, false, false);
+                }
+
+                if let Some(cp_gain) = rule.grant_blue_cp {
+                    if cp_gain > 0 {
+                        self.grant_cp_with_reason(
+                            current_pulse,
+                            0,
+                            cp_gain,
+                            CpChangeReason::IntelSpotting,
+                            false,
+                        );
+                    }
+                }
+
+                if let Some(ref w_str) = rule.shift_weather {
+                    if let Ok(wk) = WeatherKind::parse(w_str) {
+                        self.state.weather = wk;
+                        self.log_event(
+                            current_pulse,
+                            "weather_shift",
+                            format!("Weather shifted to {:?}", wk),
+                            None,
+                            None,
+                            "weather",
+                            None,
+                            Some(LogEventPayload::WeatherShift {
+                                weather: self.state.weather,
+                                time_of_day: self.state.time_of_day,
+                                wind_dir: self.state.wind_dir.index(),
+                                wind_strength: self.state.wind_strength,
+                            }),
+                        );
+                        self.refresh_spotting(current_pulse, false, false);
+                    }
+                }
+
+                if let (Some(ref speaker_key), Some(ref text_key)) =
+                    (&rule.radio_speaker_key, &rule.radio_text_key)
+                {
+                    if let Some(rt) = &mut self.state.campaign_runtime {
+                        let seq = rt.next_transmission_seq;
+                        rt.next_transmission_seq += 1;
+                        rt.transmissions.push(CampaignRadioTransmission {
+                            seq,
+                            turn: self.state.turn,
+                            pulse: current_pulse,
+                            speaker_key: speaker_key.clone(),
+                            text_key: text_key.clone(),
+                            tone: rule.radio_tone.clone(),
+                            modal_pause: rule.radio_modal_pause,
+                        });
+                    }
+                    self.log_event(
+                        current_pulse,
+                        "campaign_comms",
+                        format!("[{speaker_key}] {text_key}"),
+                        None,
+                        None,
+                        "",
+                        Some(0),
+                        Some(LogEventPayload::CampaignComms {
+                            speaker_key: speaker_key.clone(),
+                            text_key: text_key.clone(),
+                        }),
+                    );
+                }
+
+                if let Some(ref fw) = rule.finish_winner {
+                    let winner = match fw.as_str() {
+                        "blue" => Some(0),
+                        "red" => Some(1),
+                        _ => None,
+                    };
+                    let reason = rule
+                        .finish_reason
+                        .clone()
+                        .unwrap_or_else(|| "campaign_objective_complete".into());
+                    let _ = self.compute_final_vp_result();
+                    self.state.flights.retain(|f| f.active);
+                    self.state.phase = Phase::Finished { winner, reason };
+                    return;
+                }
+            }
+            if !fired_any {
+                break;
+            }
+        }
     }
 
     fn check_early_victory(&self) -> Option<(Option<usize>, String)> {
+        if self.check_hero_ship_sunk() {
+            return Some((Some(1), "hero_ship_sunk".into()));
+        }
         let alive_0 = self
             .state
             .ships
@@ -8128,9 +8652,17 @@ impl BattleEngine {
             .iter()
             .any(|s| s.side == 1 && s.alive && !s.disengaged);
         if !alive_0 && !alive_1 {
-            Some((None, "mutual_destruction".into()))
+            if self.has_pending_red_reinforcements() {
+                Some((Some(1), "enemy_fleet_neutralized".into()))
+            } else {
+                Some((None, "mutual_destruction".into()))
+            }
         } else if !alive_1 {
-            Some((Some(0), "enemy_fleet_neutralized".into()))
+            if self.has_pending_red_reinforcements() {
+                None
+            } else {
+                Some((Some(0), "enemy_fleet_neutralized".into()))
+            }
         } else if !alive_0 {
             Some((Some(1), "enemy_fleet_neutralized".into()))
         } else {

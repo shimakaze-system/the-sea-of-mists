@@ -35,8 +35,8 @@ function loadHullsFromToml(): HullEntry[] {
 const ALL_HULLS = loadHullsFromToml();
 
 describe("shipPixelArt", () => {
-  it("defines explicit pixel recognition specs for all 28 historical hulls (incl. hidden Shimakaze)", () => {
-    expect(ALL_HULLS.length).toBe(28);
+  it("defines explicit pixel recognition specs for all 29 historical & campaign hulls", () => {
+    expect(ALL_HULLS.length).toBe(29);
     for (const hull of ALL_HULLS) {
       const spec = HULL_PIXEL_SPECS[hull.id];
       expect(spec, `missing HULL_PIXEL_SPECS entry for ${hull.id}`).toBeDefined();

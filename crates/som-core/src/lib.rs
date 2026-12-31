@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn all_historical_hulls_validate_stock() {
         let reg = DataRegistry::load_default().unwrap();
-        assert_eq!(reg.hulls.len(), 28);
+        assert_eq!(reg.hulls.len(), 29);
         assert_eq!(reg.guns.len(), 30);
         assert_eq!(reg.torpedoes.len(), 8);
         for hull in reg.hulls.values() {
@@ -133,6 +133,18 @@ mod tests {
                     "merchant hull '{}' should be rejected in player blueprints: {:?}",
                     hull.id,
                     res
+                );
+            } else if hull.campaign_only {
+                assert!(
+                    matches!(res, Err(RefitError::CampaignOnlyHull(_))),
+                    "campaign_only hull '{}' should be rejected in player blueprints: {:?}",
+                    hull.id,
+                    res
+                );
+                assert!(
+                    crate::refit::validate_ship_design_with_options(&reg, &cfg, true).is_ok(),
+                    "campaign_only hull '{}' failed campaign validation",
+                    hull.id
                 );
             } else if hull.locked_refit {
                 assert!(
@@ -3743,61 +3755,282 @@ mod tests {
     }
 
     #[test]
-    fn campaign_verify_01_enforces_hull_and_equipment_restrictions() {
+    fn dd_patrol_escort_is_campaign_only_and_chapter_1_stage_1_scripts_work() {
         let reg = DataRegistry::load_default().unwrap();
+
+        // 1. dd_patrol_escort is strictly blocked from PvP/skirmish designs, allowed for campaign NPCs.
+        let escort_cfg = ShipBlueprintConfig::stock("哨戒護衛艦", "dd_patrol_escort");
+        let err = validate_ship_design(&reg, &escort_cfg).unwrap_err();
+        assert!(matches!(err, RefitError::CampaignOnlyHull(_)));
+        let err_fleet = validate_fleet(&reg, &[escort_cfg.clone()], 200).unwrap_err();
+        assert!(matches!(err_fleet, RefitError::CampaignOnlyHull(_)));
+        assert!(crate::refit::validate_campaign_npc_fleet(&reg, &[escort_cfg], 120).is_ok());
+
+        // 2. Chapter 1 title is pure "第一章" (no subtitle), Stage 2 preview is locked.
+        let ch1 = reg.campaigns.get("chapter_1").expect("chapter_1 must exist");
+        assert_eq!(ch1.name, "第一章");
+        assert!(reg.campaign_stages.contains_key("ch1_s02_preview"));
+        let locked_err =
+            validate_campaign_fleet(&reg, "ch1_s02_preview", &[]).unwrap_err();
+        assert!(matches!(locked_err, CampaignValidationError::StageLocked(_)));
+
+        // 3. Stage 1 default blue fleet is solo stock 晴風; renaming to 島風 or adding ships fails.
         let stage = reg
             .campaign_stages
-            .get("verify_01_fog_patrol")
-            .expect("verify_01_fog_patrol stage must exist");
+            .get("ch1_s01_mist_contact")
+            .expect("ch1_s01_mist_contact stage must exist");
+        assert_eq!(stage.name, "第一話：迷霧接觸");
+        let default_blue: Vec<ShipBlueprintConfig> = stage
+            .initial_blue_fleet
+            .iter()
+            .map(|s| s.blueprint.clone())
+            .collect();
+        assert_eq!(default_blue.len(), 1);
+        assert_eq!(default_blue[0].name, "晴風");
+
+        let mut renamed = default_blue.clone();
+        renamed[0].name = "島風".to_string();
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &renamed).unwrap_err(),
+            CampaignValidationError::IdentityLocked { .. }
+        ));
+
+        let mut added = default_blue.clone();
+        added.push(ShipBlueprintConfig::stock("Extra", "dd_v_and_w"));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &added).unwrap_err(),
+            CampaignValidationError::TooManyTotalShips { count: 2, max: 1 }
+                | CampaignValidationError::AddShipForbidden { .. }
+        ));
+
+        // 4. Launch Stage 1: intro radio modal fires for side 0 only; side 1 sees no transmissions.
+        let mut engine =
+            BattleEngine::new_campaign(reg.clone(), &stage.id, &default_blue, 193601).unwrap();
+        assert_eq!(engine.state.scenario_id, "campaign_ch1_s01");
+        assert_eq!(engine.state.map_id, "shattered_archipelago");
+        assert_eq!(engine.state.ships.iter().filter(|s| s.side == 0).count(), 1);
+        assert_eq!(engine.state.ships.iter().filter(|s| s.side == 1).count(), 1);
+
+        let v0 = engine.view_for(0);
+        let v1 = engine.view_for(1);
+        assert_eq!(v0.campaign_objective_key.as_deref(), Some("ch1_s01_obj_patrol"));
+        assert_eq!(v0.campaign_transmissions.len(), 1);
+        assert_eq!(v0.campaign_transmissions[0].text_key, "ch1_s01_comms_intro");
+        assert!(v0.campaign_transmissions[0].modal_pause);
+        assert!(v1.campaign_objective_key.is_none());
+        assert!(v1.campaign_transmissions.is_empty());
+
+        let red_alpha = engine.state.ships.iter().find(|s| s.side == 1).unwrap();
+        assert!(matches!(
+            red_alpha.ai_directive,
+            crate::model::AiDirective::PatrolArea { .. }
+        ));
+
+        // 5. Sinking the initial escort before reinforcement does NOT trigger premature victory.
+        let red_alpha_id = red_alpha.id;
+        engine
+            .state
+            .ships
+            .iter_mut()
+            .find(|s| s.id == red_alpha_id)
+            .unwrap()
+            .alive = false;
+        assert!(engine.has_pending_red_reinforcements());
+        engine.state.phase = Phase::EndOfTurn;
+        let _ = engine.step().unwrap();
+        assert!(!matches!(engine.phase(), Phase::Finished { .. }));
+
+        // 6. Advance to Turn 3 -> flanking 2nd escort spawns with RushFlagship & warning modal.
+        let mut safety = 0;
+        while engine.state.turn < 3 && safety < 40 {
+            safety += 1;
+            match engine.phase().clone() {
+                Phase::Planning => {
+                    engine.submit_orders(0, TurnOrders::default()).unwrap();
+                    engine.submit_orders(1, TurnOrders::default()).unwrap();
+                }
+                Phase::InterruptPause { pending_sides, .. } => {
+                    for (s, &p) in pending_sides.iter().enumerate() {
+                        if p {
+                            engine.submit_interrupt_orders(s, vec![]).unwrap();
+                        }
+                    }
+                }
+                Phase::Finished { .. } => break,
+                _ => {
+                    let _ = engine.step().unwrap();
+                }
+            }
+        }
+        assert_eq!(engine.state.ships.iter().filter(|s| s.side == 1).count(), 2);
+        assert!(!engine.has_pending_red_reinforcements());
+        let escort_bravo = engine
+            .state
+            .ships
+            .iter()
+            .find(|s| s.script_tag.as_deref() == Some("escort_bravo"))
+            .expect("reinforcement escort_bravo must have spawned");
+        assert!(matches!(
+            escort_bravo.ai_directive,
+            crate::model::AiDirective::RushFlagship
+        ));
+        let v0_t3 = engine.view_for(0);
+        assert_eq!(
+            v0_t3.campaign_objective_key.as_deref(),
+            Some("ch1_s01_obj_annihilate")
+        );
+        assert!(v0_t3
+            .campaign_transmissions
+            .iter()
+            .any(|t| t.text_key == "ch1_s01_comms_reinforce" && t.modal_pause));
+        // FoW-clean event: no raw coordinates in ReinforcementArrived message.
+        assert!(v0_t3.events.iter().any(|e| matches!(
+            &e.payload,
+            Some(crate::model::LogEventPayload::ReinforcementArrived { side: 1, hull_id, .. })
+                if hull_id == "dd_patrol_escort"
+        )));
+
+        // 7. Sinking both escorts triggers ch1_s01_all_clear and ends battle with Blue victory.
+        let bravo_id = escort_bravo.id;
+        engine
+            .state
+            .ships
+            .iter_mut()
+            .find(|s| s.id == bravo_id)
+            .unwrap()
+            .alive = false;
+        engine.state.phase = Phase::EndOfTurn;
+        let _ = engine.step().unwrap();
+        match engine.phase() {
+            Phase::Finished { winner, reason } => {
+                assert_eq!(*winner, Some(0));
+                assert_eq!(reason, "campaign_objective_complete");
+            }
+            other => panic!("expected blue campaign victory, got {other:?}"),
+        }
+
+        // 8. Sinking hero ship 晴風 immediately triggers defeat (hero_ship_sunk).
+        let mut eng_loss =
+            BattleEngine::new_campaign(reg.clone(), &stage.id, &default_blue, 193601).unwrap();
+        let hero_id = eng_loss.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+        eng_loss
+            .state
+            .ships
+            .iter_mut()
+            .find(|s| s.id == hero_id)
+            .unwrap()
+            .alive = false;
+        eng_loss.state.phase = Phase::Resolving { pulse: 1 };
+        let _ = eng_loss.step().unwrap();
+        match eng_loss.phase() {
+            Phase::Finished { winner, reason } => {
+                assert_eq!(*winner, Some(1));
+                assert_eq!(reason, "hero_ship_sunk");
+            }
+            other => panic!("expected immediate hero_ship_sunk defeat, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn campaign_synthetic_stage_enforces_hull_and_equipment_restrictions() {
+        let mut reg = DataRegistry::load_default().unwrap();
+        let toml = r#"
+[[campaign]]
+id = "synth"
+name = "Synth"
+order = 99
+
+[[campaign_stage]]
+id = "synth_s1"
+campaign_id = "synth"
+order = 1
+name = "Synth S1"
+scenario_id = "meeting"
+blue_tp_budget = 520
+red_tp_budget = 450
+require_screen_ship = true
+allow_remove_ships = false
+allow_change_initial_hull = false
+allow_add_ships = true
+max_added_ships = 1
+allowed_new_classes = ["DD", "CL"]
+forbidden_equipment = ["radar_fc", "torp_reload", "aa_director"]
+forbidden_torpedo_packages = ["HeavyOrOxygen"]
+new_ship_allowed_equipment = ["heavy_smoke", "star_shells", "aux_steering"]
+new_ship_max_equipment_slots = 1
+allow_main_gun_swap = true
+allow_armor_refit = true
+
+[[campaign_blue_ship]]
+stage_id = "synth_s1"
+slot_id = "slot_kent"
+name = "HMS Kent"
+hull_id = "ca_county"
+flagship = true
+equipment_ids = ["enhanced_fc", "floatplane_rig"]
+
+[[campaign_blue_ship]]
+stage_id = "synth_s1"
+slot_id = "slot_vampire"
+name = "HMS Vampire"
+hull_id = "dd_v_and_w"
+flagship = false
+equipment_ids = ["heavy_smoke"]
+
+[[campaign_red_ship]]
+stage_id = "synth_s1"
+name = "KMS Hipper"
+hull_id = "ca_hipper"
+flagship = true
+"#;
+        let (camps, stages) = crate::campaign::parse_campaigns_toml(toml).unwrap();
+        reg.campaigns.extend(camps);
+        reg.campaign_stages.extend(stages);
+        let stage = reg.campaign_stages.get("synth_s1").unwrap();
         let default_blue: Vec<ShipBlueprintConfig> = stage
             .initial_blue_fleet
             .iter()
             .map(|s| s.blueprint.clone())
             .collect();
 
-        // 1. Default initial fleet validates and starts BattleEngine::new_campaign cleanly.
-        let validated = validate_campaign_fleet(&reg, &stage.id, &default_blue).unwrap();
-        assert_eq!(validated.len(), 2);
-        let mut engine =
-            BattleEngine::new_campaign(reg.clone(), &stage.id, &default_blue, 193201).unwrap();
-        assert_eq!(engine.state.scenario_id, "campaign_verify_01");
-        assert_eq!(engine.state.ships.iter().filter(|s| s.side == 0).count(), 2);
-        assert_eq!(engine.state.ships.iter().filter(|s| s.side == 1).count(), 3);
-        engine.submit_orders(0, TurnOrders::default()).unwrap();
-        engine.submit_orders(1, TurnOrders::default()).unwrap();
-        let _ = engine.step().unwrap();
+        assert!(validate_campaign_fleet(&reg, &stage.id, &default_blue).is_ok());
 
-        // 2. Removing an initial ship when allow_remove_ships = false fails.
         let removed_one = vec![default_blue[0].clone()];
-        let err = validate_campaign_fleet(&reg, &stage.id, &removed_one).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::InitialShipRemoved { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &removed_one).unwrap_err(),
+            CampaignValidationError::InitialShipRemoved { .. }
+        ));
 
-        // 3. Swapping an initial ship's hull_id when allow_change_initial_hull = false fails.
         let mut swapped_hull = default_blue.clone();
         swapped_hull[0].hull_id = "ca_myoko".to_string();
-        let err = validate_campaign_fleet(&reg, &stage.id, &swapped_hull).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::InitialHullChanged { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &swapped_hull).unwrap_err(),
+            CampaignValidationError::InitialHullChanged { .. }
+        ));
 
-        // 4. Unknown or duplicate campaign_slot_id fails.
         let mut bad_slot = default_blue.clone();
         bad_slot.push(
             ShipBlueprintConfig::stock("Ghost", "dd_v_and_w").with_campaign_slot("nonexistent"),
         );
-        let err = validate_campaign_fleet(&reg, &stage.id, &bad_slot).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::UnknownSlotId { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &bad_slot).unwrap_err(),
+            CampaignValidationError::UnknownSlotId { .. }
+        ));
 
         let mut dup_slot = default_blue.clone();
         dup_slot.push(default_blue[1].clone());
-        let err = validate_campaign_fleet(&reg, &stage.id, &dup_slot).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::DuplicateSlotId { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &dup_slot).unwrap_err(),
+            CampaignValidationError::DuplicateSlotId { .. }
+        ));
 
-        // 5. Adding a CA or BB fails NewShipClassForbidden.
         let mut add_ca = default_blue.clone();
         add_ca.push(ShipBlueprintConfig::stock("HMS Suffolk", "ca_county"));
-        let err = validate_campaign_fleet(&reg, &stage.id, &add_ca).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::NewShipClassForbidden { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &add_ca).unwrap_err(),
+            CampaignValidationError::NewShipClassForbidden { .. }
+        ));
 
-        // 6. Adding 1 CL succeeds, adding a 2nd new ship fails TooManyAddedShips.
         let mut add_one_cl = default_blue.clone();
         add_one_cl.push(
             ShipBlueprintConfig::stock("HMS Emerald", "cl_emerald")
@@ -3807,39 +4040,42 @@ mod tests {
 
         let mut add_two = add_one_cl.clone();
         add_two.push(ShipBlueprintConfig::stock("HMS Wessex", "dd_v_and_w"));
-        let err = validate_campaign_fleet(&reg, &stage.id, &add_two).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::TooManyAddedShips { added: 2, max: 1 }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &add_two).unwrap_err(),
+            CampaignValidationError::TooManyAddedShips { added: 2, max: 1 }
+        ));
 
-        // 7. Stage-wide forbidden equipment & torpedo package rejected on initial ship.
         let mut stage_eq = default_blue.clone();
         stage_eq[0].equipment_ids = vec!["radar_fc".to_string()];
-        let err = validate_campaign_fleet(&reg, &stage.id, &stage_eq).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::EquipmentForbiddenOnStage { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &stage_eq).unwrap_err(),
+            CampaignValidationError::EquipmentForbiddenOnStage { .. }
+        ));
 
         let mut stage_torp = default_blue.clone();
         stage_torp[1].torpedo_package = TorpedoPackage::HeavyOrOxygen;
-        let err = validate_campaign_fleet(&reg, &stage.id, &stage_torp).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::SubsystemForbiddenOnStage { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &stage_torp).unwrap_err(),
+            CampaignValidationError::SubsystemForbiddenOnStage { .. }
+        ));
 
-        // 8. Initial ship can use enhanced_fc, but newly added CL cannot (EquipmentForbiddenOnNewShip).
-        assert!(default_blue[0].equipment_ids.contains(&"enhanced_fc".to_string()));
         let mut new_bad_eq = default_blue.clone();
         new_bad_eq.push(
             ShipBlueprintConfig::stock("HMS Emerald", "cl_emerald")
                 .with_equipment(&["enhanced_fc"]),
         );
-        let err = validate_campaign_fleet(&reg, &stage.id, &new_bad_eq).unwrap_err();
-        assert!(matches!(err, CampaignValidationError::EquipmentForbiddenOnNewShip { .. }));
+        assert!(matches!(
+            validate_campaign_fleet(&reg, &stage.id, &new_bad_eq).unwrap_err(),
+            CampaignValidationError::EquipmentForbiddenOnNewShip { .. }
+        ));
 
-        // 9. Newly added CL with 2 allowed items fails NewShipTooManyEquipment (max = 1).
         let mut new_too_many_eq = default_blue.clone();
         new_too_many_eq.push(
             ShipBlueprintConfig::stock("HMS Emerald", "cl_emerald")
                 .with_equipment(&["heavy_smoke", "star_shells"]),
         );
-        let err = validate_campaign_fleet(&reg, &stage.id, &new_too_many_eq).unwrap_err();
         assert!(matches!(
-            err,
+            validate_campaign_fleet(&reg, &stage.id, &new_too_many_eq).unwrap_err(),
             CampaignValidationError::NewShipTooManyEquipment { count: 2, max: 1, .. }
         ));
     }

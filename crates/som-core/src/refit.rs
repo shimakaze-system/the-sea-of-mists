@@ -442,6 +442,7 @@ pub enum RefitError {
         hull_id: String,
         count: usize,
     },
+    CampaignOnlyHull(String),
 }
 
 impl std::fmt::Display for RefitError {
@@ -487,6 +488,14 @@ pub fn validate_ship_design(
     reg: &DataRegistry,
     cfg: &ShipBlueprintConfig,
 ) -> Result<ValidatedShipDesign, RefitError> {
+    validate_ship_design_with_options(reg, cfg, false)
+}
+
+pub fn validate_ship_design_with_options(
+    reg: &DataRegistry,
+    cfg: &ShipBlueprintConfig,
+    allow_campaign_only: bool,
+) -> Result<ValidatedShipDesign, RefitError> {
     if cfg.schema_version != BLUEPRINT_SCHEMA_VERSION {
         return Err(RefitError::UnsupportedSchemaVersion {
             ship: cfg.name.clone(),
@@ -499,6 +508,9 @@ pub fn validate_ship_design(
         .hulls
         .get(&cfg.hull_id)
         .ok_or_else(|| RefitError::UnknownHull(cfg.hull_id.clone()))?;
+    if !allow_campaign_only && stock_hull.campaign_only {
+        return Err(RefitError::CampaignOnlyHull(stock_hull.id.clone()));
+    }
     if stock_hull.ship_class == ShipClass::Merchant {
         return Err(RefitError::InvalidSubsystemForHull {
             ship: cfg.name.clone(),
@@ -1140,6 +1152,24 @@ pub fn validate_fleet_with_options(
     tp_budget: u32,
     require_screen_ship: bool,
 ) -> Result<Vec<ValidatedShipDesign>, RefitError> {
+    validate_fleet_with_options_ext(reg, configs, tp_budget, require_screen_ship, false)
+}
+
+pub fn validate_campaign_npc_fleet(
+    reg: &DataRegistry,
+    configs: &[ShipBlueprintConfig],
+    tp_budget: u32,
+) -> Result<Vec<ValidatedShipDesign>, RefitError> {
+    validate_fleet_with_options_ext(reg, configs, tp_budget, false, true)
+}
+
+fn validate_fleet_with_options_ext(
+    reg: &DataRegistry,
+    configs: &[ShipBlueprintConfig],
+    tp_budget: u32,
+    require_screen_ship: bool,
+    allow_campaign_only: bool,
+) -> Result<Vec<ValidatedShipDesign>, RefitError> {
     if configs.is_empty() || configs.len() > 10 {
         return Err(RefitError::FleetSizeOutOfRange {
             count: configs.len(),
@@ -1156,7 +1186,7 @@ pub fn validate_fleet_with_options(
     let mut unique_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for cfg in configs {
-        let d = validate_ship_design(reg, cfg)?;
+        let d = validate_ship_design_with_options(reg, cfg, allow_campaign_only)?;
         if d.hull.unique_per_fleet {
             let entry = unique_counts.entry(d.hull.id.clone()).or_insert(0);
             *entry += 1;

@@ -428,5 +428,18 @@ export function formatPulseEvent(
         strength: p.wind_strength,
       });
     }
+    case "campaign_comms": {
+      const speaker = dict.campaignSpeakers[p.speaker_key] ?? p.speaker_key;
+      const text = dict.campaignDialogues[p.text_key] ?? p.text_key;
+      return interpolate(dict.logEvents.campaign_comms, { speaker, text });
+    }
+    case "reinforcement_arrived": {
+      const hull = dict.hulls[p.hull_id] ?? p.hull_id;
+      const tmpl =
+        p.side === 0
+          ? dict.logEvents.reinforcement_arrived_friendly
+          : dict.logEvents.reinforcement_arrived_enemy;
+      return interpolate(tmpl, { ship: p.ship_name, hull });
+    }
   }
 }

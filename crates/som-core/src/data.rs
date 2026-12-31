@@ -342,6 +342,8 @@ pub struct HullDef {
     pub unique_per_fleet: bool,
     #[serde(default)]
     pub default_equipment_ids: Vec<String>,
+    #[serde(default)]
+    pub campaign_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -583,6 +585,7 @@ impl DataRegistry {
                 locked_refit: opt_bool(t, "locked_refit", false)?,
                 unique_per_fleet: opt_bool(t, "unique_per_fleet", false)?,
                 default_equipment_ids: opt_str_array(t, "default_equipment_ids")?.unwrap_or_default(),
+                campaign_only: opt_bool(t, "campaign_only", false)?,
             };
             if hulls.insert(h.id.clone(), h.clone()).is_some() {
                 return Err(format!("duplicate hull id '{}'", h.id));

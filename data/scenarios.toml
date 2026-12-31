@@ -93,22 +93,20 @@ weather_schedule = [
 ]
 
 [[scenario]]
-id = "campaign_verify_01"
-name = "迷霧巡邏與受限整編"
+id = "campaign_ch1_s01"
+name = "迷霧接觸"
 mode = "meeting"
-map_width = 36
-map_height = 26
-turn_limit = 18
-tp_budget = 520
-blue_tp_budget = 520
-red_tp_budget = 450
+map_width = 28
+map_height = 20
+turn_limit = 16
+tp_budget = 180
+blue_tp_budget = 180
+red_tp_budget = 120
 wind_dir = 1
 wind_strength = 2
-objective_vp_per_turn = 15
+objective_vp_per_turn = 0
 weather_schedule = [
     "1:LightMist",
-    "5:Clear",
-    "10:DenseFog",
-    "14:LightMist",
+    "6:Clear",
+    "11:LightMist",
 ]
-

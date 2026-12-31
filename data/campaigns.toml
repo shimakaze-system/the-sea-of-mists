@@ -1,69 +1,157 @@
-# The Sea of Mists (迷霧之海) — Single-Player Campaign Definitions
+# The Sea of Mists (迷雾之海) — Single-Player Campaign Definitions
 # Flat TOML schema parsed by `som_core::campaign::parse_campaigns_toml`.
 
 [[campaign]]
-id = "verification_campaign"
-name = "裝備限制驗證戰役"
-description = "驗證單人戰役框架的裝備黑白名單、禁止刪改初始艦、限制增派新艦艦級與新艦專屬裝備限制。"
+id = "chapter_1"
+name = "第一章"
+description = "單艦突入迷霧群島哨戒線，在能見度受限的海域迎擊巡邏護衛艦隊，逐步重建特設驅逐隊。"
 order = 1
 
 [[campaign_stage]]
-id = "verify_01_fog_patrol"
-campaign_id = "verification_campaign"
+id = "ch1_s01_mist_contact"
+campaign_id = "chapter_1"
 order = 1
 prerequisite_stage_ids = []
-name = "測試關卡 01：迷霧巡邏與受限整編"
-briefing = "在能見度多變的海域迎擊來襲巡洋分隊。本關卡保留兩艘初始編制艦（不可裁撤或更換艦體），最多可增派 1 艘輕巡或驅逐艦；全軍禁用雷達射控、魚雷再裝填、高角指揮儀與重型氧氣魚雷包，且增派新艦僅能裝載最多 1 項基礎輔助裝備。"
-scenario_id = "campaign_verify_01"
-blue_tp_budget = 520
-red_tp_budget = 450
-seed = 193201
+name = "第一話：迷霧接觸"
+briefing = "0540時，特設驅逐艦「晴風」單艦駛入群島外圍薄霧海域。水聽與瞭望報告前方水道存在敵方沿岸巡邏護衛艦活動。保持機動、善用魚雷與煙幕擊破敵哨戒艦，並確保「晴風」生還。"
+scenario_id = "campaign_ch1_s01"
+map_id = "shattered_archipelago"
+time_schedule_id = "dawn_to_day"
+blue_tp_budget = 75
+red_tp_budget = 120
+seed = 193601
+hero_slot_id = "hero_harekaze"
+hero_defeat_on_sink = true
+require_all_red_eliminated = true
+initial_objective_key = "ch1_s01_obj_patrol"
+reward_supply_points = 120
+reward_unlock_tp_cap = 180
+reward_unlock_dockyard = true
+reward_unlock_hulls = [
+    "dd_fubuki",
+    "dd_v_and_w",
+    "dd_clemson",
+    "dd_raubtier",
+    "dd_bourrasque",
+]
+reward_unlock_equipment = [
+    "heavy_smoke",
+    "star_shells",
+    "aux_steering",
+    "enhanced_fc",
+    "torp_reload",
+]
 require_screen_ship = true
 allow_remove_ships = false
 allow_change_initial_hull = false
-allow_add_ships = true
-max_added_ships = 1
-allowed_new_classes = ["DD", "CL"]
-forbidden_equipment = ["radar_fc", "torp_reload", "aa_director"]
-forbidden_torpedo_packages = ["HeavyOrOxygen"]
-new_ship_allowed_equipment = ["heavy_smoke", "star_shells", "aux_steering"]
-new_ship_max_equipment_slots = 1
-allow_main_gun_swap = true
-allow_armor_refit = true
+allow_add_ships = false
+max_sortie_ships = 1
+allowed_equipment = [
+    "heavy_smoke",
+    "star_shells",
+    "aux_steering",
+    "enhanced_fc",
+    "torp_reload",
+]
+allow_main_gun_swap = false
+allow_armor_refit = false
 
 [[campaign_blue_ship]]
-stage_id = "verify_01_fog_patrol"
-slot_id = "slot_kent"
-name = "HMS 肯特"
-hull_id = "ca_county"
+stage_id = "ch1_s01_mist_contact"
+slot_id = "hero_harekaze"
+name = "晴風"
+hull_id = "dd_fubuki"
 flagship = true
-equipment_ids = ["enhanced_fc", "floatplane_rig"]
-
-[[campaign_blue_ship]]
-stage_id = "verify_01_fog_patrol"
-slot_id = "slot_vampire"
-name = "HMS 吸血鬼"
-hull_id = "dd_v_and_w"
-flagship = false
-equipment_ids = ["heavy_smoke"]
+removable = false
+locked_identity = true
+locked_fitting = false
+is_hero = true
+spawn_col = 5
+spawn_row = 11
+spawn_facing = 1
+spawn_telegraph = "Half"
+script_tag = "harekaze"
 
 [[campaign_red_ship]]
-stage_id = "verify_01_fog_patrol"
-name = "KMS 希佩爾海軍上將"
-hull_id = "ca_hipper"
+stage_id = "ch1_s01_mist_contact"
+name = "哨戒護衛艦 一號"
+hull_id = "dd_patrol_escort"
 flagship = true
-equipment_ids = ["star_shells"]
+spawn_col = 17
+spawn_row = 10
+spawn_facing = 5
+spawn_telegraph = "Half"
+script_tag = "escort_alpha"
+ai_directive = "patrol_area"
+ai_center_col = 16
+ai_center_row = 10
+ai_radius = 4
 
-[[campaign_red_ship]]
-stage_id = "verify_01_fog_patrol"
-name = "KMS 狼"
-hull_id = "dd_raubtier"
-flagship = false
-equipment_ids = ["heavy_smoke"]
+[[campaign_script]]
+id = "ch1_s01_intro"
+stage_id = "ch1_s01_mist_contact"
+on_battle_start = true
+radio_speaker_key = "comms_harekaze_bridge"
+radio_text_key = "ch1_s01_comms_intro"
+radio_tone = "tactical"
+radio_modal_pause = true
+set_objective_key = "ch1_s01_obj_patrol"
 
-[[campaign_red_ship]]
-stage_id = "verify_01_fog_patrol"
-name = "KMS 猞猁"
-hull_id = "dd_raubtier"
-flagship = false
-equipment_ids = []
+[[campaign_script]]
+id = "ch1_s01_reinforce"
+stage_id = "ch1_s01_mist_contact"
+min_turn_or_spotted = 3
+set_flag = "reinforcement_arrived"
+set_objective_key = "ch1_s01_obj_annihilate"
+radio_speaker_key = "comms_harekaze_lookout"
+radio_text_key = "ch1_s01_comms_reinforce"
+radio_tone = "warning"
+radio_modal_pause = true
+
+[[campaign_script_spawn]]
+script_id = "ch1_s01_reinforce"
+side = 1
+name = "哨戒護衛艦 二號"
+hull_id = "dd_patrol_escort"
+spawn_col = 21
+spawn_row = 3
+spawn_facing = 4
+spawn_telegraph = "Full"
+script_tag = "escort_bravo"
+ai_directive = "rush_flagship"
+
+[[campaign_script]]
+id = "ch1_s01_first_kill"
+stage_id = "ch1_s01_mist_contact"
+red_sunk_at_least = 1
+grant_blue_cp = 2
+radio_speaker_key = "comms_harekaze_cic"
+radio_text_key = "ch1_s01_comms_first_kill"
+radio_tone = "tactical"
+radio_modal_pause = false
+
+[[campaign_script]]
+id = "ch1_s01_all_clear"
+stage_id = "ch1_s01_mist_contact"
+required_flags = ["reinforcement_arrived"]
+all_red_eliminated = true
+radio_speaker_key = "comms_hq_command"
+radio_text_key = "ch1_s01_comms_clear"
+radio_tone = "eva"
+radio_modal_pause = false
+finish_winner = "blue"
+finish_reason = "campaign_objective_complete"
+
+[[campaign_stage]]
+id = "ch1_s02_preview"
+campaign_id = "chapter_1"
+order = 2
+prerequisite_stage_ids = ["ch1_s01_mist_contact"]
+name = "第二話：海峽封鎖線"
+briefing = "敵方巡邏隊殘部正退往雙子海峽封鎖線。整編特設驅逐隊、補充裝備與子系統後準備下一階段突擊。（後續章節開發中）"
+scenario_id = "campaign_ch1_s01"
+map_id = "twin_straits"
+time_schedule_id = "default"
+blue_tp_budget = 180
+red_tp_budget = 180
+placeholder_locked = true

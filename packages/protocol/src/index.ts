@@ -226,6 +226,7 @@ export interface HullDef {
   size_spot_mod: number;
   equipment_slots: number;
   hidden?: boolean;
+  campaign_only?: boolean;
   locked_refit?: boolean;
   unique_per_fleet?: boolean;
   default_equipment_ids?: string[];
@@ -290,10 +291,29 @@ export interface CampaignDef {
   order: number;
 }
 
+export interface CampaignStageReward {
+  supply_points: number;
+  unlock_tp_cap?: number | null;
+  unlock_dockyard: boolean;
+  unlock_hulls: string[];
+  unlock_equipment: string[];
+}
+
+export interface CampaignRadioTransmission {
+  seq: number;
+  turn: number;
+  pulse: number;
+  speaker_key: string;
+  text_key: string;
+  tone: string;
+  modal_pause: boolean;
+}
+
 export interface CampaignStageRules {
   require_screen_ship: boolean;
   allow_add_ships: boolean;
   max_added_ships: number | null;
+  max_sortie_ships?: number | null;
   allow_remove_ships: boolean;
   allow_change_initial_hull: boolean;
   allowed_new_hulls: string[];
@@ -316,6 +336,8 @@ export interface CampaignShipSlot {
   blueprint: ShipBlueprintConfig;
   removable: boolean | null;
   locked_fitting: boolean;
+  locked_identity?: boolean;
+  is_hero?: boolean;
 }
 
 export interface CampaignStageDef {
@@ -326,9 +348,17 @@ export interface CampaignStageDef {
   name: string;
   briefing: string;
   scenario_id: string;
+  map_id?: string;
+  time_schedule_id?: string;
   blue_tp_budget: number;
   red_tp_budget: number;
   seed: number | null;
+  hero_slot_id?: string | null;
+  hero_defeat_on_sink?: boolean;
+  require_all_red_eliminated?: boolean;
+  initial_objective_key?: string | null;
+  placeholder_locked?: boolean;
+  rewards?: CampaignStageReward;
   rules: CampaignStageRules;
   initial_blue_fleet: CampaignShipSlot[];
   red_fleet: ShipBlueprintConfig[];
@@ -755,6 +785,17 @@ export type LogEventPayload =
       time_of_day: TimeOfDay;
       wind_dir: number;
       wind_strength: number;
+    }
+  | {
+      type: "campaign_comms";
+      speaker_key: string;
+      text_key: string;
+    }
+  | {
+      type: "reinforcement_arrived";
+      side: number;
+      ship_name: string;
+      hull_id: string;
     };
 
 export type CpChangeReason =
@@ -915,6 +956,8 @@ export interface PlayerView {
   my_interrupt_triggers: InterruptTrigger[];
   events: PulseEvent[];
   finished: [number | null, string] | null;
+  campaign_objective_key?: string | null;
+  campaign_transmissions?: CampaignRadioTransmission[];
 }
 
 export interface GodView {
@@ -1215,3 +1258,108 @@ export type MatchmakerServerMsg =
     }
   | { type: "error"; message: string }
   | { type: "pong" };
+
+// --- Authoritative Single-Player Campaign Progression & Economy ---
+
+export const CAMPAIGN_SUBSYSTEM_UNLOCK_COST = 15;
+export const CAMPAIGN_MAX_ROSTER_SHIPS = 8;
+
+export function computeHullRecruitCost(baseTp: number): number {
+  return Math.max(25, Math.round(baseTp * 0.8));
+}
+
+export function computeHullRepairCost(baseTp: number): number {
+  return Math.ceil(computeHullRecruitCost(baseTp) * 0.5);
+}
+
+export function computeEquipmentPurchaseCost(tpCost: number): number {
+  return Math.max(15, tpCost * 2);
+}
+
+export interface CampaignUnlockedSubsystems {
+  secondary_packages: SecondaryPackage[];
+  torpedo_packages: TorpedoPackage[];
+  propulsion_packages: PropulsionPackage[];
+}
+
+export interface CampaignRosterShip {
+  ship_id: string;
+  slot_id: string | null;
+  is_hero: boolean;
+  locked_identity: boolean;
+  needs_repair: boolean;
+  blueprint: ShipBlueprintConfig;
+  unlocked_subsystems: CampaignUnlockedSubsystems;
+}
+
+export interface CampaignStageRecord {
+  completed: boolean;
+  best_turns: number;
+  best_vp: number;
+  completed_at: number;
+}
+
+export interface CampaignClearProof {
+  stage_id: string;
+  seed: string;
+  blue_fleet: ShipBlueprintConfig[];
+  sortie_roster_ids?: string[];
+  commands: ReplayCommandEntry[];
+  claimed_turns: number;
+  claimed_vp: number;
+  recorded_at: number;
+}
+
+export interface CampaignSaveState {
+  version: 2;
+  campaign_id: string;
+  supply_points: number;
+  tp_cap: number;
+  dockyard_unlocked: boolean;
+  unlocked_hulls: string[];
+  unlocked_equipment: string[];
+  warehouse_equipment: Record<string, number>;
+  roster: CampaignRosterShip[];
+  stages: Record<string, CampaignStageRecord>;
+  updated_at: number;
+}
+
+export type CampaignActionRequest =
+  | { kind: "recruit_ship"; hull_id: string; name: string }
+  | { kind: "dismiss_ship"; ship_id: string }
+  | { kind: "repair_ship"; ship_id: string }
+  | { kind: "buy_equipment"; equipment_id: string; quantity?: number }
+  | {
+      kind: "unlock_subsystem";
+      ship_id: string;
+      category: "secondary" | "torpedo" | "propulsion";
+      package_id: string;
+    }
+  | { kind: "refit_ship"; ship_id: string; blueprint: ShipBlueprintConfig }
+  | { kind: "reset_campaign" };
+
+export interface CampaignCompleteStageRequest {
+  stage_id: string;
+  seed: string;
+  blue_fleet: ShipBlueprintConfig[];
+  sortie_roster_ids?: string[];
+  commands: ReplayCommandEntry[];
+}
+
+export interface CampaignRewardSummary {
+  first_clear: boolean;
+  supply_awarded: number;
+  tp_cap_unlocked: number | null;
+  dockyard_unlocked_now: boolean;
+  hulls_unlocked: string[];
+  equipment_unlocked: string[];
+  ships_marked_damaged: string[];
+}
+
+export interface CampaignCompleteStageResponse {
+  save: CampaignSaveState;
+  rewards: CampaignRewardSummary;
+  verified_turns: number;
+  verified_vp: number;
+}
+

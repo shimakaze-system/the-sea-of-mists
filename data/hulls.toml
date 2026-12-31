@@ -1343,3 +1343,52 @@ smoke_charges = 2
 default_flash_protection = true
 size_spot_mod = 0.78
 equipment_slots = 3
+
+# ---------------------------------------------------------------------------
+# Campaign-Only NPC Hull (Coastal Patrol Escort)
+# ---------------------------------------------------------------------------
+
+[[hull]]
+id = "dd_patrol_escort"
+name = "海防巡逻护卫舰"
+nation = "INTL"
+ship_class = "DD"
+hidden = true
+campaign_only = true
+base_tp = 40
+tonnage = 980
+overweight_tonnage = 1120
+max_tonnage = 1240
+max_speed_hex = 4
+cruise_knots = 25.0
+turn_interval_pulses = 3
+rudder_lag_pulses = 0
+structure = 95.0
+buoyancy = 90.0
+belt_armor_mm = 0.0
+deck_armor_mm = 0.0
+turret_armor_mm = 10.0
+torpedo_defense = 0.0
+stock_tds_level = 0
+main_gun_id = "gun_105_km"
+fore_turrets = 2
+aft_turrets = 1
+barrels_per_turret = 1
+main_turret_layout = "A:fore:1,B:fore:1,X:aft:1"
+secondary_gun_id = ""
+secondary_barrels = 0
+torpedo_id = ""
+torpedo_tubes = 0
+torpedo_salvos = 0
+torpedo_mount_layout = ""
+aa_rating = 2.0
+floatplanes = 0
+catapults = 0
+carrier_recon_flights = 0
+carrier_torpedo_flights = 0
+carrier_fighter_flights = 0
+smoke_charges = 1
+default_flash_protection = true
+size_spot_mod = 0.68
+equipment_slots = 1
+

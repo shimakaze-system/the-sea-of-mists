@@ -1,19 +1,34 @@
-//! Single-player campaign definitions and stage-level fleet/equipment restriction validation.
+//! Single-player campaign definitions, stage scripting schema, and fleet/equipment restriction validation.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::data::{DataRegistry, ShipClass};
+use crate::data::{DataRegistry, ShipClass, WeatherKind, TIME_SCHEDULE_IDS};
+use crate::hex::Hex;
+use crate::model::{AiDirective, CampaignRadioTransmission, Telegraph};
 use crate::refit::{
-    validate_fleet_with_options, ArmorScheme, CvAirWingConfig, PropulsionPackage, RefitError,
-    SecondaryPackage, ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign,
-    BLUEPRINT_SCHEMA_VERSION,
+    validate_campaign_npc_fleet, validate_fleet_with_options, validate_ship_design_with_options,
+    ArmorScheme, CvAirWingConfig, PropulsionPackage, RefitError, SecondaryPackage,
+    ShipBlueprintConfig, TorpedoPackage, ValidatedShipDesign, BLUEPRINT_SCHEMA_VERSION,
 };
+use crate::terrain::MAP_PRESET_IDS;
 use crate::toml_lite::{
     opt_bool, opt_bool_some, opt_f64, opt_str, opt_str_array, opt_u32, opt_u32_some, opt_u8_some,
     parse_toml, req_str, req_u32, TomlTable,
 };
+
+fn default_map_id() -> String {
+    "open_ocean".to_string()
+}
+
+fn default_time_schedule_id() -> String {
+    "default".to_string()
+}
+
+fn default_radio_tone() -> String {
+    "tactical".to_string()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CampaignDef {
@@ -24,10 +39,42 @@ pub struct CampaignDef {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CampaignStageReward {
+    #[serde(default)]
+    pub supply_points: u32,
+    #[serde(default)]
+    pub unlock_tp_cap: Option<u32>,
+    #[serde(default)]
+    pub unlock_dockyard: bool,
+    #[serde(default)]
+    pub unlock_hulls: Vec<String>,
+    #[serde(default)]
+    pub unlock_equipment: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CampaignSpawnSpec {
+    #[serde(default)]
+    pub col: Option<i32>,
+    #[serde(default)]
+    pub row: Option<i32>,
+    #[serde(default)]
+    pub facing: Option<u8>,
+    #[serde(default)]
+    pub telegraph: Option<String>,
+    #[serde(default)]
+    pub script_tag: Option<String>,
+    #[serde(default)]
+    pub ai_directive: AiDirective,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CampaignStageRules {
     pub require_screen_ship: bool,
     pub allow_add_ships: bool,
     pub max_added_ships: Option<u8>,
+    #[serde(default)]
+    pub max_sortie_ships: Option<u8>,
     pub allow_remove_ships: bool,
     pub allow_change_initial_hull: bool,
     pub allowed_new_hulls: Vec<String>,
@@ -51,6 +98,101 @@ pub struct CampaignShipSlot {
     pub blueprint: ShipBlueprintConfig,
     pub removable: Option<bool>,
     pub locked_fitting: bool,
+    #[serde(default)]
+    pub locked_identity: bool,
+    #[serde(default)]
+    pub is_hero: bool,
+    #[serde(default)]
+    pub spawn: Option<CampaignSpawnSpec>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CampaignScriptSpawn {
+    pub script_id: String,
+    pub side: usize,
+    pub blueprint: ShipBlueprintConfig,
+    pub spawn: CampaignSpawnSpec,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CampaignScriptRule {
+    pub id: String,
+    pub stage_id: String,
+    #[serde(default)]
+    pub repeatable: bool,
+    #[serde(default)]
+    pub required_flags: Vec<String>,
+    #[serde(default)]
+    pub on_battle_start: bool,
+    #[serde(default)]
+    pub min_turn: Option<u32>,
+    #[serde(default)]
+    pub min_pulse: Option<u8>,
+    #[serde(default)]
+    pub on_any_enemy_spotted: bool,
+    #[serde(default)]
+    pub min_turn_or_spotted: Option<u32>,
+    #[serde(default)]
+    pub red_sunk_at_least: Option<u32>,
+    #[serde(default)]
+    pub tag_sunk: Option<String>,
+    #[serde(default)]
+    pub tag_hp_below_pct: Option<String>,
+    #[serde(default)]
+    pub ship_entered_hex_col: Option<i32>,
+    #[serde(default)]
+    pub ship_entered_hex_row: Option<i32>,
+    #[serde(default)]
+    pub ship_entered_radius: Option<i32>,
+    #[serde(default)]
+    pub ship_entered_side: Option<u8>,
+    #[serde(default)]
+    pub all_red_eliminated: bool,
+    #[serde(default)]
+    pub spawns: Vec<CampaignScriptSpawn>,
+    #[serde(default)]
+    pub radio_speaker_key: Option<String>,
+    #[serde(default)]
+    pub radio_text_key: Option<String>,
+    #[serde(default = "default_radio_tone")]
+    pub radio_tone: String,
+    #[serde(default)]
+    pub radio_modal_pause: bool,
+    #[serde(default)]
+    pub set_objective_key: Option<String>,
+    #[serde(default)]
+    pub set_flag: Option<String>,
+    #[serde(default)]
+    pub grant_blue_cp: Option<u32>,
+    #[serde(default)]
+    pub shift_weather: Option<String>,
+    #[serde(default)]
+    pub finish_winner: Option<String>,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CampaignRuntimeState {
+    pub stage_id: String,
+    #[serde(default)]
+    pub hero_ship_id: Option<u32>,
+    #[serde(default)]
+    pub hero_defeat_on_sink: bool,
+    #[serde(default)]
+    pub require_all_red_eliminated: bool,
+    #[serde(default)]
+    pub objective_key: Option<String>,
+    #[serde(default)]
+    pub fired_script_ids: BTreeSet<String>,
+    #[serde(default)]
+    pub flags: BTreeSet<String>,
+    #[serde(default)]
+    pub transmissions: Vec<CampaignRadioTransmission>,
+    #[serde(default)]
+    pub next_transmission_seq: u32,
+    #[serde(default)]
+    pub scripts: Vec<CampaignScriptRule>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,17 +204,38 @@ pub struct CampaignStageDef {
     pub name: String,
     pub briefing: String,
     pub scenario_id: String,
+    #[serde(default = "default_map_id")]
+    pub map_id: String,
+    #[serde(default = "default_time_schedule_id")]
+    pub time_schedule_id: String,
     pub blue_tp_budget: u32,
     pub red_tp_budget: u32,
     pub seed: Option<u32>,
+    #[serde(default)]
+    pub hero_slot_id: Option<String>,
+    #[serde(default)]
+    pub hero_defeat_on_sink: bool,
+    #[serde(default)]
+    pub require_all_red_eliminated: bool,
+    #[serde(default)]
+    pub initial_objective_key: Option<String>,
+    #[serde(default)]
+    pub placeholder_locked: bool,
+    #[serde(default)]
+    pub rewards: CampaignStageReward,
     pub rules: CampaignStageRules,
     pub initial_blue_fleet: Vec<CampaignShipSlot>,
     pub red_fleet: Vec<ShipBlueprintConfig>,
+    #[serde(default)]
+    pub red_spawns: Vec<Option<CampaignSpawnSpec>>,
+    #[serde(default)]
+    pub scripts: Vec<CampaignScriptRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum CampaignValidationError {
     UnknownStage(String),
+    StageLocked(String),
     UnknownSlotId {
         ship: String,
         slot_id: String,
@@ -89,6 +252,9 @@ pub enum CampaignValidationError {
         expected_hull: String,
         found_hull: String,
     },
+    IdentityLocked {
+        ship: String,
+    },
     LockedShipModified {
         ship: String,
     },
@@ -97,6 +263,10 @@ pub enum CampaignValidationError {
     },
     TooManyAddedShips {
         added: usize,
+        max: u8,
+    },
+    TooManyTotalShips {
+        count: usize,
         max: u8,
     },
     NewShipHullForbidden {
@@ -141,6 +311,7 @@ impl fmt::Display for CampaignValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownStage(id) => write!(f, "UnknownStage: unknown campaign stage '{id}'"),
+            Self::StageLocked(id) => write!(f, "StageLocked: campaign stage '{id}' is not yet available"),
             Self::UnknownSlotId { ship, slot_id } => {
                 write!(f, "UnknownSlotId: ship '{ship}' uses unknown campaign slot '{slot_id}'")
             }
@@ -158,6 +329,9 @@ impl fmt::Display for CampaignValidationError {
                 f,
                 "InitialHullChanged: ship '{ship}' must keep hull '{expected_hull}', got '{found_hull}'"
             ),
+            Self::IdentityLocked { ship } => {
+                write!(f, "IdentityLocked: ship '{ship}' name and hull are locked by campaign rules")
+            }
             Self::LockedShipModified { ship } => {
                 write!(f, "LockedShipModified: ship '{ship}' fitting is locked by stage rules")
             }
@@ -166,6 +340,9 @@ impl fmt::Display for CampaignValidationError {
             }
             Self::TooManyAddedShips { added, max } => {
                 write!(f, "TooManyAddedShips: added {added} ships (max {max})")
+            }
+            Self::TooManyTotalShips { count, max } => {
+                write!(f, "TooManyTotalShips: sortied {count} ships (max {max})")
             }
             Self::NewShipHullForbidden { ship, hull_id } => {
                 write!(f, "NewShipHullForbidden: new ship '{ship}' hull '{hull_id}' is not allowed")
@@ -206,6 +383,111 @@ impl fmt::Display for CampaignValidationError {
 }
 
 impl std::error::Error for CampaignValidationError {}
+
+pub fn parse_telegraph(raw: &str) -> Result<Telegraph, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stop" => Ok(Telegraph::Stop),
+        "slow" => Ok(Telegraph::Slow),
+        "half" => Ok(Telegraph::Half),
+        "full" => Ok(Telegraph::Full),
+        "flank" => Ok(Telegraph::Flank),
+        other => Err(format!("invalid spawn_telegraph '{other}'")),
+    }
+}
+
+fn opt_i32_some(t: &TomlTable, key: &str) -> Result<Option<i32>, String> {
+    match t.get(key) {
+        Some(v) => {
+            let n = v.as_i64().map_err(|e| format!("key '{key}': {e}"))?;
+            i32::try_from(n)
+                .map(Some)
+                .map_err(|_| format!("key '{key}': value {n} out of i32 range"))
+        }
+        None => Ok(None),
+    }
+}
+
+fn parse_ai_directive(t: &TomlTable) -> Result<AiDirective, String> {
+    let raw = opt_str(t, "ai_directive")?.unwrap_or_default();
+    let norm = raw.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "standard" {
+        return Ok(AiDirective::Standard);
+    }
+    match norm.as_str() {
+        "patrol_area" => {
+            let col = opt_i32_some(t, "ai_center_col")?
+                .ok_or_else(|| "patrol_area requires ai_center_col".to_string())?;
+            let row = opt_i32_some(t, "ai_center_row")?
+                .ok_or_else(|| "patrol_area requires ai_center_row".to_string())?;
+            let radius = opt_i32_some(t, "ai_radius")?.unwrap_or(3).max(1);
+            Ok(AiDirective::PatrolArea {
+                center: Hex::from_offset(col, row),
+                radius,
+            })
+        }
+        "defend_area" => {
+            let col = opt_i32_some(t, "ai_center_col")?
+                .ok_or_else(|| "defend_area requires ai_center_col".to_string())?;
+            let row = opt_i32_some(t, "ai_center_row")?
+                .ok_or_else(|| "defend_area requires ai_center_row".to_string())?;
+            let radius = opt_i32_some(t, "ai_radius")?.unwrap_or(3).max(1);
+            Ok(AiDirective::DefendArea {
+                center: Hex::from_offset(col, row),
+                radius,
+            })
+        }
+        "rush_flagship" => Ok(AiDirective::RushFlagship),
+        "escape_to_zone" => {
+            let col = opt_i32_some(t, "ai_center_col")?
+                .ok_or_else(|| "escape_to_zone requires ai_center_col".to_string())?;
+            let row = opt_i32_some(t, "ai_center_row")?
+                .ok_or_else(|| "escape_to_zone requires ai_center_row".to_string())?;
+            let radius = opt_i32_some(t, "ai_radius")?.unwrap_or(2).max(0);
+            Ok(AiDirective::EscapeToZone {
+                target: Hex::from_offset(col, row),
+                radius,
+            })
+        }
+        other => Err(format!("invalid ai_directive '{other}'")),
+    }
+}
+
+fn parse_spawn_spec(t: &TomlTable) -> Result<Option<CampaignSpawnSpec>, String> {
+    let col = opt_i32_some(t, "spawn_col")?;
+    let row = opt_i32_some(t, "spawn_row")?;
+    let facing = opt_u8_some(t, "spawn_facing")?;
+    if let Some(f) = facing {
+        if f > 5 {
+            return Err(format!("invalid spawn_facing '{f}', expected 0..=5"));
+        }
+    }
+    let telegraph = opt_str(t, "spawn_telegraph")?.filter(|s| !s.trim().is_empty());
+    if let Some(ref tg) = telegraph {
+        let _ = parse_telegraph(tg)?;
+    }
+    let script_tag = opt_str(t, "script_tag")?.filter(|s| !s.trim().is_empty());
+    let ai_directive = parse_ai_directive(t)?;
+    if col.is_none()
+        && row.is_none()
+        && facing.is_none()
+        && telegraph.is_none()
+        && script_tag.is_none()
+        && ai_directive == AiDirective::Standard
+    {
+        return Ok(None);
+    }
+    if col.is_some() != row.is_some() {
+        return Err("spawn_col and spawn_row must be specified together".to_string());
+    }
+    Ok(Some(CampaignSpawnSpec {
+        col,
+        row,
+        facing,
+        telegraph,
+        script_tag,
+        ai_directive,
+    }))
+}
 
 fn parse_cv_air_wing(raw: Option<String>) -> Result<Option<CvAirWingConfig>, String> {
     let Some(s) = raw else {
@@ -330,6 +612,7 @@ pub fn parse_campaigns_toml(
             require_screen_ship: opt_bool(t, "require_screen_ship", true)?,
             allow_add_ships: opt_bool(t, "allow_add_ships", false)?,
             max_added_ships: opt_u8_some(t, "max_added_ships")?,
+            max_sortie_ships: opt_u8_some(t, "max_sortie_ships")?,
             allow_remove_ships: opt_bool(t, "allow_remove_ships", false)?,
             allow_change_initial_hull: opt_bool(t, "allow_change_initial_hull", false)?,
             allowed_new_hulls: opt_str_array(t, "allowed_new_hulls")?.unwrap_or_default(),
@@ -348,6 +631,14 @@ pub fn parse_campaigns_toml(
             allow_armor_refit: opt_bool(t, "allow_armor_refit", true)?,
         };
 
+        let rewards = CampaignStageReward {
+            supply_points: opt_u32(t, "reward_supply_points", 0)?,
+            unlock_tp_cap: opt_u32_some(t, "reward_unlock_tp_cap")?,
+            unlock_dockyard: opt_bool(t, "reward_unlock_dockyard", false)?,
+            unlock_hulls: opt_str_array(t, "reward_unlock_hulls")?.unwrap_or_default(),
+            unlock_equipment: opt_str_array(t, "reward_unlock_equipment")?.unwrap_or_default(),
+        };
+
         let blue_tp_budget = req_u32(t, "blue_tp_budget")?;
         let red_tp_budget = opt_u32(t, "red_tp_budget", blue_tp_budget)?;
         let stage = CampaignStageDef {
@@ -358,12 +649,24 @@ pub fn parse_campaigns_toml(
             name: req_str(t, "name")?,
             briefing: opt_str(t, "briefing")?.unwrap_or_default(),
             scenario_id: req_str(t, "scenario_id")?,
+            map_id: opt_str(t, "map_id")?.unwrap_or_else(default_map_id),
+            time_schedule_id: opt_str(t, "time_schedule_id")?
+                .unwrap_or_else(default_time_schedule_id),
             blue_tp_budget,
             red_tp_budget,
             seed: opt_u32_some(t, "seed")?,
+            hero_slot_id: opt_str(t, "hero_slot_id")?.filter(|s| !s.trim().is_empty()),
+            hero_defeat_on_sink: opt_bool(t, "hero_defeat_on_sink", false)?,
+            require_all_red_eliminated: opt_bool(t, "require_all_red_eliminated", false)?,
+            initial_objective_key: opt_str(t, "initial_objective_key")?
+                .filter(|s| !s.trim().is_empty()),
+            placeholder_locked: opt_bool(t, "placeholder_locked", false)?,
+            rewards,
             rules,
             initial_blue_fleet: Vec::new(),
             red_fleet: Vec::new(),
+            red_spawns: Vec::new(),
+            scripts: Vec::new(),
         };
         if stages.insert(id.clone(), stage).is_some() {
             return Err(format!("duplicate campaign_stage id '{id}'"));
@@ -386,11 +689,15 @@ pub fn parse_campaigns_toml(
             ));
         }
         let blueprint = parse_ship_blueprint(t, Some(slot_id.clone()))?;
+        let spawn = parse_spawn_spec(t)?;
         let slot = CampaignShipSlot {
             slot_id,
             blueprint,
             removable: opt_bool_some(t, "removable")?,
             locked_fitting: opt_bool(t, "locked_fitting", false)?,
+            locked_identity: opt_bool(t, "locked_identity", false)?,
+            is_hero: opt_bool(t, "is_hero", false)?,
+            spawn,
         };
         stage.initial_blue_fleet.push(slot);
     }
@@ -401,7 +708,76 @@ pub fn parse_campaigns_toml(
             .get_mut(&stage_id)
             .ok_or_else(|| format!("campaign_red_ship references unknown stage '{stage_id}'"))?;
         let blueprint = parse_ship_blueprint(t, None)?;
+        let spawn = parse_spawn_spec(t)?;
         stage.red_fleet.push(blueprint);
+        stage.red_spawns.push(spawn);
+    }
+
+    let mut script_stage_map: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    for t in doc.get_array("campaign_script") {
+        let id = req_str(t, "id")?;
+        let stage_id = req_str(t, "stage_id")?;
+        if script_stage_map.contains_key(&id) {
+            return Err(format!("duplicate campaign_script id '{id}'"));
+        }
+        let stage = stages
+            .get_mut(&stage_id)
+            .ok_or_else(|| format!("campaign_script '{id}' references unknown stage '{stage_id}'"))?;
+        let rule = CampaignScriptRule {
+            id: id.clone(),
+            stage_id: stage_id.clone(),
+            repeatable: opt_bool(t, "repeatable", false)?,
+            required_flags: opt_str_array(t, "required_flags")?.unwrap_or_default(),
+            on_battle_start: opt_bool(t, "on_battle_start", false)?,
+            min_turn: opt_u32_some(t, "min_turn")?,
+            min_pulse: opt_u8_some(t, "min_pulse")?,
+            on_any_enemy_spotted: opt_bool(t, "on_any_enemy_spotted", false)?,
+            min_turn_or_spotted: opt_u32_some(t, "min_turn_or_spotted")?,
+            red_sunk_at_least: opt_u32_some(t, "red_sunk_at_least")?,
+            tag_sunk: opt_str(t, "tag_sunk")?.filter(|s| !s.trim().is_empty()),
+            tag_hp_below_pct: opt_str(t, "tag_hp_below_pct")?.filter(|s| !s.trim().is_empty()),
+            ship_entered_hex_col: opt_i32_some(t, "ship_entered_hex_col")?,
+            ship_entered_hex_row: opt_i32_some(t, "ship_entered_hex_row")?,
+            ship_entered_radius: opt_i32_some(t, "ship_entered_radius")?,
+            ship_entered_side: opt_u8_some(t, "ship_entered_side")?,
+            all_red_eliminated: opt_bool(t, "all_red_eliminated", false)?,
+            spawns: Vec::new(),
+            radio_speaker_key: opt_str(t, "radio_speaker_key")?.filter(|s| !s.trim().is_empty()),
+            radio_text_key: opt_str(t, "radio_text_key")?.filter(|s| !s.trim().is_empty()),
+            radio_tone: opt_str(t, "radio_tone")?.unwrap_or_else(default_radio_tone),
+            radio_modal_pause: opt_bool(t, "radio_modal_pause", false)?,
+            set_objective_key: opt_str(t, "set_objective_key")?.filter(|s| !s.trim().is_empty()),
+            set_flag: opt_str(t, "set_flag")?.filter(|s| !s.trim().is_empty()),
+            grant_blue_cp: opt_u32_some(t, "grant_blue_cp")?,
+            shift_weather: opt_str(t, "shift_weather")?.filter(|s| !s.trim().is_empty()),
+            finish_winner: opt_str(t, "finish_winner")?.filter(|s| !s.trim().is_empty()),
+            finish_reason: opt_str(t, "finish_reason")?.filter(|s| !s.trim().is_empty()),
+        };
+        let idx = stage.scripts.len();
+        stage.scripts.push(rule);
+        script_stage_map.insert(id, (stage_id, idx));
+    }
+
+    for t in doc.get_array("campaign_script_spawn") {
+        let script_id = req_str(t, "script_id")?;
+        let side_u32 = opt_u32(t, "side", 1)?;
+        if side_u32 > 1 {
+            return Err(format!(
+                "campaign_script_spawn for '{script_id}' has invalid side '{side_u32}'"
+            ));
+        }
+        let (stage_id, idx) = script_stage_map
+            .get(&script_id)
+            .ok_or_else(|| format!("campaign_script_spawn references unknown script '{script_id}'"))?;
+        let blueprint = parse_ship_blueprint(t, None)?;
+        let spawn = parse_spawn_spec(t)?.unwrap_or_default();
+        let stage = stages.get_mut(stage_id).unwrap();
+        stage.scripts[*idx].spawns.push(CampaignScriptSpawn {
+            script_id,
+            side: side_u32 as usize,
+            blueprint,
+            spawn,
+        });
     }
 
     Ok((campaigns, stages))
@@ -450,7 +826,19 @@ pub fn validate_campaign_fleet(
         .campaign_stages
         .get(stage_id)
         .ok_or_else(|| CampaignValidationError::UnknownStage(stage_id.to_string()))?;
+    if stage.placeholder_locked {
+        return Err(CampaignValidationError::StageLocked(stage.id.clone()));
+    }
     let rules = &stage.rules;
+
+    if let Some(max_total) = rules.max_sortie_ships {
+        if configs.len() > max_total as usize {
+            return Err(CampaignValidationError::TooManyTotalShips {
+                count: configs.len(),
+                max: max_total,
+            });
+        }
+    }
 
     let slot_map: BTreeMap<&str, &CampaignShipSlot> = stage
         .initial_blue_fleet
@@ -474,6 +862,14 @@ pub fn validate_campaign_fleet(
             if !seen_slots.insert(slot_id) {
                 return Err(CampaignValidationError::DuplicateSlotId {
                     slot_id: slot_id.to_string(),
+                });
+            }
+            if slot.locked_identity
+                && (cfg.name.trim() != slot.blueprint.name.trim()
+                    || cfg.hull_id != slot.blueprint.hull_id)
+            {
+                return Err(CampaignValidationError::IdentityLocked {
+                    ship: cfg.name.clone(),
                 });
             }
             if !rules.allow_change_initial_hull && cfg.hull_id != slot.blueprint.hull_id {
@@ -721,6 +1117,18 @@ pub fn validate_campaign_cross_refs(reg: &DataRegistry) -> Result<(), String> {
                 stage.id, stage.scenario_id
             ));
         }
+        if !MAP_PRESET_IDS.contains(&stage.map_id.as_str()) {
+            return Err(format!(
+                "campaign stage '{}' references unknown map_id '{}'",
+                stage.id, stage.map_id
+            ));
+        }
+        if !TIME_SCHEDULE_IDS.contains(&stage.time_schedule_id.as_str()) {
+            return Err(format!(
+                "campaign stage '{}' references unknown time_schedule_id '{}'",
+                stage.id, stage.time_schedule_id
+            ));
+        }
         for prereq in &stage.prerequisite_stage_ids {
             if !reg.campaign_stages.contains_key(prereq) {
                 return Err(format!(
@@ -737,6 +1145,7 @@ pub fn validate_campaign_cross_refs(reg: &DataRegistry) -> Result<(), String> {
             .chain(stage.rules.forbidden_equipment.iter())
             .chain(stage.rules.new_ship_allowed_equipment.iter().flatten())
             .chain(stage.rules.new_ship_forbidden_equipment.iter())
+            .chain(stage.rewards.unlock_equipment.iter())
         {
             if !reg.equipment.contains_key(eq_id) {
                 return Err(format!(
@@ -745,13 +1154,73 @@ pub fn validate_campaign_cross_refs(reg: &DataRegistry) -> Result<(), String> {
                 ));
             }
         }
-        for hull_id in &stage.rules.allowed_new_hulls {
-            if !reg.hulls.contains_key(hull_id) {
+        for hull_id in stage
+            .rules
+            .allowed_new_hulls
+            .iter()
+            .chain(stage.rewards.unlock_hulls.iter())
+        {
+            let hull = reg.hulls.get(hull_id).ok_or_else(|| {
+                format!(
+                    "campaign stage '{}' references unknown hull '{}'",
+                    stage.id, hull_id
+                )
+            })?;
+            if hull.campaign_only {
                 return Err(format!(
-                    "campaign stage '{}' references unknown allowed_new_hull '{}'",
+                    "campaign stage '{}' cannot unlock/allow campaign_only hull '{}'",
                     stage.id, hull_id
                 ));
             }
+        }
+        if let Some(hero_slot) = &stage.hero_slot_id {
+            if !stage
+                .initial_blue_fleet
+                .iter()
+                .any(|s| s.slot_id == *hero_slot)
+            {
+                return Err(format!(
+                    "campaign stage '{}' hero_slot_id '{}' not found in initial_blue_fleet",
+                    stage.id, hero_slot
+                ));
+            }
+        }
+
+        for script in &stage.scripts {
+            if let Some(w) = &script.shift_weather {
+                WeatherKind::parse(w).map_err(|e| {
+                    format!("campaign script '{}' invalid shift_weather: {e}", script.id)
+                })?;
+            }
+            if let Some(hp_rule) = &script.tag_hp_below_pct {
+                let parts: Vec<&str> = hp_rule.split(':').collect();
+                if parts.len() != 2 || parts[0].trim().is_empty() || parts[1].trim().parse::<u32>().is_err() {
+                    return Err(format!(
+                        "campaign script '{}' invalid tag_hp_below_pct '{}', expected 'tag:pct'",
+                        script.id, hp_rule
+                    ));
+                }
+            }
+            if let Some(fw) = &script.finish_winner {
+                if !matches!(fw.as_str(), "blue" | "red" | "draw") {
+                    return Err(format!(
+                        "campaign script '{}' invalid finish_winner '{}'",
+                        script.id, fw
+                    ));
+                }
+            }
+            for sp in &script.spawns {
+                validate_ship_design_with_options(reg, &sp.blueprint, true).map_err(|e| {
+                    format!(
+                        "campaign script '{}' spawn '{}' invalid: {e}",
+                        script.id, sp.blueprint.name
+                    )
+                })?;
+            }
+        }
+
+        if stage.placeholder_locked {
+            continue;
         }
 
         let initial_blue: Vec<ShipBlueprintConfig> = stage
@@ -765,14 +1234,9 @@ pub fn validate_campaign_cross_refs(reg: &DataRegistry) -> Result<(), String> {
                 stage.id
             )
         })?;
-        validate_fleet_with_options(reg, &stage.red_fleet, stage.red_tp_budget, false).map_err(
-            |e| {
-                format!(
-                    "campaign stage '{}' red fleet invalid: {e}",
-                    stage.id
-                )
-            },
-        )?;
+        validate_campaign_npc_fleet(reg, &stage.red_fleet, stage.red_tp_budget).map_err(|e| {
+            format!("campaign stage '{}' red fleet invalid: {e}", stage.id)
+        })?;
     }
 
     // Detect prerequisite dependency cycles via 3-color DFS (0=unvisited, 1=visiting, 2=done).
