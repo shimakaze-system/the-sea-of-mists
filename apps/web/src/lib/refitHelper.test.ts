@@ -5,7 +5,10 @@ import {
   buildShimakazeLockedBlueprint,
   canTriggerShimakazeInCampaign,
   checkEquipmentCompatibility,
+  formatPropulsionPackageLabel,
   formatRefitValidationError,
+  formatSecondaryPackageLabel,
+  formatTorpedoPackageLabel,
   getAllowedPropulsionPackages,
   getAllowedSecondaryPackages,
   getAllowedTorpedoPackages,
@@ -358,6 +361,46 @@ describe("Shimakaze easter egg helpers", () => {
       expect(m1, locale).not.toMatch(/[{}]/);
       expect(m2, locale).not.toMatch(/[{}]/);
       expect(m2, locale).toContain("2 / 1");
+    }
+  });
+
+  it("displays historical equipment names instead of stock labels for Shimakaze across all 4 locales", () => {
+    const shimaHull = makeHull({
+      id: "dd_shimakaze",
+      ship_class: "DD",
+      nation: "IJN",
+      locked_refit: true,
+      torpedo_tubes: 15,
+    });
+    const fubukiHull = makeHull({
+      id: "dd_fubuki",
+      ship_class: "DD",
+      nation: "IJN",
+      torpedo_tubes: 9,
+      secondary_barrels: 0,
+    });
+
+    expect(getAllowedSecondaryPackages(shimaHull)).toEqual(["Stock"]);
+    expect(getAllowedPropulsionPackages(shimaHull)).toEqual(["Stock"]);
+    expect(getAllowedTorpedoPackages(shimaHull)).toEqual(["Stock"]);
+
+    const forbiddenStock = ["原廠配置", "原厂配置", "原廠輪機", "原厂轮机", "Stock Fit", "Stock Machinery", "標準装備", "標準機関"];
+    for (const [locale, dict] of Object.entries(DICTS)) {
+      const sec = formatSecondaryPackageLabel(shimaHull, "Stock", dict);
+      const prop = formatPropulsionPackageLabel(shimaHull, "Stock", dict);
+      const torp = formatTorpedoPackageLabel(shimaHull, "Stock", dict);
+      expect(sec, `${locale} sec`).toBe(dict.shimakazeSecondaryFit);
+      expect(prop, `${locale} prop`).toBe(dict.shimakazePropulsionFit);
+      expect(torp, `${locale} torp`).toBe(dict.shimakazeTorpedoFit);
+      for (const bad of forbiddenStock) {
+        expect(sec, `${locale} sec`).not.toBe(bad);
+        expect(prop, `${locale} prop`).not.toBe(bad);
+        expect(torp, `${locale} torp`).not.toBe(bad);
+      }
+
+      expect(formatSecondaryPackageLabel(fubukiHull, "Stock", dict)).toBe(dict.secondaryPackages.Stock);
+      expect(formatPropulsionPackageLabel(fubukiHull, "Stock", dict)).toBe(dict.propulsionPackages.Stock);
+      expect(formatTorpedoPackageLabel(fubukiHull, "Stock", dict)).toBe(dict.torpedoPackages.Stock);
     }
   });
 });

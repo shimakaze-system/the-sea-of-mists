@@ -29,7 +29,10 @@ import {
   buildShimakazeLockedBlueprint,
   canTriggerShimakazeInCampaign,
   checkEquipmentCompatibility,
+  formatPropulsionPackageLabel,
   formatRefitValidationError,
+  formatSecondaryPackageLabel,
+  formatTorpedoPackageLabel,
   getAllowedPropulsionPackages,
   getAllowedSecondaryPackages,
   getAllowedTorpedoPackages,
@@ -955,7 +958,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                         const banned = rules.forbidden_secondary_packages.includes(pkg);
                         return (
                           <option key={pkg} value={pkg} disabled={banned}>
-                            {dict.secondaryPackages[pkg]}
+                            {formatSecondaryPackageLabel(selectedHull, pkg, dict)}
                             {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
                           </option>
                         );
@@ -979,10 +982,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     >
                       {getAllowedTorpedoPackages(selectedHull).map((pkg) => {
                         const banned = rules.forbidden_torpedo_packages.includes(pkg);
-                        const lbl =
-                          pkg === "HeavyOrOxygen" && selectedHull.nation === "IJN"
-                            ? dict.torpedoPackages.HeavyOxygenIjn
-                            : dict.torpedoPackages[pkg];
+                        const lbl = formatTorpedoPackageLabel(selectedHull, pkg, dict);
                         return (
                           <option key={pkg} value={pkg} disabled={banned}>
                             {lbl}
@@ -1008,7 +1008,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                         const banned = rules.forbidden_propulsion_packages.includes(pkg);
                         return (
                           <option key={pkg} value={pkg} disabled={banned}>
-                            {dict.propulsionPackages[pkg]}
+                            {formatPropulsionPackageLabel(selectedHull, pkg, dict)}
                             {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
                           </option>
                         );
