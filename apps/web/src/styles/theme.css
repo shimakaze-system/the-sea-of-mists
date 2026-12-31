@@ -3523,7 +3523,7 @@ canvas {
 /* Main Sticky 2-Column Workbench */
 .dockyard-workbench {
   display: grid;
-  grid-template-columns: minmax(0, 1.24fr) minmax(370px, 0.76fr);
+  grid-template-columns: minmax(0, 1.18fr) minmax(390px, 0.82fr);
   gap: 14px;
   align-items: start;
   margin-bottom: 14px;
@@ -3535,6 +3535,17 @@ canvas {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.dockyard-sticky-col .data-table th,
+.dockyard-sticky-col .data-table td {
+  padding: 4px 4px;
+  font-size: 11px;
+}
+
+.dockyard-sticky-col .data-table .badge {
+  font-size: 9.5px;
+  padding: 1px 4px;
 }
 
 /* Roster Rows */
@@ -3775,11 +3786,16 @@ canvas {
   border-style: dashed;
 }
 
-.app-shell[data-eva-theme="mono"] .seg-toggle-btn.active {
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn.active,
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn.active:hover:not(:disabled) {
   background: #ffffff;
   border-color: #ffffff;
   color: #000000;
   box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn.active:hover:not(:disabled) {
+  border-style: dashed;
 }
 
 /* CV Air Wing Cards */
