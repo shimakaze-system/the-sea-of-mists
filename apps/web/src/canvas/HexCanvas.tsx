@@ -4249,8 +4249,8 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
       <div
         style={{
           position: "absolute",
-          bottom: 10,
-          right: 10,
+          bottom: 12,
+          right: 12,
           display: "flex",
           gap: 4,
           zIndex: 10,

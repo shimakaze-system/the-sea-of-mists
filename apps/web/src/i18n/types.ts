@@ -698,6 +698,9 @@ export interface TranslationDict {
   squallPenaltyTag: string;
   // EVA emergency alert, halfway countdown, aviation block reasons, expanded hover hints
   evaEmergencyStamp: string;
+  evaCueOrdersStamp: string;
+  evaCueStandbyStamp: string;
+  evaCueResolvingStamp: string;
   countdownHalfTitle: string;
   countdownHalfPlanningDesc: string;
   countdownHalfInterruptDesc: string;

@@ -102,6 +102,12 @@ import { translateError, type TranslationDict } from "../i18n";
 import { formatEmergencyActionLabel, formatInterruptTrigger, formatPulseEvent, getPulseEventTone, interpolate } from "../i18n/format";
 import { api, roomWsUrl } from "../lib/api";
 import {
+  battleFrameContainerClass,
+  phaseBadgeVariantForCue,
+  resolveBattleFrameCue,
+  shouldShowBattleCueOverlay,
+} from "../lib/battleFrameCue";
+import {
   getNextCampaignStage,
   loadCampaignProgress,
   markCampaignStageCompleted,
@@ -3185,8 +3191,13 @@ export const BattlePage: React.FC<BattlePageProps> = ({
     );
   };
 
-  const isEmergencyAlert =
-    phaseKind === "interrupt" && !syncMask && Boolean(view?.interrupt_pending_for_me);
+  const frameCue = resolveBattleFrameCue({
+    phaseKind,
+    submittedWait,
+    syncMask,
+    interruptPendingForMe: Boolean(view?.interrupt_pending_for_me),
+  });
+  const isEmergencyAlert = frameCue === "emergency";
   const remainingMs = deadlineMs !== null ? Math.max(0, deadlineMs - nowMs) : null;
   const halfAlert = evaluateCountdownHalfAlert(
     remainingMs,
@@ -3199,7 +3210,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
   };
 
   return (
-    <div className={`battle-container${isEmergencyAlert ? " eva-emergency-active" : ""}`}>
+    <div className={`battle-container ${battleFrameContainerClass(frameCue)}`}>
       {error && <div className="alert alert-error" style={{ marginBottom: 0 }}>{error}</div>}
       {mode === "online" && !oppConnected && phaseKind !== "finished" && (
         <div className="alert alert-warn" style={{ marginBottom: 0 }}>{dict.opponentDisconnected}</div>
@@ -3222,7 +3233,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             </span>
           )}
           <span
-            className={`badge ${isEmergencyAlert ? "badge-crimson" : "badge-fog"}`}
+            className={`badge ${phaseBadgeVariantForCue(frameCue)}`}
             data-hint-title={dict.phasePlanning}
             data-hint={dict.uiHints.phase}
             data-hint-pos="bottom"
@@ -3230,7 +3241,9 @@ export const BattlePage: React.FC<BattlePageProps> = ({
             {phaseKind === "planning"
               ? dict.phasePlanning
               : phaseKind === "interrupt"
-                ? dict.phaseInterrupt
+                ? syncMask
+                  ? dict.syncMaskTitle
+                  : dict.phaseInterrupt
                 : phaseKind === "resolving"
                   ? dict.phaseResolving
                   : dict.phaseFinished}
@@ -3778,6 +3791,26 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                 <span className="eva-emergency-dot" />
                 <span>{dict.evaEmergencyStamp}</span>
                 <span className="eva-emergency-dot" />
+              </div>
+            </div>
+          )}
+
+          {shouldShowBattleCueOverlay(frameCue) && (
+            <div className={`eva-cue-overlay cue-${frameCue}`} aria-hidden="true">
+              <div className="eva-cue-corner tl" />
+              <div className="eva-cue-corner tr" />
+              <div className="eva-cue-corner bl" />
+              <div className="eva-cue-corner br" />
+              <div className="eva-cue-stamp">
+                <span className="eva-cue-dot" />
+                <span>
+                  {frameCue === "action"
+                    ? dict.evaCueOrdersStamp
+                    : frameCue === "standby"
+                      ? dict.evaCueStandbyStamp
+                      : dict.evaCueResolvingStamp}
+                </span>
+                <span className="eva-cue-dot" />
               </div>
             </div>
           )}
@@ -6748,12 +6781,12 @@ export const BattlePage: React.FC<BattlePageProps> = ({
           </div>
 
           <div className="side-dock-footer">
-            {phaseKind === "interrupt" && view?.interrupt_pending_for_me ? (
+            {isEmergencyAlert ? (
               <>
                 <div className="side-dock-footer-meta">
                   <span>
                     {interpolate(dict.stickyFooterInterrupt, {
-                      cp: Math.max(0, (view.cp ?? 0) - emergencyCpSpend),
+                      cp: Math.max(0, (view?.cp ?? 0) - emergencyCpSpend),
                     })}
                   </span>
                 </div>
@@ -6853,7 +6886,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                   data-hint={dict.actionHints.submitOrdersBtn}
                   data-hint-pos="top"
                 >
-                  {submittedWait ? dict.submittedWaitBtn : dict.submitOrdersBtn}
+                  {submittedWait || phaseKind === "interrupt" ? dict.submittedWaitBtn : dict.submitOrdersBtn}
                 </button>
               </>
             )}

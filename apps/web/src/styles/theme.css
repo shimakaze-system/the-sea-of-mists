@@ -35,6 +35,11 @@
   --eu-glow: 0 0 8px rgba(240, 135, 36, 0.28);
   --eu-mint-glow: 0 0 6px rgba(94, 227, 155, 0.24);
   --eu-alert-glow: 0 0 10px rgba(224, 54, 28, 0.42);
+  --eu-mint-ink: #b8f7d4;
+  --eu-standby: #7c8594;
+  --eu-standby-soft: rgba(124, 133, 148, 0.16);
+  --eu-standby-ink: #cbd5e1;
+  --eu-standby-glow: 0 0 6px rgba(124, 133, 148, 0.18);
   --eu-ease-out: steps(4, end);
 
   --font-pixel-latin: "Silkscreen", "Cubic 11", monospace;
@@ -91,6 +96,11 @@
   --eu-glow: none;
   --eu-mint-glow: none;
   --eu-alert-glow: none;
+  --eu-mint-ink: #ffffff;
+  --eu-standby: #ffffff;
+  --eu-standby-soft: #000000;
+  --eu-standby-ink: #ffffff;
+  --eu-standby-glow: none;
 }
 
 * {
@@ -2168,8 +2178,8 @@ canvas {
 /* Collapsible Tactical Minimap */
 .tactical-minimap-box {
   position: absolute;
-  right: 10px;
-  bottom: 48px;
+  right: 12px;
+  bottom: 50px;
   z-index: 12;
   display: flex;
   flex-direction: column;
@@ -2334,6 +2344,179 @@ canvas {
   background: var(--eu-alert);
   box-shadow: 0 0 6px var(--eu-alert);
   animation: eva-blink 0.8s steps(2, end) infinite;
+}
+
+/* Operational State Frame Cues (Action = Yellow, Standby = Gray, Resolving = Green) */
+@keyframes eva-resolving-breathe {
+  0%, 100% {
+    box-shadow:
+      0 0 6px rgba(94, 227, 155, 0.24),
+      inset 0 0 10px rgba(94, 227, 155, 0.08);
+  }
+  50% {
+    box-shadow:
+      0 0 14px rgba(94, 227, 155, 0.44),
+      inset 0 0 18px rgba(94, 227, 155, 0.16);
+  }
+}
+
+.battle-container.battle-cue-action {
+  box-shadow:
+    inset 0 0 0 2px rgba(240, 135, 36, 0.78),
+    inset 0 0 18px rgba(240, 135, 36, 0.16);
+}
+
+.battle-container.battle-cue-standby {
+  box-shadow:
+    inset 0 0 0 2px var(--eu-standby),
+    inset 0 0 16px rgba(124, 133, 148, 0.14);
+}
+
+.battle-container.battle-cue-standby .battle-hud {
+  border-color: var(--eu-standby);
+  box-shadow: var(--eu-standby-glow);
+}
+
+.battle-container.battle-cue-standby .canvas-frame {
+  border-color: var(--eu-standby);
+  box-shadow: var(--eu-standby-glow);
+}
+
+.battle-container.battle-cue-standby .side-dock-footer {
+  border-color: var(--eu-standby);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.78), var(--eu-standby-glow);
+}
+
+.battle-container.battle-cue-standby .side-dock-footer-meta {
+  color: var(--eu-standby-ink);
+}
+
+.battle-container.battle-cue-standby .side-dock-submit-btn:disabled {
+  background: var(--eu-surface-3);
+  color: var(--eu-standby-ink);
+  box-shadow:
+    0 -2px 0 0 var(--eu-standby),
+    0 2px 0 0 var(--eu-standby),
+    -2px 0 0 0 var(--eu-standby),
+    2px 0 0 0 var(--eu-standby);
+  opacity: 0.9;
+}
+
+.battle-container.battle-cue-standby .interrupt-dock {
+  border-color: var(--eu-standby);
+  box-shadow: var(--eu-standby-glow), 0 8px 24px rgba(0, 0, 0, 0.75);
+}
+
+.battle-container.battle-cue-resolving {
+  box-shadow:
+    inset 0 0 0 2px var(--eu-mint),
+    inset 0 0 18px rgba(94, 227, 155, 0.18);
+}
+
+.battle-container.battle-cue-resolving .battle-hud {
+  border-color: var(--eu-mint);
+  box-shadow: var(--eu-mint-glow);
+}
+
+.battle-container.battle-cue-resolving .canvas-frame {
+  border-color: var(--eu-mint);
+  animation: eva-resolving-breathe 2.2s ease-in-out infinite;
+}
+
+.battle-container.battle-cue-resolving .side-dock-footer {
+  border-color: var(--eu-mint);
+  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.78), var(--eu-mint-glow);
+}
+
+.battle-container.battle-cue-resolving .side-dock-footer-meta {
+  color: var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .side-dock-submit-btn {
+  background: var(--eu-mint);
+  color: #05140c;
+  box-shadow:
+    0 -2px 0 0 var(--eu-mint),
+    0 2px 0 0 var(--eu-mint),
+    -2px 0 0 0 var(--eu-mint),
+    2px 0 0 0 var(--eu-mint),
+    2px 2px 0 0 var(--eu-px-shadow),
+    var(--eu-mint-glow);
+}
+
+.eva-cue-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.eva-cue-overlay.cue-action {
+  --cue-color: var(--eu-accent);
+  --cue-ink: var(--eu-warn-ink);
+  --cue-glow: var(--eu-glow);
+}
+
+.eva-cue-overlay.cue-standby {
+  --cue-color: var(--eu-standby);
+  --cue-ink: var(--eu-standby-ink);
+  --cue-glow: var(--eu-standby-glow);
+}
+
+.eva-cue-overlay.cue-resolving {
+  --cue-color: var(--eu-mint);
+  --cue-ink: var(--eu-mint-ink);
+  --cue-glow: var(--eu-mint-glow);
+}
+
+.eva-cue-corner {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--cue-color);
+  opacity: 0.88;
+}
+
+.eva-cue-corner.tl { top: 4px; left: 4px; border-right: none; border-bottom: none; }
+.eva-cue-corner.tr { top: 4px; right: 4px; border-left: none; border-bottom: none; }
+.eva-cue-corner.bl { bottom: 4px; left: 4px; border-right: none; border-top: none; }
+.eva-cue-corner.br { bottom: 4px; right: 4px; border-left: none; border-top: none; }
+
+.eva-cue-stamp {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 12px;
+  background: rgba(12, 12, 15, 0.9);
+  border: 1px solid var(--cue-color);
+  color: var(--cue-ink);
+  font-family: var(--eva-mono);
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  box-shadow: var(--cue-glow);
+  white-space: nowrap;
+}
+
+.eva-cue-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  background: var(--cue-color);
+  box-shadow: 0 0 5px var(--cue-color);
+}
+
+.eva-cue-overlay.cue-standby .eva-cue-dot {
+  animation: eva-blink 1.8s steps(2, end) infinite;
+}
+
+.eva-cue-overlay.cue-resolving .eva-cue-dot {
+  animation: eva-blink 0.9s steps(2, end) infinite;
 }
 
 /* Center-Left Halfway Countdown Warning Plaque */
@@ -3331,6 +3514,46 @@ canvas {
   color: #0b0607;
 }
 
+.battle-container.battle-cue-resolving .pulse-playback-hud {
+  border-color: var(--eu-mint);
+  box-shadow: var(--eu-mint-glow);
+}
+
+.battle-container.battle-cue-resolving .pulse-playback-label {
+  color: var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .pulse-playback-dot {
+  background: var(--eu-mint);
+  box-shadow: 0 0 6px var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .pulse-step-chip.active {
+  border-color: var(--eu-mint);
+  background: var(--eu-mint);
+  color: #05140c;
+  box-shadow: 0 0 8px rgba(94, 227, 155, 0.5);
+}
+
+.battle-container.battle-cue-resolving .pulse-ctrl-btn {
+  border-color: var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .pulse-ctrl-btn:hover {
+  background: var(--eu-mint-soft);
+  color: var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .pulse-ctrl-btn.skip {
+  border-color: var(--eu-mint);
+  color: var(--eu-mint);
+}
+
+.battle-container.battle-cue-resolving .pulse-ctrl-btn.skip:hover {
+  background: var(--eu-mint);
+  color: #05140c;
+}
+
 .app-shell[data-eva-theme="mono"] .pulse-playback-hud {
   background: #000000;
   color: #ffffff;
@@ -3385,6 +3608,132 @@ canvas {
 .app-shell[data-eva-theme="mono"] .pulse-ctrl-btn.skip:hover {
   background: #ffffff;
   color: #000000;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-action,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving {
+  box-shadow: inset 0 0 0 2px #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-action .canvas-frame,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .canvas-frame,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .canvas-frame {
+  border-color: #ffffff;
+  box-shadow: none;
+  animation: none;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .battle-hud,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .battle-hud,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .side-dock-footer,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .side-dock-footer {
+  background: #000000;
+  border-color: #ffffff;
+  box-shadow:
+    0 -2px 0 0 #ffffff,
+    0 2px 0 0 #ffffff,
+    -2px 0 0 0 #ffffff,
+    2px 0 0 0 #ffffff,
+    3px 3px 0 0 #000000,
+    3px 3px 0 2px #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .interrupt-dock {
+  background: #000000;
+  border-color: #ffffff;
+  box-shadow:
+    0 -2px 0 0 #ffffff,
+    0 2px 0 0 #ffffff,
+    -2px 0 0 0 #ffffff,
+    2px 0 0 0 #ffffff,
+    3px 3px 0 0 #000000,
+    3px 3px 0 2px #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .side-dock-footer-meta,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .side-dock-footer-meta {
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .eva-cue-corner {
+  border-color: #ffffff;
+  opacity: 1;
+}
+
+.app-shell[data-eva-theme="mono"] .eva-cue-stamp {
+  background: #000000;
+  border-color: #ffffff;
+  color: #ffffff;
+  box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .eva-cue-dot {
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-playback-hud {
+  background: #000000;
+  color: #ffffff;
+  border-color: #ffffff;
+  box-shadow:
+    0 -2px 0 0 #ffffff,
+    0 2px 0 0 #ffffff,
+    -2px 0 0 0 #ffffff,
+    2px 0 0 0 #ffffff,
+    3px 3px 0 0 #000000,
+    3px 3px 0 2px #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-playback-label {
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-playback-dot {
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-step-chip.active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-ctrl-btn,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-ctrl-btn.skip {
+  background: #000000;
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-ctrl-btn:hover,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .pulse-ctrl-btn.skip:hover {
+  background: #ffffff;
+  color: #000000;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-standby .side-dock-submit-btn:disabled {
+  background: #000000;
+  color: #ffffff;
+  border: 1px dashed #ffffff;
+  box-shadow: none;
+  opacity: 0.55;
+}
+
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .side-dock-submit-btn,
+.app-shell[data-eva-theme="mono"] .battle-container.battle-cue-resolving .side-dock-submit-btn:hover:not(:disabled) {
+  background: #ffffff;
+  color: #000000;
+  box-shadow:
+    0 -2px 0 0 #ffffff,
+    0 2px 0 0 #ffffff,
+    -2px 0 0 0 #ffffff,
+    2px 0 0 0 #ffffff,
+    2px 2px 0 0 #000000,
+    2px 2px 0 2px #ffffff;
 }
 
 .mono,
