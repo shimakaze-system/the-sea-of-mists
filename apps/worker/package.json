@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --env dev",
-    "deploy": "wrangler deploy && node ./scripts/sync-observability.mjs && node ./scripts/clear-replays.mjs",
+    "deploy": "wrangler deploy --env=\"\" && node ./scripts/sync-observability.mjs && node ./scripts/clear-replays.mjs",
+    "deploy:keep-replays": "wrangler deploy --env=\"\" && node ./scripts/sync-observability.mjs",
+    "deploy:beta": "wrangler deploy --env beta && WORKER_SCRIPT_NAME=the-sea-of-mists-api-beta node ./scripts/sync-observability.mjs",
     "observability:sync": "node ./scripts/sync-observability.mjs",
     "replays:clear": "node ./scripts/clear-replays.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply the-sea-of-mists-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply the-sea-of-mists-db --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply the-sea-of-mists-db --remote --env=\"\"",
+    "db:migrate:beta": "wrangler d1 migrations apply the-sea-of-mists-db-beta --remote --env beta"
   },
   "dependencies": {
     "@simplewebauthn/server": "^13.1.2",

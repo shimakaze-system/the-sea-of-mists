@@ -7,10 +7,23 @@ const buildVersion =
   process.env.GITHUB_SHA?.slice(0, 12) ||
   String(Date.now());
 const builtAt = new Date().toISOString();
+const apiOrigin = new URL(
+  process.env.VITE_API_BASE || "https://mists-api.fubuki.me",
+).origin;
+const wsUrl = new URL(
+  process.env.VITE_WS_BASE || "wss://mists-api.fubuki.me",
+);
+const wsOrigin = `${wsUrl.protocol}//${wsUrl.host}`;
 
 function emitVersionManifest(): Plugin {
   return {
     name: "emit-version-manifest",
+    transformIndexHtml(html) {
+      return html.replace(
+        "https://mists-api.fubuki.me wss://mists-api.fubuki.me",
+        `${apiOrigin} ${wsOrigin}`,
+      );
+    },
     generateBundle() {
       this.emitFile({
         type: "asset",
