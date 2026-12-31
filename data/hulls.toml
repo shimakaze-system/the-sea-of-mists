@@ -1293,3 +1293,53 @@ smoke_charges = 2
 default_flash_protection = true
 size_spot_mod = 0.73
 equipment_slots = 2
+
+# ---------------------------------------------------------------------------
+# Hidden Easter-Egg Hull (1943 Type C Destroyer IJN Shimakaze)
+# ---------------------------------------------------------------------------
+
+[[hull]]
+id = "dd_shimakaze"
+name = "岛风型驱逐舰"
+nation = "IJN"
+ship_class = "DD"
+hidden = true
+locked_refit = true
+unique_per_fleet = true
+default_equipment_ids = ["shimakaze_boilers", "shimakaze_radar", "shimakaze_torp_director"]
+base_tp = 175
+tonnage = 2567
+overweight_tonnage = 2850
+max_tonnage = 3050
+max_speed_hex = 6
+cruise_knots = 40.9
+turn_interval_pulses = 3
+rudder_lag_pulses = 0
+structure = 185.0
+buoyancy = 175.0
+belt_armor_mm = 0.0
+deck_armor_mm = 0.0
+turret_armor_mm = 15.0
+torpedo_defense = 0.0
+stock_tds_level = 0
+main_gun_id = "gun_127_ijn_d"
+fore_turrets = 1
+aft_turrets = 2
+barrels_per_turret = 2
+main_turret_layout = "1:fore:2,2:aft:2,3:aft:2"
+secondary_gun_id = ""
+secondary_barrels = 0
+torpedo_id = "torp_610_type93_ijn"
+torpedo_tubes = 15
+torpedo_salvos = 1
+torpedo_mount_layout = "center:3x5"
+aa_rating = 6.0
+floatplanes = 0
+catapults = 0
+carrier_recon_flights = 0
+carrier_torpedo_flights = 0
+carrier_fighter_flights = 0
+smoke_charges = 2
+default_flash_protection = true
+size_spot_mod = 0.78
+equipment_slots = 3

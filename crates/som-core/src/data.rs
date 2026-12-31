@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use crate::gunnery::{default_main_turrets, parse_main_turret_layout, MainTurretSpec};
 use crate::hex::Facing;
 use crate::toml_lite::{
-    opt_bool, opt_f64, opt_str, opt_u32, opt_u8, parse_toml, req_bool, req_f64, req_str,
-    req_str_array, req_u32, req_u8,
+    opt_bool, opt_f64, opt_str, opt_str_array, opt_u32, opt_u8, parse_toml, req_bool, req_f64,
+    req_str, req_str_array, req_u32, req_u8,
 };
 use crate::torpedo::{parse_mount_layout, TorpedoMountSpec};
 
@@ -192,6 +192,9 @@ pub enum EquipmentEffect {
     DeckTorpedoReload,
     EnhancedIllumination,
     FleetFlagshipRadio,
+    ExperimentalKamponBoilers,
+    DualRadarSuite,
+    ZeroTorpedoDirector,
 }
 
 impl EquipmentEffect {
@@ -209,6 +212,9 @@ impl EquipmentEffect {
             "deck_torpedo_reload" => Ok(Self::DeckTorpedoReload),
             "enhanced_illumination" => Ok(Self::EnhancedIllumination),
             "fleet_flagship_radio" => Ok(Self::FleetFlagshipRadio),
+            "experimental_kampon_boilers" => Ok(Self::ExperimentalKamponBoilers),
+            "dual_radar_suite" => Ok(Self::DualRadarSuite),
+            "zero_torpedo_director" => Ok(Self::ZeroTorpedoDirector),
             other => Err(format!("unknown equipment effect '{other}'")),
         }
     }
@@ -237,6 +243,8 @@ pub struct GunDef {
     pub is_heavy: bool,
     #[serde(default)]
     pub is_dual_purpose: bool,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -326,6 +334,14 @@ pub struct HullDef {
     pub default_flash_protection: bool,
     pub size_spot_mod: f64,
     pub equipment_slots: u8,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub locked_refit: bool,
+    #[serde(default)]
+    pub unique_per_fleet: bool,
+    #[serde(default)]
+    pub default_equipment_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -339,6 +355,8 @@ pub struct EquipmentDef {
     pub mutex_group: Option<String>,
     pub allowed_classes: Vec<ShipClass>,
     pub effect: EquipmentEffect,
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -445,6 +463,7 @@ impl DataRegistry {
                 shots_per_barrel: req_u32(t, "shots_per_barrel")?,
                 is_heavy: req_bool(t, "is_heavy")?,
                 is_dual_purpose: opt_bool(t, "is_dual_purpose", false)?,
+                hidden: opt_bool(t, "hidden", false)?,
             };
             if guns.insert(g.id.clone(), g.clone()).is_some() {
                 return Err(format!("duplicate gun id '{}'", g.id));
@@ -560,6 +579,10 @@ impl DataRegistry {
                 default_flash_protection: req_bool(t, "default_flash_protection")?,
                 size_spot_mod: req_f64(t, "size_spot_mod")?,
                 equipment_slots: req_u8(t, "equipment_slots")?,
+                hidden: opt_bool(t, "hidden", false)?,
+                locked_refit: opt_bool(t, "locked_refit", false)?,
+                unique_per_fleet: opt_bool(t, "unique_per_fleet", false)?,
+                default_equipment_ids: opt_str_array(t, "default_equipment_ids")?.unwrap_or_default(),
             };
             if hulls.insert(h.id.clone(), h.clone()).is_some() {
                 return Err(format!("duplicate hull id '{}'", h.id));
@@ -580,6 +603,7 @@ impl DataRegistry {
                 mutex_group: opt_str(t, "mutex_group")?,
                 allowed_classes: classes,
                 effect: EquipmentEffect::parse(&req_str(t, "effect")?)?,
+                hidden: opt_bool(t, "hidden", false)?,
             };
             if equipment.insert(e.id.clone(), e.clone()).is_some() {
                 return Err(format!("duplicate equipment id '{}'", e.id));
@@ -743,17 +767,27 @@ impl DataRegistry {
                     h.id, h.stock_tds_level, rl.max_tds_level
                 ));
             }
-            if h.equipment_slots > rl.equipment_slots {
+            if !h.locked_refit && h.equipment_slots > rl.equipment_slots {
                 return Err(format!(
                     "hull '{}' equipment_slots {} exceeds class redline equipment_slots {}",
                     h.id, h.equipment_slots, rl.equipment_slots
                 ));
             }
-            if h.max_speed_hex < rl.min_speed_hex || h.max_speed_hex > rl.max_speed_hex {
+            if !h.locked_refit
+                && (h.max_speed_hex < rl.min_speed_hex || h.max_speed_hex > rl.max_speed_hex)
+            {
                 return Err(format!(
                     "hull '{}' max_speed_hex {} outside class redline {}..={}",
                     h.id, h.max_speed_hex, rl.min_speed_hex, rl.max_speed_hex
                 ));
+            }
+            for eq_id in &h.default_equipment_ids {
+                if !self.equipment.contains_key(eq_id) {
+                    return Err(format!(
+                        "hull '{}' default_equipment_ids references unknown equipment '{}'",
+                        h.id, eq_id
+                    ));
+                }
             }
             if !h.secondary_gun_id.is_empty() && !self.guns.contains_key(&h.secondary_gun_id) {
                 return Err(format!(

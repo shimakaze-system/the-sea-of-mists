@@ -115,8 +115,8 @@ mod tests {
     #[test]
     fn all_historical_hulls_validate_stock() {
         let reg = DataRegistry::load_default().unwrap();
-        assert_eq!(reg.hulls.len(), 27);
-        assert_eq!(reg.guns.len(), 29);
+        assert_eq!(reg.hulls.len(), 28);
+        assert_eq!(reg.guns.len(), 30);
         assert_eq!(reg.torpedoes.len(), 8);
         for hull in reg.hulls.values() {
             let cfg = ShipBlueprintConfig::stock(&hull.name, &hull.id);
@@ -133,6 +133,21 @@ mod tests {
                     "merchant hull '{}' should be rejected in player blueprints: {:?}",
                     hull.id,
                     res
+                );
+            } else if hull.locked_refit {
+                assert!(
+                    matches!(res, Err(RefitError::LockedHullModified { .. })),
+                    "locked hull '{}' bare stock blueprint should be rejected: {:?}",
+                    hull.id,
+                    res
+                );
+                let preset = ShipBlueprintConfig::locked_preset("島風", hull);
+                let preset_res = validate_ship_design(&reg, &preset);
+                assert!(
+                    preset_res.is_ok(),
+                    "locked hull '{}' preset failed validation: {:?}",
+                    hull.id,
+                    preset_res
                 );
             } else {
                 assert!(res.is_ok(), "hull '{}' failed stock validation: {:?}", hull.id, res);
@@ -6644,5 +6659,233 @@ hull_id = "dd_raubtier"
                 "unspotted oxygen torpedo hit must emit AmbushedByUnseen in ({wx:?}, {tod:?})"
             );
         }
+    }
+
+    #[test]
+    fn shimakaze_easter_egg_validation_locking_uniqueness_and_campaign() {
+        use crate::campaign::{parse_campaigns_toml, validate_campaign_fleet};
+        use crate::refit::is_shimakaze_easter_egg_name;
+
+        let reg = DataRegistry::load_default().unwrap();
+        let hull = reg.hull("dd_shimakaze").unwrap();
+        assert!(hull.hidden);
+        assert!(hull.locked_refit);
+        assert!(hull.unique_per_fleet);
+        assert_eq!(hull.equipment_slots, 3);
+        assert_eq!(hull.torpedo_tubes, 15);
+        assert_eq!(hull.torpedo_mounts.len(), 3);
+        assert!(hull.torpedo_mounts.iter().all(|m| m.tubes == 5));
+        assert_eq!(hull.default_equipment_ids.len(), 3);
+
+        // Strict pure-name matcher across all 4 locales
+        for ok_name in ["島風", "岛风", "しまかぜ", "シマカゼ", "Shimakaze", " shimakaze ", "SHIMAKAZE"] {
+            assert!(is_shimakaze_easter_egg_name(ok_name), "expected match for '{ok_name}'");
+        }
+        for bad_name in ["IJN Shimakaze", "島風號", "岛风号", "駆逐艦島風", "吹雪", "Fubuki", ""] {
+            assert!(!is_shimakaze_easter_egg_name(bad_name), "expected reject for '{bad_name}'");
+        }
+
+        // Valid locked Shimakaze preset
+        let shima = ShipBlueprintConfig::locked_preset("島風", hull);
+        let d = validate_ship_design(&reg, &shima).unwrap();
+        assert_eq!(d.total_tp, 175);
+        assert_eq!(d.displacement_tons, 2567);
+        assert!(!d.is_overweight);
+        assert_eq!(d.max_speed_hex, 6);
+        assert_eq!(d.boiler_redundancy, 1);
+        assert!(!d.has_high_pressure_machinery);
+        assert!(d.has_radar_fc);
+        assert!(d.has_aa_director);
+        assert!(d.has_torpedo_director);
+        assert_eq!(d.hull.main_gun_id, "gun_127_ijn_d");
+        assert_eq!(d.hull.torpedo_id, "torp_610_type93_ijn");
+        assert_eq!(d.hull.torpedo_salvos, 1);
+        assert_eq!(d.hull.torpedo_tubes, 15);
+
+        // Any mutation on locked Shimakaze fails with LockedHullModified
+        let mut bad_name = shima.clone();
+        bad_name.name = "Fubuki".into();
+        assert!(matches!(validate_ship_design(&reg, &bad_name), Err(RefitError::LockedHullModified { .. })));
+
+        let mut bad_gun = shima.clone();
+        bad_gun.main_gun_override = Some("gun_127_ijn".into());
+        assert!(matches!(validate_ship_design(&reg, &bad_gun), Err(RefitError::LockedHullModified { .. })));
+
+        let mut bad_sub = shima.clone();
+        bad_sub.propulsion_package = PropulsionPackage::HighPressureBoost;
+        assert!(matches!(validate_ship_design(&reg, &bad_sub), Err(RefitError::LockedHullModified { .. })));
+
+        let mut bad_armor = shima.clone();
+        bad_armor.belt_delta_mm = 5.0;
+        assert!(matches!(validate_ship_design(&reg, &bad_armor), Err(RefitError::LockedHullModified { .. })));
+
+        let mut bad_eq = shima.clone();
+        bad_eq.equipment_ids.pop();
+        assert!(matches!(validate_ship_design(&reg, &bad_eq), Err(RefitError::LockedHullModified { .. })));
+
+        // Hidden gun & equipment forbidden on normal Fubuki
+        let mut fubuki_hidden_gun = ShipBlueprintConfig::stock("IJN Fubuki", "dd_fubuki");
+        fubuki_hidden_gun.main_gun_override = Some("gun_127_ijn_d".into());
+        assert!(matches!(
+            validate_ship_design(&reg, &fubuki_hidden_gun),
+            Err(RefitError::InvalidSubsystemForHull { subsystem: "main_gun", .. })
+        ));
+
+        let mut fubuki_hidden_eq = ShipBlueprintConfig::stock("IJN Fubuki", "dd_fubuki");
+        fubuki_hidden_eq.equipment_ids = vec!["shimakaze_radar".into()];
+        assert!(matches!(
+            validate_ship_design(&reg, &fubuki_hidden_eq),
+            Err(RefitError::EquipmentDisallowedForClass { .. })
+        ));
+
+        // Unique per fleet enforced on backend
+        let dup_fleet = vec![
+            ShipBlueprintConfig::locked_preset("島風", hull).as_flagship(),
+            ShipBlueprintConfig::locked_preset("Shimakaze", hull),
+        ];
+        assert!(matches!(
+            validate_fleet(&reg, &dup_fleet, 1000),
+            Err(RefitError::DuplicateUniqueHull { ref hull_id, count: 2 }) if hull_id == "dd_shimakaze"
+        ));
+
+        // Single Shimakaze passes normal fleet validation
+        assert!(validate_fleet(&reg, &[shima.clone().as_flagship()], 600).is_ok());
+
+        // Campaign rules: open IJN DD stage allows Shimakaze; restricted slot/whitelist rejects it
+        let toml_open = r#"
+[[campaign]]
+id = "c_test"
+name = "Test"
+order = 1
+
+[[campaign_stage]]
+id = "s_open"
+campaign_id = "c_test"
+order = 1
+name = "Open"
+scenario_id = "meeting"
+blue_tp_budget = 600
+allow_add_ships = true
+allowed_new_classes = ["DD"]
+allowed_new_nations = ["IJN"]
+
+[[campaign_red_ship]]
+stage_id = "s_open"
+name = "Target"
+hull_id = "dd_v_and_w"
+"#;
+        let toml_capped = r#"
+[[campaign]]
+id = "c_test2"
+name = "Test2"
+order = 1
+
+[[campaign_stage]]
+id = "s_cap"
+campaign_id = "c_test2"
+order = 1
+name = "Capped"
+scenario_id = "meeting"
+blue_tp_budget = 600
+allow_add_ships = true
+allowed_new_classes = ["DD"]
+allowed_new_nations = ["IJN"]
+new_ship_max_equipment_slots = 2
+
+[[campaign_red_ship]]
+stage_id = "s_cap"
+name = "Target"
+hull_id = "dd_v_and_w"
+"#;
+        let mut reg_open = reg.clone();
+        let (c1, s1) = parse_campaigns_toml(toml_open).unwrap();
+        reg_open.campaigns = c1;
+        reg_open.campaign_stages = s1;
+        assert!(validate_campaign_fleet(&reg_open, "s_open", &[shima.clone()]).is_ok());
+
+        let mut reg_cap = reg.clone();
+        let (c2, s2) = parse_campaigns_toml(toml_capped).unwrap();
+        reg_cap.campaigns = c2;
+        reg_cap.campaign_stages = s2;
+        assert!(validate_campaign_fleet(&reg_cap, "s_cap", &[shima]).is_err());
+    }
+
+    #[test]
+    fn shimakaze_moves_six_hexes_at_flank_and_director_improves_torp_hits() {
+        use crate::model::Telegraph;
+        use crate::torpedo::movement_pulses;
+
+        assert_eq!(Telegraph::Flank.speed_hex(6), 6);
+        assert_eq!(Telegraph::Full.speed_hex(6), 5);
+        assert_eq!(movement_pulses(6), &[1, 2, 3, 4, 5, 6]);
+
+        let reg = DataRegistry::load_default().unwrap();
+        let shima_hull = reg.hull("dd_shimakaze").unwrap();
+        let shima_cfg = ShipBlueprintConfig::locked_preset("島風", shima_hull).as_flagship();
+        let fubuki_cfg = ShipBlueprintConfig::stock("IJN Fubuki", "dd_fubuki").as_flagship();
+        let target_cfg = ShipBlueprintConfig::stock("HMS Warspite", "bb_queen_elizabeth").as_flagship();
+        let screen_cfg = ShipBlueprintConfig::stock("HMS Vampire", "dd_v_and_w");
+
+        let count_hits = |seed: u64, dd_cfg: ShipBlueprintConfig| -> (u64, u64) {
+            let mut eng = BattleEngine::new(
+                reg.clone(),
+                "meeting",
+                &[dd_cfg],
+                &[target_cfg.clone(), screen_cfg.clone()],
+                seed,
+            )
+            .unwrap();
+            let dd_id = eng.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+            let bb_id = eng
+                .state
+                .ships
+                .iter()
+                .find(|s| s.side == 1 && s.design.hull.ship_class == ShipClass::BB)
+                .unwrap()
+                .id;
+            let target_pos = Hex::new(20, 15);
+            {
+                let bb = eng.state.ships.iter_mut().find(|s| s.id == bb_id).unwrap();
+                bb.pos = target_pos;
+                bb.facing = Facing(0);
+                bb.speed_hex = 0;
+                bb.structure = 100_000.0;
+                bb.max_structure = 100_000.0;
+                bb.buoyancy = 100_000.0;
+                bb.max_buoyancy = 100_000.0;
+            }
+            for i in 0..40u32 {
+                let mut t = make_torp(9000 + i, 0, target_pos, crate::hex::Dir12(3), 100.0, 100.0);
+                t.source_ship_id = dd_id;
+                t.armed = true;
+                t.tested_ships.clear();
+                eng.state.torpedoes.push(t);
+            }
+            eng.state.stats.torpedo_hits = 0;
+            eng.check_torpedo_collisions(1);
+            let duds = eng.state.events.iter().filter(|e| e.kind == "torpedo_dud").count() as u64;
+            (eng.state.stats.torpedo_hits, duds)
+        };
+
+        let mut shima_hits = 0;
+        let mut fubuki_hits = 0;
+        let mut shima_duds = 0;
+        let mut fubuki_duds = 0;
+        for seed in 1..=25u64 {
+            let (h1, d1) = count_hits(seed, shima_cfg.clone());
+            let (h2, d2) = count_hits(seed, fubuki_cfg.clone());
+            shima_hits += h1;
+            shima_duds += d1;
+            fubuki_hits += h2;
+            fubuki_duds += d2;
+        }
+        assert!(
+            shima_hits > fubuki_hits,
+            "Shimakaze torpedo director should score more hits ({shima_hits}) than stock Fubuki ({fubuki_hits})"
+        );
+        assert!(
+            shima_duds <= fubuki_duds,
+            "Shimakaze halved dud rate should produce fewer duds ({shima_duds}) than stock Fubuki ({fubuki_duds})"
+        );
     }
 }

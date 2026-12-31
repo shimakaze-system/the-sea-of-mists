@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   BLUEPRINT_SCHEMA_VERSION,
   type ArmorScheme,
@@ -26,12 +26,15 @@ import {
   type CampaignProgressMap,
 } from "../lib/campaign";
 import {
+  buildShimakazeLockedBlueprint,
+  canTriggerShimakazeInCampaign,
   checkEquipmentCompatibility,
   formatRefitValidationError,
   getAllowedPropulsionPackages,
   getAllowedSecondaryPackages,
   getAllowedTorpedoPackages,
   getCvAirWingCapacity,
+  matchShimakazeEasterEggName,
   sanitizeShipPatch,
 } from "../lib/refitHelper";
 import { validateCampaignFleet, validateShip } from "../wasm/engine";
@@ -97,6 +100,9 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     initialStage ? loadCampaignStageFleet(initialStage) : [],
   );
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const isComposingRef = useRef(false);
 
   useEffect(() => {
     if (!initialStageId) return;
@@ -106,6 +112,8 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     setSelectedStageId(target.id);
     setShips(loadCampaignStageFleet(target));
     setSelectedIdx(0);
+    setNotice(null);
+    setError(null);
   }, [initialStageId]);
 
   const seriesStages = useMemo(
@@ -153,7 +161,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
   const allWarshipHulls = useMemo(
     () =>
       catalog.hulls
-        .filter((h) => h.ship_class !== "Merchant")
+        .filter((h) => h.ship_class !== "Merchant" && !h.hidden)
         .sort((a, b) => a.ship_class.localeCompare(b.ship_class) || a.id.localeCompare(b.id)),
     [catalog.hulls],
   );
@@ -196,6 +204,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     }
     return sortedGuns.filter((g) => {
       if (g.id === selectedHull.main_gun_id) return true;
+      if (g.hidden) return false;
       const nationOk =
         !selectedHull.nation ||
         !g.nation ||
@@ -234,24 +243,51 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     setSelectedStageId(stage.id);
     setShips(loadCampaignStageFleet(stage));
     setSelectedIdx(0);
+    setNotice(null);
+    setError(null);
     onSelectStageUrl(stage.id);
   };
 
   const updateShip = (idx: number, patch: Partial<ShipBlueprintConfig>) => {
     setShips((prev) =>
       prev.map((s, i) => {
+        const curHull = catalog.hulls.find((x) => x.id === s.hull_id);
+        const curLocked = Boolean(curHull?.locked_refit);
         if (patch.flagship) {
           if (i !== idx) return { ...s, flagship: false };
+          if (curLocked) return { ...s, flagship: true };
           const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
           return h
             ? sanitizeShipPatch(s, { ...patch, flagship: true }, h)
             : { ...s, ...patch, flagship: true };
         }
         if (i !== idx) return s;
+        if (curLocked) {
+          return patch.flagship !== undefined ? { ...s, flagship: Boolean(patch.flagship) } : s;
+        }
         const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
         return h ? sanitizeShipPatch(s, patch, h) : { ...s, ...patch };
       }),
     );
+  };
+
+  const tryTriggerShimakaze = (idx: number, rawName: string) => {
+    if (!selectedStage) return;
+    const target = ships[idx];
+    if (!target || target.hull_id !== "dd_fubuki") return;
+    const matched = matchShimakazeEasterEggName(rawName);
+    if (!matched) return;
+    if (ships.some((s, i) => i !== idx && s.hull_id === "dd_shimakaze")) {
+      setError(dict.shimakazeDuplicateError);
+      setNotice(null);
+      return;
+    }
+    if (!canTriggerShimakazeInCampaign(target, selectedStage, ships)) return;
+    const locked = buildShimakazeLockedBlueprint(matched, catalog, target);
+    if (!locked) return;
+    setShips((prev) => prev.map((s, i) => (i === idx ? locked : s)));
+    setError(null);
+    setNotice(dict.shimakazeUnlockedNotice);
   };
 
   const addNewShip = () => {
@@ -288,6 +324,8 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     if (!selectedStage) return;
     setShips(resetCampaignStageFleet(selectedStage));
     setSelectedIdx(0);
+    setNotice(null);
+    setError(null);
   };
 
   const handleConfirmResetProgress = () => {
@@ -303,6 +341,8 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
       setSelectedStageId(first.id);
       setShips(loadCampaignStageFleet(first));
       setSelectedIdx(0);
+      setNotice(null);
+      setError(null);
       onSelectStageUrl(first.id);
     }
   };
@@ -340,21 +380,30 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     : null;
   const stageUnlocked = selectedStage ? isCampaignStageUnlocked(selectedStage, progress) : false;
 
+  const isHullLocked = Boolean(selectedHull?.locked_refit);
+  const refitLocked = isLockedFitting || isHullLocked;
+
   const baseSlotCap =
     selectedHull && selectedRedline
-      ? Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
+      ? isHullLocked
+        ? selectedHull.equipment_slots
+        : Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
       : 0;
   const effectiveSlotCap =
     isNewShip && rules && rules.new_ship_max_equipment_slots !== null
       ? Math.min(baseSlotCap, rules.new_ship_max_equipment_slots)
       : baseSlotCap;
 
-  const hullOptionsForSelected = isNewShip ? allowedNewHulls : allWarshipHulls;
+  const baseHullOptions = isNewShip ? allowedNewHulls : allWarshipHulls;
+  const hullOptionsForSelected =
+    selectedHull?.hidden && !baseHullOptions.some((h) => h.id === selectedHull.id)
+      ? [selectedHull, ...baseHullOptions]
+      : baseHullOptions;
   const hullLocked = Boolean(
-    isLockedFitting || (!isNewShip && rules && !rules.allow_change_initial_hull),
+    refitLocked || (!isNewShip && rules && !rules.allow_change_initial_hull),
   );
-  const gunLocked = Boolean(isLockedFitting || (rules && !rules.allow_main_gun_swap));
-  const armorLocked = Boolean(isLockedFitting || (rules && !rules.allow_armor_refit));
+  const gunLocked = Boolean(refitLocked || (rules && !rules.allow_main_gun_swap));
+  const armorLocked = Boolean(refitLocked || (rules && !rules.allow_armor_refit));
 
   if (campaigns.length === 0 || allStages.length === 0 || !selectedStage || !rules) {
     return (
@@ -369,6 +418,8 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
 
   return (
     <div className="page-container">
+      {error && <div className="alert alert-error">{error}</div>}
+      {notice && <div className="alert alert-ok">{notice}</div>}
       {/* Header Banner */}
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="between" style={{ flexWrap: "wrap", gap: 10 }}>
@@ -733,6 +784,15 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                           {slot?.locked_fitting && (
                             <span className="badge badge-fog">{dict.campaignLockedFittingBadge}</span>
                           )}
+                          {hull?.locked_refit && (
+                            <span
+                              className="badge badge-brass"
+                              data-hint={dict.shimakazeLockedHint}
+                              data-hint-pos="top"
+                            >
+                              {dict.secretExperimentalBadge}
+                            </span>
+                          )}
                         </div>
                         <div style={{ fontSize: 11, color: "var(--eu-muted)" }}>
                           {hull ? `${dict.hulls[hull.id] ?? hull.name} (${dict.shipClasses[hull.ship_class] ?? hull.ship_class})` : s.hull_id}
@@ -762,6 +822,17 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
 
             {selectedShip && selectedHull && selectedRedline && (
               <div style={{ borderTop: "1px solid var(--eu-border-soft)", paddingTop: 12 }}>
+                {isHullLocked && (
+                  <div className="row" style={{ marginBottom: 8 }}>
+                    <span
+                      className="badge badge-brass"
+                      data-hint={dict.shimakazeLockedHint}
+                      data-hint-pos="top"
+                    >
+                      {dict.secretExperimentalBadge}
+                    </span>
+                  </div>
+                )}
                 <ShipPixelPortrait
                   hull={selectedHull}
                   variant="plate"
@@ -786,8 +857,25 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     <input
                       className="input"
                       value={selectedShip.name}
-                      disabled={isLockedFitting}
+                      disabled={refitLocked}
                       onChange={(e) => updateShip(selectedIdx, { name: e.target.value })}
+                      onCompositionStart={() => {
+                        isComposingRef.current = true;
+                      }}
+                      onCompositionEnd={() => {
+                        isComposingRef.current = false;
+                      }}
+                      onBlur={(e) => {
+                        if (!isComposingRef.current) {
+                          tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isComposingRef.current && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
+                        }
+                      }}
                       maxLength={24}
                     />
                   </div>
@@ -855,7 +943,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     <label className="label">{dict.secondaryPackageLabel}</label>
                     <select
                       className="select"
-                      disabled={isLockedFitting}
+                      disabled={refitLocked}
                       value={selectedShip.secondary_package ?? "Stock"}
                       onChange={(e) =>
                         updateShip(selectedIdx, {
@@ -881,7 +969,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     <label className="label">{dict.torpedoPackageLabel}</label>
                     <select
                       className="select"
-                      disabled={isLockedFitting || selectedHull.torpedo_tubes === 0}
+                      disabled={refitLocked || selectedHull.torpedo_tubes === 0}
                       value={selectedShip.torpedo_package ?? "Stock"}
                       onChange={(e) =>
                         updateShip(selectedIdx, {
@@ -908,7 +996,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     <label className="label">{dict.propulsionPackageLabel}</label>
                     <select
                       className="select"
-                      disabled={isLockedFitting}
+                      disabled={refitLocked}
                       value={selectedShip.propulsion_package ?? "Stock"}
                       onChange={(e) =>
                         updateShip(selectedIdx, {
@@ -1050,7 +1138,11 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                     </label>
                   </div>
                   <div className="grid-2" style={{ gap: 6 }}>
-                    {catalog.equipment.map((eq) => {
+                    {catalog.equipment
+                      .filter((eq) =>
+                        isHullLocked ? selectedShip.equipment_ids.includes(eq.id) : !eq.hidden,
+                      )
+                      .map((eq) => {
                       const checked = selectedShip.equipment_ids.includes(eq.id);
                       const compat = checkEquipmentCompatibility(eq, selectedHull, selectedShip);
                       const classOk = compat.allowed;
@@ -1061,7 +1153,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                       const mutexBlocked = Boolean(mutexOwner && mutexOwner !== eq.id);
                       const slotFull = !checked && selectedShip.equipment_ids.length >= effectiveSlotCap;
                       const disabled =
-                        isLockedFitting ||
+                        refitLocked ||
                         (!checked && (!classOk || !perm.allowed || mutexBlocked || slotFull));
 
                       return (

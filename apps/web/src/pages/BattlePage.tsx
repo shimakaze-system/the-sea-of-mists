@@ -5002,6 +5002,7 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                     Boolean(selectedShip.bow_trim_penalty) ||
                     Boolean(selectedShip.design.has_radar_fc) ||
                     Boolean(selectedShip.design.has_aa_director) ||
+                    Boolean(selectedShip.design.has_torpedo_director) ||
                     Boolean(selectedShip.design.has_elite_dc) ||
                     Boolean(selectedShip.design.has_aux_steering);
                   return (
@@ -5073,6 +5074,17 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                           {selectedShip.design.has_aa_director && (
                             <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>
                               {dict.equipment.aa_director}
+                            </span>
+                          )}
+                          {selectedShip.design.has_torpedo_director && (
+                            <span
+                              className="badge badge-brass"
+                              style={{ fontSize: 9.5, padding: "1px 5px" }}
+                              data-hint-title={dict.equipment.shimakaze_torp_director}
+                              data-hint={dict.actionHints.equipment.shimakaze_torp_director}
+                              data-hint-pos="left"
+                            >
+                              {dict.equipment.shimakaze_torp_director}
                             </span>
                           )}
                           {selectedShip.design.has_elite_dc && (

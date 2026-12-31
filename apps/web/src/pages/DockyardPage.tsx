@@ -18,6 +18,7 @@ import { PixelIcon } from "../components/PixelIcon";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import { api } from "../lib/api";
 import {
+  buildShimakazeLockedBlueprint,
   checkEquipmentCompatibility,
   estimateArmorSchemeDelta,
   estimateMainGunDelta,
@@ -32,6 +33,7 @@ import {
   getCvAirWingCapacity,
   hasMainTurrets,
   isSubmergedOnlyTorpedoHull,
+  matchShimakazeEasterEggName,
   sanitizeShipPatch,
   summarizeFleetComposition,
 } from "../lib/refitHelper";
@@ -143,6 +145,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
 
   const currentSnapshot = useMemo(
     () => makeSnapshot(bpName, tpBudget, ships),
@@ -154,7 +157,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     const map = new Map<ShipClass, HullDef[]>();
     for (const cls of CLASS_ORDER) map.set(cls, []);
     for (const h of catalog.hulls) {
-      if (h.ship_class === "Merchant") continue;
+      if (h.ship_class === "Merchant" || h.hidden) continue;
       const list = map.get(h.ship_class);
       if (list) list.push(h);
     }
@@ -193,7 +196,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
             .map((id) => sortedGuns.find((g) => g.id === id))
             .find(Boolean) ??
           sortedGuns.find(
-            (g) => g.caliber_mm >= t.fallbackRange[0] && g.caliber_mm <= t.fallbackRange[1],
+            (g) =>
+              !g.hidden &&
+              g.caliber_mm >= t.fallbackRange[0] &&
+              g.caliber_mm <= t.fallbackRange[1],
           );
         return found ? { label: t.label, gun: found } : null;
       })
@@ -302,6 +308,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     }
     return sortedGuns.filter((g) => {
       if (g.id === selectedHull.main_gun_id) return true;
+      if (g.hidden) return false;
       const nationOk =
         !selectedHull.nation ||
         !g.nation ||
@@ -332,16 +339,41 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const updateShip = (idx: number, patch: Partial<ShipBlueprintConfig>) => {
     setShips((prev) =>
       prev.map((s, i) => {
+        const curHull = catalog.hulls.find((x) => x.id === s.hull_id);
+        const curLocked = Boolean(curHull?.locked_refit);
         if (patch.flagship) {
           if (i !== idx) return { ...s, flagship: false };
+          if (curLocked) return { ...s, flagship: true };
           const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
           return h ? sanitizeShipPatch(s, { ...patch, flagship: true }, h) : { ...s, ...patch, flagship: true };
         }
         if (i !== idx) return s;
+        if (curLocked) {
+          return patch.flagship !== undefined ? { ...s, flagship: Boolean(patch.flagship) } : s;
+        }
         const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
         return h ? sanitizeShipPatch(s, patch, h) : { ...s, ...patch };
       }),
     );
+  };
+
+  const tryTriggerShimakaze = (idx: number, rawName: string) => {
+    const target = ships[idx];
+    if (!target || target.hull_id !== "dd_fubuki") return;
+    const matched = matchShimakazeEasterEggName(rawName);
+    if (!matched) return;
+    if (ships.some((s, i) => i !== idx && s.hull_id === "dd_shimakaze")) {
+      setError(dict.shimakazeDuplicateError);
+      setNotice(null);
+      setNoticeShareCode(null);
+      return;
+    }
+    const locked = buildShimakazeLockedBlueprint(matched, catalog, target);
+    if (!locked) return;
+    setShips((prev) => prev.map((s, i) => (i === idx ? locked : s)));
+    setError(null);
+    setNotice(dict.shimakazeUnlockedNotice);
+    setNoticeShareCode(null);
   };
 
   const addShip = () => {
@@ -358,6 +390,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     if (ships.length >= 10) return;
     const src = ships[idx];
     if (!src) return;
+    if (catalog.hulls.find((h) => h.id === src.hull_id)?.locked_refit) return;
     const clone: ShipBlueprintConfig = JSON.parse(JSON.stringify(src));
     clone.flagship = false;
     const suffix = ` (${idx + 2})`;
@@ -407,7 +440,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   };
 
   const resetCurrentShipToStock = () => {
-    if (!selectedShip || !selectedHull) return;
+    if (!selectedShip || !selectedHull || selectedHull.locked_refit) return;
     updateShip(selectedIdx, makeStockShip(selectedHull, selectedShip.name, selectedShip.flagship));
   };
 
@@ -596,9 +629,12 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const owMarkerPct = Math.min(98, Math.max(5, (owTons / Math.max(1, maxTons)) * 100));
   const dispBand = dispTons > maxTons ? "exceeded" : dispTons > owTons ? "overweight" : "standard";
 
+  const isLockedHull = Boolean(selectedHull?.locked_refit);
   const slotCap =
     selectedHull && selectedRedline
-      ? Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
+      ? isLockedHull
+        ? selectedHull.equipment_slots
+        : Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
       : 0;
 
   const allowedSecondaryPkgs = selectedHull ? getAllowedSecondaryPackages(selectedHull) : [];
@@ -881,11 +917,21 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                             {dict.overweightBadge}
                           </span>
                         )}
+                        {hullMeta?.locked_refit && (
+                          <span
+                            className="badge badge-brass"
+                            style={{ fontSize: 9.5, padding: "1px 4px" }}
+                            data-hint={dict.shimakazeLockedHint}
+                            data-hint-pos="top"
+                          >
+                            {dict.secretExperimentalBadge}
+                          </span>
+                        )}
                       </div>
                       <div className="mono" style={{ fontSize: 10, color: "var(--eu-muted)" }}>
                         {hullMeta ? (dict.hulls[hullMeta.id] ?? hullMeta.name) : s.hull_id}
                         {v?.ok && v.design
-                          ? ` · ${v.design.max_speed_hex} ${dict.hexUnit} · ${s.equipment_ids.length}/${Math.min(hullMeta?.equipment_slots ?? 0, catalog.redlines.find((r) => r.ship_class === hullMeta?.ship_class)?.equipment_slots ?? 0)}`
+                          ? ` · ${v.design.max_speed_hex} ${dict.hexUnit} · ${s.equipment_ids.length}/${hullMeta?.locked_refit ? hullMeta.equipment_slots : Math.min(hullMeta?.equipment_slots ?? 0, catalog.redlines.find((r) => r.ship_class === hullMeta?.ship_class)?.equipment_slots ?? 0)}`
                           : ""}
                       </div>
                     </div>
@@ -934,7 +980,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       type="button"
                       className="btn btn-sm"
                       style={{ padding: "2px 6px" }}
-                      disabled={ships.length >= 10}
+                      disabled={ships.length >= 10 || Boolean(hullMeta?.locked_refit)}
                       onClick={(e) => {
                         e.stopPropagation();
                         duplicateShip(idx);
@@ -967,11 +1013,21 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <span className="badge badge-navy mono">#{selectedIdx + 1}</span>
                   <span style={{ fontSize: 13 }}>{selectedShip.name}</span>
                   <span className="badge badge-fog">{dict.shipClasses[selectedHull.ship_class] ?? selectedHull.ship_class}</span>
+                  {isLockedHull && (
+                    <span
+                      className="badge badge-brass"
+                      data-hint={dict.shimakazeLockedHint}
+                      data-hint-pos="top"
+                    >
+                      {dict.secretExperimentalBadge}
+                    </span>
+                  )}
                 </div>
                 <div className="row" style={{ gap: 6 }}>
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={isLockedHull}
                     onClick={resetCurrentShipToStock}
                   >
                     {dict.resetShipStockBtn}
@@ -979,7 +1035,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    disabled={ships.length >= 10}
+                    disabled={ships.length >= 10 || isLockedHull}
                     onClick={() => duplicateShip(selectedIdx)}
                   >
                     {dict.duplicateShipBtn}
@@ -1136,7 +1192,25 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <input
                     className="input"
                     value={selectedShip.name}
+                    disabled={isLockedHull}
                     onChange={(e) => updateShip(selectedIdx, { name: e.target.value })}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      isComposingRef.current = false;
+                    }}
+                    onBlur={(e) => {
+                      if (!isComposingRef.current) {
+                        tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isComposingRef.current && !e.nativeEvent.isComposing) {
+                        e.preventDefault();
+                        tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
+                      }
+                    }}
                     maxLength={24}
                   />
                 </div>
@@ -1145,6 +1219,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <select
                     className="select"
                     value={selectedShip.hull_id}
+                    disabled={isLockedHull}
                     onChange={(e) => {
                       const nextHull = catalog.hulls.find((h) => h.id === e.target.value);
                       if (!nextHull) return;
@@ -1157,6 +1232,13 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       );
                     }}
                   >
+                    {selectedHull.hidden && (
+                      <option value={selectedHull.id}>
+                        [{selectedHull.nation ?? "—"}] {dict.hulls[selectedHull.id] ?? selectedHull.name} ·{" "}
+                        {selectedHull.max_speed_hex}
+                        {dict.hexUnit} · {selectedHull.base_tp} {dict.tpUnit}
+                      </option>
+                    )}
                     {groupedHulls.map((group) => (
                       <optgroup
                         key={group.cls}
@@ -1186,7 +1268,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <select
                     className="select"
                     value={selectedShip.main_gun_override ?? selectedHull.main_gun_id}
-                    disabled={selectedHull.ship_class === "Merchant" || !selectedHasTurrets}
+                    disabled={isLockedHull || selectedHull.ship_class === "Merchant" || !selectedHasTurrets}
                     onChange={(e) =>
                       updateShip(selectedIdx, {
                         main_gun_override:
@@ -1237,6 +1319,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     <label className="label">{dict.secondaryPackageLabel}</label>
                     <select
                       className="select"
+                      disabled={isLockedHull}
                       value={selectedShip.secondary_package ?? "Stock"}
                       onChange={(e) =>
                         updateShip(selectedIdx, {
@@ -1269,6 +1352,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     <label className="label">{dict.propulsionPackageLabel}</label>
                     <select
                       className="select"
+                      disabled={isLockedHull}
                       value={selectedShip.propulsion_package ?? "Stock"}
                       onChange={(e) =>
                         updateShip(selectedIdx, {
@@ -1304,6 +1388,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <label className="label">{dict.torpedoPackageLabel}</label>
                   <select
                     className="select"
+                    disabled={isLockedHull}
                     value={selectedShip.torpedo_package ?? "Stock"}
                     onChange={(e) =>
                       updateShip(selectedIdx, {
@@ -1434,6 +1519,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       <button
                         key={scheme}
                         type="button"
+                        disabled={isLockedHull}
                         className={`seg-toggle-btn ${active ? "active" : ""}`}
                         onClick={() => updateShip(selectedIdx, { armor_scheme: scheme })}
                       >
@@ -1464,7 +1550,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                         {selectedShip.belt_delta_mm !== 0 &&
                           ` (${formatSignedNumber(selectedShip.belt_delta_mm, "mm")})`}
                       </span>
-                      {selectedShip.belt_delta_mm !== 0 && (
+                      {!isLockedHull && selectedShip.belt_delta_mm !== 0 && (
                         <button
                           type="button"
                           className="slider-reset-btn"
@@ -1478,6 +1564,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <input
                     type="range"
                     className="eva-slider"
+                    disabled={isLockedHull}
                     min={selectedRedline.belt_min_mm - selectedHull.belt_armor_mm}
                     max={selectedRedline.belt_max_mm - selectedHull.belt_armor_mm}
                     step={5}
@@ -1509,7 +1596,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                         {selectedShip.deck_delta_mm !== 0 &&
                           ` (${formatSignedNumber(selectedShip.deck_delta_mm, "mm")})`}
                       </span>
-                      {selectedShip.deck_delta_mm !== 0 && (
+                      {!isLockedHull && selectedShip.deck_delta_mm !== 0 && (
                         <button
                           type="button"
                           className="slider-reset-btn"
@@ -1523,6 +1610,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   <input
                     type="range"
                     className="eva-slider"
+                    disabled={isLockedHull}
                     min={selectedRedline.deck_min_mm - selectedHull.deck_armor_mm}
                     max={selectedRedline.deck_max_mm - selectedHull.deck_armor_mm}
                     step={5}
@@ -1564,7 +1652,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                             }`
                           : "N/A"}
                       </span>
-                      {selectedHasTurrets && (selectedShip.turret_delta_mm ?? 0) !== 0 && (
+                      {!isLockedHull && selectedHasTurrets && (selectedShip.turret_delta_mm ?? 0) !== 0 && (
                         <button
                           type="button"
                           className="slider-reset-btn"
@@ -1582,6 +1670,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     max={(selectedRedline.turret_max_mm ?? 0) - (selectedHull.turret_armor_mm ?? 0)}
                     step={5}
                     disabled={
+                      isLockedHull ||
                       !selectedHasTurrets ||
                       selectedHull.ship_class === "Merchant" ||
                       (selectedRedline.turret_max_mm ?? 0) <= (selectedRedline.turret_min_mm ?? 0)
@@ -1618,7 +1707,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                       <span className="mono" style={{ fontSize: 11 }}>
                         Lv.{specTdsLv}/{selectedRedline.max_tds_level ?? 0} ({specTdsPct}%)
                       </span>
-                      {specTdsLv !== (selectedHull.stock_tds_level ?? 0) && (
+                      {!isLockedHull && specTdsLv !== (selectedHull.stock_tds_level ?? 0) && (
                         <button
                           type="button"
                           className="slider-reset-btn"
@@ -1637,7 +1726,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                     min={0}
                     max={selectedRedline.max_tds_level ?? 0}
                     step={1}
-                    disabled={(selectedRedline.max_tds_level ?? 0) === 0}
+                    disabled={isLockedHull || (selectedRedline.max_tds_level ?? 0) === 0}
                     value={specTdsLv}
                     onChange={(e) =>
                       updateShip(selectedIdx, { tds_level: Number(e.target.value) })
@@ -1660,14 +1749,20 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 </label>
                 <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
                   {catalog.equipment
-                    .filter((eq) => eq.allowed_classes.includes(selectedHull.ship_class))
+                    .filter((eq) =>
+                      isLockedHull
+                        ? selectedShip.equipment_ids.includes(eq.id)
+                        : !eq.hidden && eq.allowed_classes.includes(selectedHull.ship_class),
+                    )
                     .map((eq) => {
                       const checked = selectedShip.equipment_ids.includes(eq.id);
                       const compat = checkEquipmentCompatibility(eq, selectedHull, selectedShip);
                       const conflictId =
                         eq.mutex_group && !checked ? installedMutexGroups.get(eq.mutex_group) : undefined;
                       const slotFull = !checked && selectedShip.equipment_ids.length >= slotCap;
-                      const disabled = Boolean(conflictId || slotFull || (!checked && !compat.allowed));
+                      const disabled = Boolean(
+                        isLockedHull || conflictId || slotFull || (!checked && !compat.allowed),
+                      );
                       const eqHint =
                         dict.actionHints.equipment[
                           eq.id as keyof typeof dict.actionHints.equipment
@@ -1740,11 +1835,13 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                 value={refGunId}
                 onChange={(e) => setRefGunId(e.target.value)}
               >
-                {sortedGuns.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm)
-                  </option>
-                ))}
+                {sortedGuns
+                  .filter((g) => !g.hidden || g.id === refGunId)
+                  .map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm)
+                    </option>
+                  ))}
               </select>
             </div>
 

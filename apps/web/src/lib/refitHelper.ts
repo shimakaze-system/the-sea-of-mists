@@ -1,5 +1,6 @@
 import type {
   ArmorScheme,
+  CampaignStageDef,
   CatalogData,
   EquipmentDef,
   GunDef,
@@ -11,6 +12,7 @@ import type {
   TorpedoMountSpec,
   TorpedoPackage,
 } from "@som/protocol";
+import { BLUEPRINT_SCHEMA_VERSION } from "@som/protocol";
 import type { LangCode, TranslationDict } from "../i18n/types";
 import type { ValidateShipResult } from "../wasm/engine";
 
@@ -140,6 +142,94 @@ export function sanitizeShipPatch(
     next.equipment_ids = next.equipment_ids.filter((id) => id !== "torp_reload");
   }
   return next;
+}
+
+/** Strict pure-name i18n matcher for hidden Type C destroyer IJN Shimakaze. */
+export function matchShimakazeEasterEggName(rawName: string): string | null {
+  const trimmed = rawName.trim();
+  if (
+    trimmed === "島風" ||
+    trimmed === "岛风" ||
+    trimmed === "しまかぜ" ||
+    trimmed === "シマカゼ"
+  ) {
+    return trimmed;
+  }
+  if (/^shimakaze$/i.test(trimmed)) {
+    return "Shimakaze";
+  }
+  return null;
+}
+
+export function buildShimakazeLockedBlueprint(
+  matchedName: string,
+  catalog: CatalogData,
+  prevShip: ShipBlueprintConfig,
+): ShipBlueprintConfig | null {
+  const hull = catalog.hulls.find((h) => h.id === "dd_shimakaze");
+  if (!hull) return null;
+  return {
+    schema_version: BLUEPRINT_SCHEMA_VERSION,
+    name: matchedName,
+    hull_id: hull.id,
+    main_gun_override: null,
+    secondary_package: "Stock",
+    torpedo_package: "Stock",
+    propulsion_package: "Stock",
+    cv_air_wing: null,
+    belt_delta_mm: 0,
+    deck_delta_mm: 0,
+    turret_delta_mm: 0,
+    tds_level: hull.stock_tds_level ?? 0,
+    armor_scheme: "AllOrNothing",
+    equipment_ids: [...(hull.default_equipment_ids ?? [
+      "shimakaze_boilers",
+      "shimakaze_radar",
+      "shimakaze_torp_director",
+    ])],
+    flagship: prevShip.flagship,
+    ...(prevShip.campaign_slot_id !== undefined
+      ? { campaign_slot_id: prevShip.campaign_slot_id }
+      : {}),
+  };
+}
+
+export function canTriggerShimakazeInCampaign(
+  ship: ShipBlueprintConfig,
+  stage: CampaignStageDef,
+  ships: ShipBlueprintConfig[],
+): boolean {
+  if (ships.some((s) => s.hull_id === "dd_shimakaze")) return false;
+  const rules = stage.rules;
+  const isInitial = Boolean(ship.campaign_slot_id);
+  if (isInitial) {
+    if (!rules.allow_change_initial_hull) return false;
+    const slot = stage.initial_blue_fleet.find((sl) => sl.slot_id === ship.campaign_slot_id);
+    if (slot?.locked_fitting) return false;
+  }
+  if (rules.allowed_new_hulls.length > 0 && !rules.allowed_new_hulls.includes("dd_shimakaze")) {
+    return false;
+  }
+  if (rules.allowed_new_classes.length > 0 && !rules.allowed_new_classes.includes("DD")) {
+    return false;
+  }
+  if (
+    rules.allowed_new_nations.length > 0 &&
+    !rules.allowed_new_nations.some((n) => n.toUpperCase() === "IJN")
+  ) {
+    return false;
+  }
+  if (rules.allowed_equipment !== null) return false;
+  if (!isInitial) {
+    if (rules.new_ship_allowed_equipment !== null) return false;
+    if (
+      rules.new_ship_max_equipment_slots !== null &&
+      rules.new_ship_max_equipment_slots < 3
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export interface CostWeightDelta {
@@ -490,6 +580,13 @@ function formatFromObject(
     }
     case "InvalidShipName": {
       return ship ? `${ship}: ${base}` : base;
+    }
+    case "LockedHullModified": {
+      return shipPrefix ? `${shipPrefix}${base}` : base;
+    }
+    case "DuplicateUniqueHull": {
+      const count = Number(payload.count ?? 2);
+      return `${base} (${count} / 1)`;
     }
     default:
       return shipPrefix ? `${shipPrefix}${base}` : base;
