@@ -1,0 +1,180 @@
+name: Deploy PR Preview (Beta)
+
+on:
+  pull_request:
+    branches: ["roze"]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: deploy-beta-preview
+  cancel-in-progress: true
+
+jobs:
+  deploy-beta:
+    name: Deploy Beta Preview (mists-beta)
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    environment:
+      name: beta-preview
+      url: https://mists-beta.fubuki.me
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 50
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        uses: jetli/wasm-pack-action@v0.4.0
+        with:
+          version: v0.13.1
+
+      - name: Build som-wasm
+        run: wasm-pack build crates/som-wasm --target web --out-dir ../../packages/som-wasm-pkg --release
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile || pnpm install
+
+      - name: Typecheck & test
+        run: pnpm -r typecheck && pnpm -r test
+
+      - name: Detect engine/data/protocol changes
+        id: changes
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            git fetch --no-tags --depth=50 origin "${BASE_SHA}" || true
+            if git diff --name-only "${BASE_SHA}" "${{ github.sha }}" -- crates/ data/ packages/protocol/ | grep -q .; then
+              echo "clear=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "clear=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "clear=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy Beta Worker & D1 migrations
+        working-directory: apps/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '1a4280e069bd159cb87197a1d97b5b1f' }}
+        run: |
+          npx wrangler d1 migrations apply the-sea-of-mists-db-beta --remote --env beta
+          npx wrangler deploy --env beta
+          WORKER_SCRIPT_NAME=the-sea-of-mists-api-beta node ./scripts/sync-observability.mjs
+          if [ "${{ steps.changes.outputs.clear }}" = "true" ]; then
+            echo "Engine/data/protocol changes detected — clearing beta replays..."
+            REPLAY_BUCKET_NAME=the-sea-of-mists-replays-beta D1_DATABASE_ID=a5c137d4-4c94-43a9-a8ab-7421081a4610 node ./scripts/clear-replays.mjs
+          else
+            echo "No engine/data/protocol changes — preserving beta replays."
+          fi
+
+      - name: Build Beta web frontend
+        env:
+          VITE_API_BASE: https://mists-api-beta.fubuki.me
+          VITE_WS_BASE: wss://mists-api-beta.fubuki.me
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          PR_TAG="${{ github.event.pull_request.number || 'manual' }}"
+          VITE_APP_VERSION="beta-pr${PR_TAG}-${SHORT_SHA}" pnpm --filter @som/web build
+          # Remove 404.html and CNAME so Cloudflare Pages enables native HTTP 200 SPA routing
+          rm -f apps/web/dist/404.html apps/web/dist/CNAME
+
+      - name: Deploy Beta frontend to Cloudflare Pages
+        id: cf_pages
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '1a4280e069bd159cb87197a1d97b5b1f' }}
+        run: |
+          OUT=$(npx wrangler pages deploy apps/web/dist \
+            --project-name=the-sea-of-mists-beta \
+            --branch=beta \
+            --commit-hash="${GITHUB_SHA}" \
+            --commit-dirty=true 2>&1)
+          echo "$OUT"
+          DEPLOY_URL=$(printf '%s\n' "$OUT" | grep -Eo 'https://[a-zA-Z0-9.-]+\.the-sea-of-mists-beta\.pages\.dev' | head -n 1 || true)
+          echo "pages_url=${DEPLOY_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke-check Beta Worker & Beta Pages
+        run: |
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS https://mists-api-beta.fubuki.me/api/health | grep -q '"ok":true'; then
+              break
+            fi
+            [ "$i" -eq 6 ] && exit 1
+            sleep 5
+          done
+          for i in 1 2 3 4 5 6; do
+            if curl -fsSI https://mists-beta.fubuki.me >/dev/null; then
+              break
+            fi
+            [ "$i" -eq 6 ] && exit 1
+            sleep 5
+          done
+
+      - name: Post or update sticky PR preview comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = "<!-- som-beta-preview -->";
+            const prNumber = context.payload.pull_request.number;
+            const pagesUrl = "${{ steps.cf_pages.outputs.pages_url }}";
+            const clearReplays = "${{ steps.changes.outputs.clear }}" === "true";
+            const body = [
+              marker,
+              "### 🚀 Beta PR Preview Deployed",
+              "",
+              "| Service | URL |",
+              "| --- | --- |",
+              "| Frontend Preview | https://mists-beta.fubuki.me |",
+              "| Backend Health | https://mists-api-beta.fubuki.me/api/health |",
+              pagesUrl ? `| Pages Snapshot | ${pagesUrl} |` : null,
+              "",
+              `- **Commit**: \`${context.sha}\``,
+              `- **Beta Replays Cleared**: ${clearReplays ? "Yes (engine/data/protocol changed)" : "No"}`,
+            ].filter(Boolean).join("\n");
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 100,
+            });
+            const existing = comments.find(
+              (c) => c.user?.login === "github-actions[bot]" && c.body?.includes(marker),
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body,
+              });
+            }

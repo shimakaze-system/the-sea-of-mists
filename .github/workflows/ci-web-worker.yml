@@ -50,6 +50,8 @@ jobs:
       - name: Build web
         run: pnpm --filter @som/web build
 
-      - name: Worker dry-run bundle
+      - name: Worker dry-run bundle (prod & beta)
         working-directory: apps/worker
-        run: npx wrangler deploy --dry-run --outdir /tmp/worker-dry-run
+        run: |
+          npx wrangler deploy --env="" --dry-run --outdir /tmp/worker-dry-run
+          npx wrangler deploy --env beta --dry-run --outdir /tmp/worker-beta-dry-run
