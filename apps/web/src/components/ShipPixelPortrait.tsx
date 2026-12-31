@@ -164,6 +164,8 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
     ctx.drawImage(off, 0, 0, gridW * scale, gridH * scale);
   }, [hull, isThumb, gridW, gridH, scale, faction, isFlagship, hasFloatplane, hasBulge, fireStacks, floodingSeverity]);
 
+  const hullTitle = dict?.hulls[hull.id] ?? hull.name;
+
   if (isThumb) {
     return (
       <canvas
@@ -171,19 +173,15 @@ export const ShipPixelPortrait: React.FC<ShipPixelPortraitProps> = ({
         width={gridW * scale}
         height={gridH * scale}
         className="ship-pixel-thumb"
-        aria-label={hull.name}
+        aria-label={hullTitle}
       />
     );
   }
 
-  const hullTitle = dict?.hulls[hull.id] ?? hull.name;
-
   return (
     <div className="pixel-hull-card dockyard-portrait-card">
       <div className="between" style={{ marginBottom: 4, gap: 6 }}>
-        <span style={{ fontSize: 11, fontWeight: 700, color: "#E9D295" }}>
-          {hullTitle}
-        </span>
+        <span className="pixel-hull-title">{hullTitle}</span>
         <div className="row" style={{ gap: 4 }}>
           {hull.nation && (
             <span className="badge badge-navy" style={{ fontSize: 9.5, padding: "1px 5px" }}>

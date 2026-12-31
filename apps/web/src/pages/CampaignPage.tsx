@@ -13,7 +13,7 @@ import {
   type TorpedoPackage,
 } from "@som/protocol";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
-import { translateError, type TranslationDict } from "../i18n";
+import type { TranslationDict } from "../i18n";
 import {
   checkCampaignEquipmentPermission,
   getAllowedHullsForNewCampaignShip,
@@ -25,6 +25,15 @@ import {
   saveCampaignStageFleet,
   type CampaignProgressMap,
 } from "../lib/campaign";
+import {
+  checkEquipmentCompatibility,
+  formatRefitValidationError,
+  getAllowedPropulsionPackages,
+  getAllowedSecondaryPackages,
+  getAllowedTorpedoPackages,
+  getCvAirWingCapacity,
+  sanitizeShipPatch,
+} from "../lib/refitHelper";
 import { validateCampaignFleet, validateShip } from "../wasm/engine";
 import type { LocalPveLaunchConfig } from "./LobbyPage";
 
@@ -232,9 +241,15 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     setShips((prev) =>
       prev.map((s, i) => {
         if (patch.flagship) {
-          return i === idx ? { ...s, ...patch, flagship: true } : { ...s, flagship: false };
+          if (i !== idx) return { ...s, flagship: false };
+          const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
+          return h
+            ? sanitizeShipPatch(s, { ...patch, flagship: true }, h)
+            : { ...s, ...patch, flagship: true };
         }
-        return i === idx ? { ...s, ...patch } : s;
+        if (i !== idx) return s;
+        const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
+        return h ? sanitizeShipPatch(s, patch, h) : { ...s, ...patch };
       }),
     );
   };
@@ -296,10 +311,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     if (!selectedShip || !selectedHull || selectedHull.ship_class !== "CV" || isLockedFitting) {
       return;
     }
-    const cap =
-      selectedHull.carrier_recon_flights +
-      selectedHull.carrier_fighter_flights +
-      selectedHull.carrier_torpedo_flights;
+    const cap = getCvAirWingCapacity(selectedHull);
     const cur: CvAirWingConfig = selectedShip.cv_air_wing ?? {
       recon: selectedHull.carrier_recon_flights,
       fighter: selectedHull.carrier_fighter_flights,
@@ -646,9 +658,14 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
               </div>
             </div>
 
-            {!campaignValidation.ok && campaignValidation.message && (
+            {!campaignValidation.ok && (
               <div className="alert alert-error" style={{ marginTop: 10, marginBottom: 0 }}>
-                {translateError(dict, campaignValidation.message)}
+                {formatRefitValidationError(
+                  dict,
+                  campaignValidation.error,
+                  campaignValidation.message,
+                  catalog,
+                )}
               </div>
             )}
           </div>
@@ -752,9 +769,14 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                   dict={dict}
                 />
 
-                {selectedValidation && !selectedValidation.ok && selectedValidation.message && (
+                {selectedValidation && !selectedValidation.ok && (
                   <div className="alert alert-error" style={{ marginTop: 8 }}>
-                    {translateError(dict, selectedValidation.message)}
+                    {formatRefitValidationError(
+                      dict,
+                      selectedValidation.error,
+                      selectedValidation.message,
+                      catalog,
+                    )}
                   </div>
                 )}
 
@@ -841,15 +863,7 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                         })
                       }
                     >
-                      {(
-                        [
-                          "Stock",
-                          "HeavyAntiSurface",
-                          "DualPurposeAa",
-                          "CloseInAaBoost",
-                          "Removed",
-                        ] as const
-                      ).map((pkg) => {
+                      {getAllowedSecondaryPackages(selectedHull).map((pkg) => {
                         const banned = rules.forbidden_secondary_packages.includes(pkg);
                         return (
                           <option key={pkg} value={pkg} disabled={banned}>
@@ -875,11 +889,15 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                         })
                       }
                     >
-                      {(["Stock", "HeavyOrOxygen", "Removed"] as const).map((pkg) => {
+                      {getAllowedTorpedoPackages(selectedHull).map((pkg) => {
                         const banned = rules.forbidden_torpedo_packages.includes(pkg);
+                        const lbl =
+                          pkg === "HeavyOrOxygen" && selectedHull.nation === "IJN"
+                            ? dict.torpedoPackages.HeavyOxygenIjn
+                            : dict.torpedoPackages[pkg];
                         return (
                           <option key={pkg} value={pkg} disabled={banned}>
-                            {dict.torpedoPackages[pkg]}
+                            {lbl}
                             {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
                           </option>
                         );
@@ -898,17 +916,15 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                         })
                       }
                     >
-                      {(["Stock", "HighPressureBoost", "CompartmentalizedRedundancy"] as const).map(
-                        (pkg) => {
-                          const banned = rules.forbidden_propulsion_packages.includes(pkg);
-                          return (
-                            <option key={pkg} value={pkg} disabled={banned}>
-                              {dict.propulsionPackages[pkg]}
-                              {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
-                            </option>
-                          );
-                        },
-                      )}
+                      {getAllowedPropulsionPackages(selectedHull).map((pkg) => {
+                        const banned = rules.forbidden_propulsion_packages.includes(pkg);
+                        return (
+                          <option key={pkg} value={pkg} disabled={banned}>
+                            {dict.propulsionPackages[pkg]}
+                            {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
@@ -1036,7 +1052,8 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                   <div className="grid-2" style={{ gap: 6 }}>
                     {catalog.equipment.map((eq) => {
                       const checked = selectedShip.equipment_ids.includes(eq.id);
-                      const classOk = eq.allowed_classes.includes(selectedHull.ship_class);
+                      const compat = checkEquipmentCompatibility(eq, selectedHull, selectedShip);
+                      const classOk = compat.allowed;
                       const perm = checkCampaignEquipmentPermission(rules, eq.id, isNewShip);
                       const mutexOwner = eq.mutex_group
                         ? installedMutexGroups.get(eq.mutex_group)
@@ -1074,6 +1091,14 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
                             fontSize: 12,
                             cursor: disabled ? "not-allowed" : "pointer",
                           }}
+                          data-hint={
+                            compat.reason === "torp_submerged"
+                              ? dict.torpSubmergedOnlyNote
+                              : compat.reason === "torp_removed"
+                                ? dict.torpReloadDisabledNote
+                                : undefined
+                          }
+                          data-hint-pos="top"
                         >
                           <span className="row" style={{ gap: 6 }}>
                             <input
