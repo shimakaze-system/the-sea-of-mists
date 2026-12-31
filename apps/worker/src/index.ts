@@ -52,12 +52,12 @@ app.use("*", async (c, next) => {
 });
 
 app.use("/api/*", async (c, next) => {
-  const allowedSet = getAllowedOrigins(c.env);
+  const allowedSet = getAllowedOrigins(c.env, c.req.url);
   const allowedList = Array.from(allowedSet);
 
   const mw = cors({
     origin: (origin) => {
-      if (!origin) return c.env.ORIGIN || "*";
+      if (!origin) return allowedList[0] || c.env.ORIGIN || "*";
       const norm = origin.trim().replace(/\/+$/, "");
       if (allowedSet.has(norm)) return norm;
       return allowedList[0] ?? "";
@@ -353,7 +353,7 @@ app.get("/ws/lobby", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
-  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env, c.req.url))) {
     return c.text("Forbidden origin", 403);
   }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
@@ -368,7 +368,7 @@ app.get("/ws/matchmake", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
-  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env, c.req.url))) {
     return c.text("Forbidden origin", 403);
   }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);
@@ -389,7 +389,7 @@ app.get("/ws/room/:id", async (c) => {
   if (c.req.header("Upgrade") !== "websocket") {
     return c.text("Expected WebSocket", 426);
   }
-  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env))) {
+  if (!isOriginAllowed(c.req.header("Origin"), getAllowedOrigins(c.env, c.req.url))) {
     return c.text("Forbidden origin", 403);
   }
   const user = await getSessionUserFromRequest(c.env, c.req.raw);

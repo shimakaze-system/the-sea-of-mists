@@ -11,6 +11,7 @@ export interface Env {
   COOKIE_SECURE: string;
   REPLAY_STORE: "r2" | "d1";
   ALLOWED_ORIGINS?: string;
+  ALLOW_SAME_ORIGIN?: string;
 }
 
 export interface SessionUser {

@@ -42,6 +42,18 @@ async function pruneExpiredAuthRows(env: Env, now = Date.now()): Promise<void> {
   ]);
 }
 
+function resolveRpId(env: Env, requestUrl: string): string {
+  if (env.ALLOW_SAME_ORIGIN === "true") {
+    try {
+      const host = new URL(requestUrl).hostname;
+      if (host) return host;
+    } catch {
+      // fall through to configured RP_ID
+    }
+  }
+  return env.RP_ID;
+}
+
 interface PasskeyRow {
   id: string;
   user_id: string;
@@ -221,7 +233,7 @@ authRoutes.post("/passkey/register/options", async (c) => {
   const userIDBytes = new Uint8Array(rawUserID) as Uint8Array<ArrayBuffer>;
   const options = await generateRegistrationOptions({
     rpName: c.env.RP_NAME || "The Sea of Mists",
-    rpID: c.env.RP_ID,
+    rpID: resolveRpId(c.env, c.req.url),
     userID: userIDBytes,
     userName,
     userDisplayName,
@@ -305,7 +317,7 @@ authRoutes.post("/passkey/register/verify", async (c) => {
     }
   }
 
-  const expectedOrigins = Array.from(getAllowedOrigins(c.env));
+  const expectedOrigins = Array.from(getAllowedOrigins(c.env, c.req.url));
 
   let verification;
   try {
@@ -313,7 +325,7 @@ authRoutes.post("/passkey/register/verify", async (c) => {
       response: body.response,
       expectedChallenge: challengeRow.challenge,
       expectedOrigin: expectedOrigins,
-      expectedRPID: c.env.RP_ID,
+      expectedRPID: resolveRpId(c.env, c.req.url),
       requireUserVerification: false,
     });
   } catch (err) {
@@ -426,7 +438,7 @@ authRoutes.post("/passkey/login/options", async (c) => {
     return c.json({ error: "rate_limited" }, 429);
   }
   const options = await generateAuthenticationOptions({
-    rpID: c.env.RP_ID,
+    rpID: resolveRpId(c.env, c.req.url),
     userVerification: "preferred",
   });
   const challengeId = `ch_${randomId(12)}`;
@@ -497,7 +509,7 @@ authRoutes.post("/passkey/login/verify", async (c) => {
     return c.json({ error: "credential_not_found" }, 404);
   }
 
-  const expectedOrigins = Array.from(getAllowedOrigins(c.env));
+  const expectedOrigins = Array.from(getAllowedOrigins(c.env, c.req.url));
 
   let verification;
   try {
@@ -505,7 +517,7 @@ authRoutes.post("/passkey/login/verify", async (c) => {
       response: body.response,
       expectedChallenge: challengeRow.challenge,
       expectedOrigin: expectedOrigins,
-      expectedRPID: c.env.RP_ID,
+      expectedRPID: resolveRpId(c.env, c.req.url),
       credential: {
         id: cred.id,
         publicKey: base64ToBytes(cred.public_key_b64),

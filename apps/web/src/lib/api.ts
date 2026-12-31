@@ -7,8 +7,17 @@ import type {
   UserProfile,
 } from "@som/protocol";
 
-export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined) || "https://mists-api.fubuki.me";
-export const WS_BASE = (import.meta.env.VITE_WS_BASE as string | undefined) || "wss://mists-api.fubuki.me";
+const isSameOrigin = import.meta.env.VITE_SAME_ORIGIN === "true";
+
+export const API_BASE = isSameOrigin
+  ? ""
+  : (import.meta.env.VITE_API_BASE as string | undefined) || "https://mists-api.fubuki.me";
+
+export const WS_BASE = isSameOrigin
+  ? typeof window !== "undefined"
+    ? `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}`
+    : ""
+  : (import.meta.env.VITE_WS_BASE as string | undefined) || "wss://mists-api.fubuki.me";
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {

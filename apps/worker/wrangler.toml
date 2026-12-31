@@ -91,39 +91,3 @@ database_name = "the-sea-of-mists-db"
 database_id = "4785c732-f8aa-4312-b465-478a022fc1e3"
 migrations_dir = "migrations"
 
-[env.beta]
-name = "the-sea-of-mists-api-beta"
-routes = [
-  { pattern = "mists-api-beta.fubuki.me", custom_domain = true }
-]
-
-[env.beta.vars]
-RP_ID = "mists-beta.fubuki.me"
-ORIGIN = "https://mists-beta.fubuki.me"
-RP_NAME = "The Sea of Mists (Beta)"
-COOKIE_DOMAIN = ""
-COOKIE_SECURE = "true"
-REPLAY_STORE = "r2"
-ALLOWED_ORIGINS = "https://mists-beta.fubuki.me,https://the-sea-of-mists-beta.pages.dev"
-
-[[env.beta.durable_objects.bindings]]
-name = "LOBBY"
-class_name = "LobbyDO"
-
-[[env.beta.durable_objects.bindings]]
-name = "MATCHMAKER"
-class_name = "MatchmakerDO"
-
-[[env.beta.durable_objects.bindings]]
-name = "BATTLE_ROOM"
-class_name = "BattleRoomDO"
-
-[[env.beta.d1_databases]]
-binding = "DB"
-database_name = "the-sea-of-mists-db-beta"
-database_id = "a5c137d4-4c94-43a9-a8ab-7421081a4610"
-migrations_dir = "migrations"
-
-[[env.beta.r2_buckets]]
-binding = "REPLAY_BUCKET"
-bucket_name = "the-sea-of-mists-replays-beta"

@@ -7,6 +7,7 @@ const buildVersion =
   process.env.GITHUB_SHA?.slice(0, 12) ||
   String(Date.now());
 const builtAt = new Date().toISOString();
+const isSameOrigin = process.env.VITE_SAME_ORIGIN === "true";
 const apiOrigin = new URL(
   process.env.VITE_API_BASE || "https://mists-api.fubuki.me",
 ).origin;
@@ -14,6 +15,9 @@ const wsUrl = new URL(
   process.env.VITE_WS_BASE || "wss://mists-api.fubuki.me",
 );
 const wsOrigin = `${wsUrl.protocol}//${wsUrl.host}`;
+const connectSrcTargets = isSameOrigin
+  ? "https://*.gyara.workers.dev wss://*.gyara.workers.dev https://mists-beta.fubuki.me wss://mists-beta.fubuki.me"
+  : `${apiOrigin} ${wsOrigin}`;
 
 function emitVersionManifest(): Plugin {
   return {
@@ -21,7 +25,7 @@ function emitVersionManifest(): Plugin {
     transformIndexHtml(html) {
       return html.replace(
         "https://mists-api.fubuki.me wss://mists-api.fubuki.me",
-        `${apiOrigin} ${wsOrigin}`,
+        connectSrcTargets,
       );
     },
     generateBundle() {

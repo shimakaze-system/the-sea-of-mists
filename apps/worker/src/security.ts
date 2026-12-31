@@ -15,7 +15,10 @@ export function normalizeOrigin(origin: string): string {
   return origin.trim().replace(/\/+$/, "");
 }
 
-export function getAllowedOrigins(env: Pick<Env, "ORIGIN" | "ALLOWED_ORIGINS">): Set<string> {
+export function getAllowedOrigins(
+  env: Pick<Env, "ORIGIN" | "ALLOWED_ORIGINS" | "ALLOW_SAME_ORIGIN">,
+  requestUrl?: string,
+): Set<string> {
   const out = new Set<string>();
   if (env.ORIGIN) {
     const norm = normalizeOrigin(env.ORIGIN);
@@ -25,6 +28,16 @@ export function getAllowedOrigins(env: Pick<Env, "ORIGIN" | "ALLOWED_ORIGINS">):
     for (const part of env.ALLOWED_ORIGINS.split(",")) {
       const norm = normalizeOrigin(part);
       if (norm) out.add(norm);
+    }
+  }
+  if (env.ALLOW_SAME_ORIGIN === "true" && requestUrl) {
+    try {
+      const reqOrigin = normalizeOrigin(new URL(requestUrl).origin);
+      if (reqOrigin && reqOrigin !== "null") {
+        out.add(reqOrigin);
+      }
+    } catch {
+      // ignore malformed URL
     }
   }
   return out;

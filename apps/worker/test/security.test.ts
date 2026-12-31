@@ -40,6 +40,30 @@ describe("worker security hardening", () => {
     expect(isOriginAllowed("https://blog.fubuki.me", allowed)).toBe(false);
   });
 
+  it("allows exact matching request origin only when ALLOW_SAME_ORIGIN is true", () => {
+    const reqUrl = "https://pr-53-mists-beta.gyara.workers.dev/api/auth/guest";
+    const sameOriginAllowed = getAllowedOrigins(
+      { ORIGIN: "", ALLOWED_ORIGINS: "", ALLOW_SAME_ORIGIN: "true" },
+      reqUrl,
+    );
+    expect(
+      isOriginAllowed("https://pr-53-mists-beta.gyara.workers.dev", sameOriginAllowed),
+    ).toBe(true);
+    expect(
+      isOriginAllowed("https://other-worker.gyara.workers.dev", sameOriginAllowed),
+    ).toBe(false);
+    expect(isOriginAllowed("https://evil.example", sameOriginAllowed)).toBe(false);
+
+    const disabledAllowed = getAllowedOrigins(
+      { ORIGIN: "https://mists.fubuki.me", ALLOWED_ORIGINS: "" },
+      reqUrl,
+    );
+    expect(isOriginAllowed("https://mists.fubuki.me", disabledAllowed)).toBe(true);
+    expect(
+      isOriginAllowed("https://pr-53-mists-beta.gyara.workers.dev", disabledAllowed),
+    ).toBe(false);
+  });
+
   it("validates origin, CSRF header, and Content-Length on mutating requests", () => {
     const noOrigin = new Request("https://mists-api.fubuki.me/api/auth/guest", {
       method: "POST",
