@@ -25,8 +25,11 @@ import {
   estimatePropulsionPackageDelta,
   estimateSecondaryPackageDelta,
   estimateTorpedoPackageDelta,
+  formatPropulsionPackageLabel,
   formatRefitValidationError,
+  formatSecondaryPackageLabel,
   formatSignedDeltaTag,
+  formatTorpedoPackageLabel,
   getAllowedPropulsionPackages,
   getAllowedSecondaryPackages,
   getAllowedTorpedoPackages,
@@ -646,6 +649,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
     const base = dict.actionHints.mainGunSwap;
     if (!selectedHasTurrets) return `${base}\n• ${dict.turretNotApplicable}`;
     const lines = compatibleMainGuns.map((g) => {
+      if (selectedHull.locked_refit) {
+        return `• ${dict.guns[g.id] ?? g.name}`;
+      }
       const d = estimateMainGunDelta(selectedHull, selectedStockMainGun, g);
       return `• ${dict.guns[g.id] ?? g.name}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
     });
@@ -655,8 +661,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const secondaryHint = useMemo(() => {
     if (!selectedHull) return dict.actionHints.secondaryPackage;
     const lines = allowedSecondaryPkgs.map((pkg) => {
+      const lbl = formatSecondaryPackageLabel(selectedHull, pkg, dict);
+      if (selectedHull.locked_refit) return `• ${lbl}`;
       const d = estimateSecondaryPackageDelta(selectedHull, pkg);
-      return `• ${dict.secondaryPackages[pkg]}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
+      return `• ${lbl}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
     });
     return `${dict.actionHints.secondaryPackage}\n${lines.join("\n")}`;
   }, [selectedHull, allowedSecondaryPkgs, dict]);
@@ -664,8 +672,10 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const propulsionHint = useMemo(() => {
     if (!selectedHull) return dict.actionHints.propulsionPackage;
     const lines = allowedPropulsionPkgs.map((pkg) => {
+      const lbl = formatPropulsionPackageLabel(selectedHull, pkg, dict);
+      if (selectedHull.locked_refit) return `• ${lbl}`;
       const d = estimatePropulsionPackageDelta(selectedHull, pkg);
-      return `• ${dict.propulsionPackages[pkg]}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
+      return `• ${lbl}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
     });
     return `${dict.actionHints.propulsionPackage}\n${lines.join("\n")}`;
   }, [selectedHull, allowedPropulsionPkgs, dict]);
@@ -673,11 +683,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
   const torpedoHint = useMemo(() => {
     if (!selectedHull) return dict.actionHints.torpedoPackage;
     const lines = allowedTorpedoPkgs.map((pkg) => {
+      const lbl = formatTorpedoPackageLabel(selectedHull, pkg, dict);
+      if (selectedHull.locked_refit) return `• ${lbl}`;
       const d = estimateTorpedoPackageDelta(selectedHull, pkg);
-      const lbl =
-        pkg === "HeavyOrOxygen" && selectedHull.nation === "IJN"
-          ? dict.torpedoPackages.HeavyOxygenIjn
-          : dict.torpedoPackages[pkg];
       return `• ${lbl}: ${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)}`;
     });
     const extra = selectedSubmergedOnly ? `\n⚠ ${dict.torpSubmergedOnlyNote}` : "";
@@ -1284,7 +1292,9 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                           : formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit);
                       return (
                         <option key={g.id} value={g.id}>
-                          {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm · {tag})
+                          {isLockedHull
+                            ? `${dict.guns[g.id] ?? g.name} (${g.caliber_mm}mm)`
+                            : `${dict.guns[g.id] ?? g.name} (${g.caliber_mm}mm · ${tag})`}
                         </option>
                       );
                     })}
@@ -1335,7 +1345,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                             : ` (${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)})`;
                         return (
                           <option key={pkg} value={pkg}>
-                            {dict.secondaryPackages[pkg]}
+                            {formatSecondaryPackageLabel(selectedHull, pkg, dict)}
                             {suffix}
                           </option>
                         );
@@ -1368,7 +1378,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                             : ` (${formatSignedDeltaTag(d.rawTp, d.tons, dict.tpUnit)})`;
                         return (
                           <option key={pkg} value={pkg}>
-                            {dict.propulsionPackages[pkg]}
+                            {formatPropulsionPackageLabel(selectedHull, pkg, dict)}
                             {suffix}
                           </option>
                         );
@@ -1398,10 +1408,7 @@ export const DockyardPage: React.FC<DockyardPageProps> = ({
                   >
                     {allowedTorpedoPkgs.map((pkg) => {
                       const d = estimateTorpedoPackageDelta(selectedHull, pkg);
-                      const lbl =
-                        pkg === "HeavyOrOxygen" && selectedHull.nation === "IJN"
-                          ? dict.torpedoPackages.HeavyOxygenIjn
-                          : dict.torpedoPackages[pkg];
+                      const lbl = formatTorpedoPackageLabel(selectedHull, pkg, dict);
                       const suffix =
                         pkg === "Stock"
                           ? ""

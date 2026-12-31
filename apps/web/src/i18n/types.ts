@@ -214,6 +214,9 @@ export interface TranslationDict {
   shimakazeUnlockedNotice: string;
   shimakazeDuplicateError: string;
   shimakazeLockedHint: string;
+  shimakazeSecondaryFit: string;
+  shimakazePropulsionFit: string;
+  shimakazeTorpedoFit: string;
   // Battle
   speedCapTag: string;
   nonVitalZoneTag: string;

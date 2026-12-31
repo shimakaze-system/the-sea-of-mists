@@ -59,6 +59,7 @@ export function isHeavySecondaryRedundant(hull: HullDef): boolean {
 }
 
 export function getAllowedSecondaryPackages(hull: HullDef): SecondaryPackage[] {
+  if (hull.locked_refit) return ["Stock"];
   const out: SecondaryPackage[] = ["Stock"];
   if (
     (hull.ship_class === "BB" || hull.ship_class === "BC" || hull.ship_class === "CA") &&
@@ -79,7 +80,7 @@ export function getAllowedSecondaryPackages(hull: HullDef): SecondaryPackage[] {
 }
 
 export function getAllowedTorpedoPackages(hull: HullDef): TorpedoPackage[] {
-  if (hull.torpedo_tubes <= 0) return ["Stock"];
+  if (hull.locked_refit || hull.torpedo_tubes <= 0) return ["Stock"];
   const out: TorpedoPackage[] = ["Stock"];
   if (!isSubmergedOnlyTorpedoHull(hull)) {
     out.push("HeavyOrOxygen");
@@ -89,6 +90,7 @@ export function getAllowedTorpedoPackages(hull: HullDef): TorpedoPackage[] {
 }
 
 export function getAllowedPropulsionPackages(hull: HullDef): PropulsionPackage[] {
+  if (hull.locked_refit) return ["Stock"];
   const out: PropulsionPackage[] = ["Stock"];
   if (hull.ship_class !== "Merchant") {
     out.push("HighPressureBoost");
@@ -97,6 +99,42 @@ export function getAllowedPropulsionPackages(hull: HullDef): PropulsionPackage[]
     out.push("CompartmentalizedRedundancy");
   }
   return out;
+}
+
+export function formatSecondaryPackageLabel(
+  hull: HullDef,
+  pkg: SecondaryPackage,
+  dict: TranslationDict,
+): string {
+  if (hull.id === "dd_shimakaze" && pkg === "Stock") {
+    return dict.shimakazeSecondaryFit;
+  }
+  return dict.secondaryPackages[pkg];
+}
+
+export function formatPropulsionPackageLabel(
+  hull: HullDef,
+  pkg: PropulsionPackage,
+  dict: TranslationDict,
+): string {
+  if (hull.id === "dd_shimakaze" && pkg === "Stock") {
+    return dict.shimakazePropulsionFit;
+  }
+  return dict.propulsionPackages[pkg];
+}
+
+export function formatTorpedoPackageLabel(
+  hull: HullDef,
+  pkg: TorpedoPackage,
+  dict: TranslationDict,
+): string {
+  if (hull.id === "dd_shimakaze" && pkg === "Stock") {
+    return dict.shimakazeTorpedoFit;
+  }
+  if (pkg === "HeavyOrOxygen" && hull.nation === "IJN") {
+    return dict.torpedoPackages.HeavyOxygenIjn;
+  }
+  return dict.torpedoPackages[pkg];
 }
 
 export function getCvAirWingCapacity(hull: HullDef): number {
