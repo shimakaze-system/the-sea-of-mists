@@ -1512,6 +1512,7 @@ mod tests {
                 crit_chance: 0.0,
                 is_wall: false,
             is_aerial: false,
+                is_oxygen: false,
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![target_pos],
@@ -1592,6 +1593,7 @@ mod tests {
                 crit_chance: 0.0,
                 is_wall: false,
             is_aerial: false,
+                is_oxygen: false,
                 spotted_by: [true, false],
                 active: true,
                 trail: vec![obs_pos.step(Facing::new(0))],
@@ -4106,6 +4108,7 @@ hull_id = "dd_raubtier"
             crit_chance: 0.3,
             is_wall: false,
             is_aerial: false,
+            is_oxygen: false,
             spotted_by: [false; 2],
             trail: vec![dd_pos],
             spotted_trail: Default::default(),
@@ -4702,6 +4705,7 @@ hull_id = "dd_raubtier"
             crit_chance: 0.1,
             is_wall: false,
             is_aerial: false,
+            is_oxygen: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![blue_pos, Hex::new(blue_pos.q + 1, blue_pos.r)],
@@ -4737,6 +4741,7 @@ hull_id = "dd_raubtier"
             crit_chance: 0.1,
             is_wall: false,
             is_aerial: false,
+            is_oxygen: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![launch_origin, h1, h2, h3, spotted_hex],
@@ -4769,6 +4774,7 @@ hull_id = "dd_raubtier"
             crit_chance: 0.1,
             is_wall: false,
             is_aerial: false,
+            is_oxygen: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![short_launch, short_h1, spotted_hex],
@@ -5241,6 +5247,7 @@ hull_id = "dd_raubtier"
             crit_chance: 0.0,
             is_wall: false,
             is_aerial: false,
+            is_oxygen: false,
             spotted_by: [true, true],
             active: true,
             trail: vec![pos],
@@ -6387,6 +6394,255 @@ hull_id = "dd_raubtier"
                 e.payload,
                 Some(LogEventPayload::ShipSunk { ship_id, .. }) if ship_id == r_bb
             )), "unspotted EoT fire detonation must stay hidden from opponent");
+        }
+    }
+
+    #[test]
+    fn oxygen_torpedo_low_wake_reduces_ship_and_air_spotting_and_shortens_wake_trail() {
+        use crate::aviation::{AirFlight, AirKind, AirMission};
+        use crate::hex::Dir12;
+        use crate::torpedo::{TorpedoSpeedSetting, TorpedoSpread, TorpedoSpreadMode};
+        use crate::weather::{combined_weather_modifiers, MistField};
+
+        // 1. Verify weather modifiers table for normal vs oxygen wake detection ranges.
+        let cases = [
+            (WeatherKind::Clear, TimeOfDay::Day, (2, 4), (1, 2)),
+            (WeatherKind::Clear, TimeOfDay::Twilight, (2, 3), (1, 1)),
+            (WeatherKind::LightMist, TimeOfDay::Day, (2, 3), (1, 1)),
+            (WeatherKind::LightMist, TimeOfDay::Twilight, (2, 2), (1, 1)),
+            (WeatherKind::Rough, TimeOfDay::Day, (1, 3), (0, 1)),
+            (WeatherKind::Rough, TimeOfDay::Twilight, (1, 2), (0, 1)),
+            (WeatherKind::Rain, TimeOfDay::Day, (1, 2), (0, 1)),
+            (WeatherKind::Rain, TimeOfDay::Twilight, (1, 1), (0, 0)),
+            (WeatherKind::DenseFog, TimeOfDay::Day, (1, 0), (0, 0)),
+            (WeatherKind::Clear, TimeOfDay::Night, (1, 0), (0, 0)),
+            (WeatherKind::Rough, TimeOfDay::Night, (1, 0), (0, 0)),
+        ];
+        for (wx, tod, normal, oxygen) in cases {
+            let wm = combined_weather_modifiers(wx, tod);
+            assert_eq!(
+                (
+                    wm.effective_torpedo_spot_ship_hex(false),
+                    wm.effective_torpedo_spot_air_hex(false),
+                ),
+                normal,
+                "normal wake spot mismatch for ({wx:?}, {tod:?})"
+            );
+            assert_eq!(
+                (
+                    wm.effective_torpedo_spot_ship_hex(true),
+                    wm.effective_torpedo_spot_air_hex(true),
+                ),
+                oxygen,
+                "oxygen wake spot mismatch for ({wx:?}, {tod:?})"
+            );
+        }
+
+        // 2. Clear + Day: ship and aircraft spotting thresholds + wake trail cap.
+        let reg = DataRegistry::load_default().unwrap();
+        let mut eng = BattleEngine::new(
+            reg.clone(),
+            "meeting",
+            &iron_mist_sample_fleet(),
+            &swift_shadow_sample_fleet(),
+            909,
+        )
+        .unwrap();
+        eng.state.weather = WeatherKind::Clear;
+        eng.state.time_of_day = TimeOfDay::Day;
+        eng.state.terrain = TerrainMap::open();
+        eng.state.mist = MistField::default();
+
+        // Keep only a single side-0 observer ship in open water so distances are exact.
+        let obs_id = eng.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+        let obs_pos = Hex::new(20, 20);
+        eng.state.ships.retain(|s| s.id == obs_id || s.side == 1);
+        for s in &mut eng.state.ships {
+            if s.id == obs_id {
+                s.pos = obs_pos;
+            } else {
+                s.pos = Hex::new(45, 45);
+            }
+        }
+        eng.state.flights.clear();
+        eng.state.torpedoes.clear();
+
+        let mk_torp = |id: u32, pos: Hex, is_oxygen: bool| {
+            let trail = vec![
+                Hex::new(pos.q + 4, pos.r),
+                Hex::new(pos.q + 3, pos.r),
+                Hex::new(pos.q + 2, pos.r),
+                Hex::new(pos.q + 1, pos.r),
+                pos,
+            ];
+            TorpedoSpread {
+                id,
+                salvo_id: id,
+                owner_side: 1,
+                source_ship_id: 999,
+                pos,
+                dir: Dir12(9),
+                step_parity: 0,
+                depth_layer: DepthLayer::Shallow,
+                mode: TorpedoSpreadMode::Narrow,
+                speed_setting: TorpedoSpeedSetting::Standard,
+                speed_hex_per_turn: 5,
+                range_remaining: 8,
+                distance_traveled: 4,
+                armed: true,
+                count: 1,
+                damage_structure: 310.0,
+                damage_buoyancy: 495.0,
+                crit_chance: 0.2,
+                is_wall: false,
+                is_aerial: false,
+                is_oxygen,
+                spotted_by: [false, true],
+                active: true,
+                trail,
+                spotted_trail: Default::default(),
+                tested_ships: Vec::new(),
+            }
+        };
+
+        // Surface ship observer at (20, 20): distance 2 spots normal, does NOT spot oxygen.
+        eng.state.torpedoes.push(mk_torp(9101, Hex::new(22, 20), false));
+        eng.state.torpedoes.push(mk_torp(9102, Hex::new(22, 20), true));
+        eng.refresh_spotting(1, true, false);
+        assert!(eng.state.torpedoes.iter().find(|t| t.id == 9101).unwrap().spotted_by[0]);
+        assert!(!eng.state.torpedoes.iter().find(|t| t.id == 9102).unwrap().spotted_by[0]);
+
+        // Move oxygen torpedo to distance 1 -> spotted, wake trail capped at 2 hexes.
+        {
+            let o2 = eng.state.torpedoes.iter_mut().find(|t| t.id == 9102).unwrap();
+            o2.pos = Hex::new(21, 20);
+            o2.trail.push(o2.pos);
+        }
+        eng.refresh_spotting(2, true, false);
+        let o2_spotted = eng.state.torpedoes.iter().find(|t| t.id == 9102).unwrap();
+        assert!(o2_spotted.spotted_by[0]);
+        let v0 = eng.view_for(0);
+        let o2_view = v0.spotted_torpedo_details.iter().find(|t| t.id == 9102).unwrap();
+        assert!(o2_view.is_oxygen);
+        assert!(
+            o2_view.trail.len() <= 2,
+            "oxygen torpedo wake trail must stay <= 2 hexes, got {}",
+            o2_view.trail.len()
+        );
+        let norm_view = v0.spotted_torpedo_details.iter().find(|t| t.id == 9101).unwrap();
+        assert!(!norm_view.is_oxygen);
+        assert_eq!(norm_view.trail.len(), 3);
+
+        // Moving the already-spotted oxygen torpedo further keeps spotted_trail capped at 2.
+        {
+            let o2 = eng.state.torpedoes.iter_mut().find(|t| t.id == 9102).unwrap();
+            o2.pos = Hex::new(20, 21);
+            o2.seed_spotted_trail(0);
+            o2.pos = Hex::new(19, 21);
+            o2.seed_spotted_trail(0);
+            assert!(o2.spotted_trail[0].len() <= 2);
+        }
+
+        // Recon flight observer at (5, 5): distance 4 spots normal, distance 3 does NOT spot oxygen, distance 2 DOES spot oxygen.
+        let air_pos = Hex::new(5, 5);
+        eng.state.flights.push(AirFlight {
+            id: 9200,
+            owner_side: 0,
+            home_ship_id: obs_id,
+            is_floatplane: true,
+            kind: AirKind::Recon,
+            pos: air_pos,
+            prev_pos: None,
+            last_known_dest: air_pos,
+            speed_hex_per_turn: 4,
+            recon_radius: 5,
+            endurance_turns: 4,
+            mission: AirMission::SectorRecon { center: air_pos },
+            strength: 2,
+            max_strength: 2,
+            waiting_heavy_fire_recovery: false,
+            torpedo_loaded: false,
+            active: true,
+        });
+        eng.state.torpedoes.push(mk_torp(9103, Hex::new(9, 5), false)); // dist 4
+        eng.state.torpedoes.push(mk_torp(9104, Hex::new(8, 5), true)); // dist 3
+        eng.refresh_spotting(3, true, false);
+        assert!(eng.state.torpedoes.iter().find(|t| t.id == 9103).unwrap().spotted_by[0]);
+        assert!(!eng.state.torpedoes.iter().find(|t| t.id == 9104).unwrap().spotted_by[0]);
+
+        eng.state.torpedoes.iter_mut().find(|t| t.id == 9104).unwrap().pos = Hex::new(7, 5); // dist 2
+        eng.refresh_spotting(4, true, false);
+        assert!(eng.state.torpedoes.iter().find(|t| t.id == 9104).unwrap().spotted_by[0]);
+
+        // 3. Night & Rough (ship_spot_hex == 0): oxygen torpedo at dist 1 stays unspotted and triggers AmbushedByUnseen on impact.
+        for (wx, tod) in [
+            (WeatherKind::Clear, TimeOfDay::Night),
+            (WeatherKind::Rough, TimeOfDay::Day),
+        ] {
+            let mut neng = BattleEngine::new(
+                reg.clone(),
+                "meeting",
+                &iron_mist_sample_fleet(),
+                &swift_shadow_sample_fleet(),
+                1234,
+            )
+            .unwrap();
+            neng.state.weather = wx;
+            neng.state.time_of_day = tod;
+            neng.state.terrain = TerrainMap::open();
+            neng.state.mist = MistField::default();
+            neng.state.flights.clear();
+            neng.state.torpedoes.clear();
+            let tgt_id = neng.state.ships.iter().find(|s| s.side == 0).unwrap().id;
+            let tgt_pos = Hex::new(20, 20);
+            neng.state.ships.retain(|s| s.id == tgt_id || s.side == 1);
+            for s in &mut neng.state.ships {
+                if s.id == tgt_id {
+                    s.pos = tgt_pos;
+                    s.facing = Facing::new(0);
+                    s.telegraph = Telegraph::Stop;
+                    s.sync_speed();
+                    s.structure = 5000.0;
+                    s.max_structure = 5000.0;
+                    s.buoyancy = 5000.0;
+                    s.max_buoyancy = 5000.0;
+                } else {
+                    s.pos = Hex::new(45, 45);
+                }
+            }
+            neng.state.torpedoes.push(mk_torp(9301, Hex::new(21, 20), true));
+            neng.refresh_spotting(1, true, false);
+            assert!(
+                !neng.state.torpedoes[0].spotted_by[0],
+                "oxygen torpedo at dist 1 must not be spotted in ({wx:?}, {tod:?})"
+            );
+            assert!(
+                !neng.state.last_interrupt_triggers[0]
+                    .iter()
+                    .any(|tr| matches!(tr, InterruptTrigger::TorpedoWakeSpotted { .. })),
+                "no TorpedoWakeSpotted trigger expected for unspotted oxygen torpedo in ({wx:?}, {tod:?})"
+            );
+
+            // Spawn multiple armed unspotted oxygen torpedoes on the target's hex to guarantee impact.
+            neng.state.torpedoes.clear();
+            for i in 0..20 {
+                let mut t = mk_torp(9400 + i, tgt_pos, true);
+                t.dir = Dir12(3); // beam aspect for max hit chance
+                t.crit_chance = 0.0;
+                neng.state.torpedoes.push(t);
+            }
+            neng.refresh_spotting(2, true, false);
+            assert!(
+                neng.state.torpedoes.iter().all(|t| !t.spotted_by[0]),
+                "oxygen torpedoes at dist 0 must remain unspotted when ship_spot_hex == 0"
+            );
+            neng.check_torpedo_collisions(2);
+            assert!(
+                neng.state.last_interrupt_triggers[0]
+                    .iter()
+                    .any(|tr| matches!(tr, InterruptTrigger::AmbushedByUnseen { victim_ship_id } if *victim_ship_id == tgt_id)),
+                "unspotted oxygen torpedo hit must emit AmbushedByUnseen in ({wx:?}, {tod:?})"
+            );
         }
     }
 }

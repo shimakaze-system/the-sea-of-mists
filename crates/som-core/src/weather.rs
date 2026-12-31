@@ -27,6 +27,28 @@ pub struct WeatherModifiers {
     pub fire_burning_bonus_hex: u32,
 }
 
+impl WeatherModifiers {
+    /// Returns the effective surface-ship wake detection distance in hexes.
+    /// Oxygen torpedoes produce a low-bubble wake and halve detection range (floor div 2).
+    pub const fn effective_torpedo_spot_ship_hex(&self, is_oxygen: bool) -> u32 {
+        if is_oxygen {
+            self.torpedo_spot_ship_hex / 2
+        } else {
+            self.torpedo_spot_ship_hex
+        }
+    }
+
+    /// Returns the effective aerial wake detection distance in hexes.
+    /// Oxygen torpedoes produce a low-bubble wake and halve detection range (floor div 2).
+    pub const fn effective_torpedo_spot_air_hex(&self, is_oxygen: bool) -> u32 {
+        if is_oxygen {
+            self.torpedo_spot_air_hex / 2
+        } else {
+            self.torpedo_spot_air_hex
+        }
+    }
+}
+
 pub fn weather_modifiers(kind: WeatherKind) -> WeatherModifiers {
     match kind {
         WeatherKind::Clear => WeatherModifiers {

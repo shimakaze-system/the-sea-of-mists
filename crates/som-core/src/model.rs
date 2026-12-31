@@ -1371,6 +1371,8 @@ pub struct SpottedTorpedoView {
     pub armed: bool,
     #[serde(default)]
     pub is_aerial: bool,
+    #[serde(default)]
+    pub is_oxygen: bool,
     pub count: u8,
     #[serde(default)]
     pub trail: Vec<Hex>,

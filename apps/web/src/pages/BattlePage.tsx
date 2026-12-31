@@ -3558,6 +3558,10 @@ export const BattlePage: React.FC<BattlePageProps> = ({
                       <strong>{fx.torpedoSpotShipHex} / {fx.torpedoSpotAirHex} {dict.hexUnit}</strong>
                     </div>
                     <div className="weather-hud-popover-row">
+                      <span>{dict.weatherEffectsLabels.torpSpotOxygen}</span>
+                      <strong>{fx.oxygenTorpedoSpotShipHex} / {fx.oxygenTorpedoSpotAirHex} {dict.hexUnit}</strong>
+                    </div>
+                    <div className="weather-hud-popover-row">
                       <span>{dict.weatherEffectsLabels.fireExposure}</span>
                       <strong>+{fx.fireFlashBonusHex} / +{fx.fireBurningBonusHex} {dict.hexUnit}</strong>
                     </div>

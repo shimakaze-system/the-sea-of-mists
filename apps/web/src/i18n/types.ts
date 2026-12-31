@@ -778,6 +778,7 @@ export interface TranslationDict {
     airOps: string;
     airReconMult: string;
     torpSpot: string;
+    torpSpotOxygen: string;
     torpRoughWarn: string;
     smokeDuration: string;
     fireDc: string;
