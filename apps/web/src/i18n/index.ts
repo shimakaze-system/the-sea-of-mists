@@ -62,6 +62,8 @@ const REFIT_ERROR_KEYS = [
   "UnknownGun",
   "UnknownEquipment",
   "MissingClassRedline",
+  "LockedHullModified",
+  "DuplicateUniqueHull",
   "torpedo_heavy_on_submerged",
   "merchant_hull",
   "invalid_room_params",

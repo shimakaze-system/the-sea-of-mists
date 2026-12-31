@@ -3652,20 +3652,40 @@ impl BattleEngine {
             if !self.state.torpedoes[ti].active || !self.state.torpedoes[ti].armed {
                 continue;
             }
-            let (t_pos, t_owner_side, t_dir, t_salvo_id, t_sdmg, t_bdmg, t_crit_p, t_is_wall, t_spotted_by) = {
+            let (
+                t_pos,
+                t_owner_side,
+                t_source_ship_id,
+                t_dir,
+                t_salvo_id,
+                t_sdmg,
+                t_bdmg,
+                t_crit_p,
+                t_is_wall,
+                t_is_aerial,
+                t_spotted_by,
+            ) = {
                 let t = &self.state.torpedoes[ti];
                 (
                     t.pos,
                     t.owner_side,
+                    t.source_ship_id,
                     t.dir,
                     t.salvo_id,
                     t.damage_structure,
                     t.damage_buoyancy,
                     t.crit_chance,
                     t.is_wall,
+                    t.is_aerial,
                     t.spotted_by,
                 )
             };
+            let has_torp_director = !t_is_aerial
+                && self
+                    .state
+                    .ships
+                    .iter()
+                    .any(|s| s.id == t_source_ship_id && s.design.has_torpedo_director);
 
             let candidates: Vec<(u32, usize, Facing, u8, f64)> = self
                 .state
@@ -3719,7 +3739,8 @@ impl BattleEngine {
                 let size_mod = (size_spot_mod - 1.0) * 0.18;
                 let rough_mod = if wm.torpedo_rough_deviation { -0.08 } else { 0.0 };
                 let wall_mod = if t_is_wall { 0.14 } else { 0.0 };
-                let hit_prob = (aspect_base + speed_mod + size_mod + rough_mod + wall_mod)
+                let director_mod = if has_torp_director { 0.08 } else { 0.0 };
+                let hit_prob = (aspect_base + speed_mod + size_mod + rough_mod + wall_mod + director_mod)
                     .clamp(0.04, 0.72);
 
                 if !self.rng.chance(hit_prob) {
@@ -3727,8 +3748,9 @@ impl BattleEngine {
                 }
 
                 self.state.torpedoes[ti].active = false;
-                // 8% interwar torpedo dud rate: torpedo fails on impact and is removed
-                if self.rng.chance(0.08) {
+                // 8% interwar torpedo dud rate (halved to 4% with Zero-Shiki torpedo director)
+                let dud_rate = if has_torp_director { 0.04 } else { 0.08 };
+                if self.rng.chance(dud_rate) {
                     let visible_to_side = if friendly_fire { Some(sside) } else { None };
                     self.log_event(
                         pulse,
@@ -8549,6 +8571,7 @@ fn merchant_validated_design(name: String, hull: crate::data::HullDef) -> Valida
         has_deck_reload: false,
         has_enhanced_illum: false,
         has_fleet_radio: false,
+        has_torpedo_director: false,
         is_flagship: false,
         total_tp: hull.base_tp,
         hull,

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CatalogData, EquipmentDef, HullDef, ShipBlueprintConfig } from "@som/protocol";
 import { DICTS } from "../i18n";
 import {
+  buildShimakazeLockedBlueprint,
+  canTriggerShimakazeInCampaign,
   checkEquipmentCompatibility,
   formatRefitValidationError,
   getAllowedPropulsionPackages,
@@ -11,6 +13,7 @@ import {
   hasMainTurrets,
   isHeavySecondaryRedundant,
   isSubmergedOnlyTorpedoHull,
+  matchShimakazeEasterEggName,
   sanitizeShipPatch,
   summarizeFleetComposition,
 } from "./refitHelper";
@@ -262,3 +265,100 @@ describe("formatRefitValidationError", () => {
     }
   });
 });
+
+describe("Shimakaze easter egg helpers", () => {
+  it("matches only pure i18n Shimakaze names", () => {
+    expect(matchShimakazeEasterEggName("島風")).toBe("島風");
+    expect(matchShimakazeEasterEggName("岛风")).toBe("岛风");
+    expect(matchShimakazeEasterEggName("しまかぜ")).toBe("しまかぜ");
+    expect(matchShimakazeEasterEggName("シマカゼ")).toBe("シマカゼ");
+    expect(matchShimakazeEasterEggName("  shimakaze  ")).toBe("Shimakaze");
+    expect(matchShimakazeEasterEggName("SHIMAKAZE")).toBe("Shimakaze");
+    expect(matchShimakazeEasterEggName("IJN Shimakaze")).toBeNull();
+    expect(matchShimakazeEasterEggName("島風號")).toBeNull();
+    expect(matchShimakazeEasterEggName("吹雪")).toBeNull();
+  });
+
+  it("builds locked Shimakaze blueprint and enforces campaign rules", () => {
+    const shimaHull = makeHull({
+      id: "dd_shimakaze",
+      ship_class: "DD",
+      nation: "IJN",
+      hidden: true,
+      locked_refit: true,
+      unique_per_fleet: true,
+      default_equipment_ids: ["shimakaze_boilers", "shimakaze_radar", "shimakaze_torp_director"],
+      equipment_slots: 3,
+      stock_tds_level: 0,
+    });
+    const catalog = { hulls: [shimaHull] } as unknown as CatalogData;
+    const prev = makeShip("dd_fubuki", { flagship: true });
+    const built = buildShimakazeLockedBlueprint("島風", catalog, prev);
+    expect(built?.hull_id).toBe("dd_shimakaze");
+    expect(built?.name).toBe("島風");
+    expect(built?.flagship).toBe(true);
+    expect(built?.equipment_ids).toEqual([
+      "shimakaze_boilers",
+      "shimakaze_radar",
+      "shimakaze_torp_director",
+    ]);
+
+    const openStage = {
+      rules: {
+        allow_change_initial_hull: true,
+        allowed_new_hulls: [],
+        allowed_new_classes: ["DD"],
+        allowed_new_nations: ["IJN"],
+        allowed_equipment: null,
+        new_ship_allowed_equipment: null,
+        new_ship_max_equipment_slots: null,
+      },
+      initial_blue_fleet: [],
+    } as never;
+    expect(canTriggerShimakazeInCampaign(prev, openStage, [prev])).toBe(true);
+    expect(canTriggerShimakazeInCampaign(prev, openStage, [built!])).toBe(false);
+
+    const restrictedEqStage = {
+      rules: {
+        allow_change_initial_hull: true,
+        allowed_new_hulls: [],
+        allowed_new_classes: ["DD"],
+        allowed_new_nations: ["IJN"],
+        allowed_equipment: ["heavy_smoke"],
+        new_ship_allowed_equipment: null,
+        new_ship_max_equipment_slots: null,
+      },
+      initial_blue_fleet: [],
+    } as never;
+    expect(canTriggerShimakazeInCampaign(prev, restrictedEqStage, [prev])).toBe(false);
+
+    const cappedSlotStage = {
+      rules: {
+        allow_change_initial_hull: true,
+        allowed_new_hulls: [],
+        allowed_new_classes: ["DD"],
+        allowed_new_nations: ["IJN"],
+        allowed_equipment: null,
+        new_ship_allowed_equipment: null,
+        new_ship_max_equipment_slots: 2,
+      },
+      initial_blue_fleet: [],
+    } as never;
+    expect(canTriggerShimakazeInCampaign(prev, cappedSlotStage, [prev])).toBe(false);
+  });
+
+  it("formats LockedHullModified and DuplicateUniqueHull cleanly in all 4 locales", () => {
+    for (const [locale, dict] of Object.entries(DICTS)) {
+      const m1 = formatRefitValidationError(dict, {
+        LockedHullModified: { ship: "島風", hull_id: "dd_shimakaze" },
+      });
+      const m2 = formatRefitValidationError(dict, {
+        DuplicateUniqueHull: { hull_id: "dd_shimakaze", count: 2 },
+      });
+      expect(m1, locale).not.toMatch(/[{}]/);
+      expect(m2, locale).not.toMatch(/[{}]/);
+      expect(m2, locale).toContain("2 / 1");
+    }
+  });
+});
+

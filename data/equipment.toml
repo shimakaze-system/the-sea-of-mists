@@ -101,3 +101,34 @@ tp_cost = 35
 tonnage_cost = 25
 allowed_classes = ["BB", "BC", "CV", "CA", "CL"]
 effect = "fleet_flagship_radio"
+
+# ---------------------------------------------------------------------------
+# Hidden Easter-Egg Equipment (IJN Shimakaze, locked inside 175 TP hull)
+# ---------------------------------------------------------------------------
+
+[[equipment]]
+id = "shimakaze_boilers"
+name = "艦本式高溫高壓實驗鍋爐"
+tp_cost = 0
+tonnage_cost = 0
+hidden = true
+allowed_classes = ["DD"]
+effect = "experimental_kampon_boilers"
+
+[[equipment]]
+id = "shimakaze_radar"
+name = "二二號對海／一三號對空電探組"
+tp_cost = 0
+tonnage_cost = 0
+hidden = true
+allowed_classes = ["DD"]
+effect = "dual_radar_suite"
+
+[[equipment]]
+id = "shimakaze_torp_director"
+name = "零式魚雷射控方位盤"
+tp_cost = 0
+tonnage_cost = 0
+hidden = true
+allowed_classes = ["DD"]
+effect = "zero_torpedo_director"

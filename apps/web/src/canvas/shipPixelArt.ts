@@ -952,6 +952,43 @@ export const HULL_PIXEL_SPECS: Record<string, HullPixelSpec> = {
       { x: 31, side: "center" },
     ],
   },
+  dd_shimakaze: {
+    id: "dd_shimakaze",
+    shipClass: "DD",
+    nation: "IJN",
+    sternX: 11,
+    bowX: 84,
+    halfBeam: 3.9,
+    hullHeight: 3,
+    forecastleRatio: 0.39,
+    forecastleStep: 1,
+    bowStyle: "flared",
+    deckStyle: "ijn_linoleum",
+    bridgeStyle: "tripod",
+    bridgeX: 61,
+    bridgeW: 4,
+    bridgeH: 6,
+    superX0: 36,
+    superX1: 65,
+    superHalf: 2.0,
+    funnels: [
+      { x: 54, w: 5, h: 6, raked: true, capColor: "#171E25" },
+      { x: 42, w: 2, h: 5, raked: true, capColor: "#171E25" },
+    ],
+    aftMastX: 28,
+    aftMastStyle: "tripod",
+    hullColor: "#5E6F7C",
+    turretStations: [
+      { x: 74, barrels: 2, mount: "Fore" },
+      { x: 23, barrels: 2, superfiring: true, mount: "Aft" },
+      { x: 16, barrels: 2, mount: "Aft" },
+    ],
+    torpOffsets: [
+      { x: 48, side: "center" },
+      { x: 37, side: "center" },
+      { x: 31, side: "center" },
+    ],
+  },
   dd_clemson: {
     id: "dd_clemson",
     shipClass: "DD",
@@ -1746,6 +1783,22 @@ export function drawShipSidePortrait(
           surface.px(mx - 1, my - Math.round(mh * 0.6), 1, Math.round(mh * 0.6), superShade);
         }
       }
+      // Shimakaze Type 13 air-search radar crossbar on aft tripod mast
+      if (spec.id === "dd_shimakaze" && !compact) {
+        surface.px(mx - 1, my - mh - 1, 3, 1, "#D6E5F0");
+      }
+    }
+
+    // Shimakaze Type 22 surface radar dish & triple quintuple torpedo launcher housings
+    if (spec.id === "dd_shimakaze") {
+      if (!compact) {
+        surface.px(bx + 1, by - bh - sy(3), 3, 1, "#FFE28A");
+      }
+      for (const tx of [48, 37, 31]) {
+        const px = sx(tx);
+        const py = deckYAt(tx);
+        surface.px(px - 1, py - sy(2), sw(4), sy(2), "#36E2C0");
+      }
     }
 
     // Flagship pennant
@@ -2045,9 +2098,17 @@ export function drawShipTopDownPlan(
       mx = 34 + (idx % 2) * 8;
       my = Math.round(cy + spec.halfBeam - 1.5);
     }
-    surface.px(mx - 1, my - 1, 3, 2, "#0B1620");
-    surface.px(mx - 1, my - 1, 2, 1, color);
-    surface.px(mx, my, 2, 1, color);
+    const isQuint = m.tubes >= 5 || spec.id === "dd_shimakaze";
+    if (isQuint) {
+      surface.px(mx - 2, my - 2, 5, 4, "#0B1620");
+      surface.px(mx - 1, my - 1, 3, 1, color);
+      surface.px(mx - 1, my + 1, 3, 1, color);
+      surface.px(mx, my, 2, 1, "#E9F6FF");
+    } else {
+      surface.px(mx - 1, my - 1, 3, 2, "#0B1620");
+      surface.px(mx - 1, my - 1, 2, 1, color);
+      surface.px(mx, my, 2, 1, color);
+    }
     if (opts.dict) {
       boxes.push({
         x: mx - 2,

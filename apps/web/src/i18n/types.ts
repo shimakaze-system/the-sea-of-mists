@@ -210,6 +210,10 @@ export interface TranslationDict {
   activeBlueprintTag: string;
   noLocalBlueprintsMsg: string;
   noCloudBlueprintsMsg: string;
+  secretExperimentalBadge: string;
+  shimakazeUnlockedNotice: string;
+  shimakazeDuplicateError: string;
+  shimakazeLockedHint: string;
   // Battle
   speedCapTag: string;
   nonVitalZoneTag: string;
@@ -595,7 +599,10 @@ export interface TranslationDict {
       | "heavy_smoke"
       | "torp_reload"
       | "star_shells"
-      | "fleet_radio",
+      | "fleet_radio"
+      | "shimakaze_boilers"
+      | "shimakaze_radar"
+      | "shimakaze_torp_director",
       string
     >;
     flagship: string;

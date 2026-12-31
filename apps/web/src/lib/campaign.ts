@@ -195,7 +195,7 @@ export function getAllowedHullsForNewCampaignShip(
   };
   return hulls
     .filter((h) => {
-      if (h.ship_class === "Merchant") return false;
+      if (h.ship_class === "Merchant" || h.hidden) return false;
       if (rules.allowed_new_hulls.length > 0 && !rules.allowed_new_hulls.includes(h.id)) {
         return false;
       }

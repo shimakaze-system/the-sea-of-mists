@@ -208,6 +208,28 @@ impl ShipBlueprintConfig {
         self
     }
 
+    /// Constructs a blueprint matching a locked historical hull's mandatory stock configuration.
+    pub fn locked_preset(name: impl Into<String>, hull: &HullDef) -> Self {
+        Self {
+            schema_version: BLUEPRINT_SCHEMA_VERSION,
+            name: name.into(),
+            hull_id: hull.id.clone(),
+            main_gun_override: None,
+            secondary_package: SecondaryPackage::Stock,
+            torpedo_package: TorpedoPackage::Stock,
+            propulsion_package: PropulsionPackage::Stock,
+            cv_air_wing: None,
+            belt_delta_mm: 0.0,
+            deck_delta_mm: 0.0,
+            turret_delta_mm: 0.0,
+            tds_level: Some(hull.stock_tds_level),
+            armor_scheme: ArmorScheme::AllOrNothing,
+            equipment_ids: hull.default_equipment_ids.clone(),
+            flagship: false,
+            campaign_slot_id: None,
+        }
+    }
+
     pub fn with_turret_delta(mut self, delta_mm: f64) -> Self {
         self.turret_delta_mm = delta_mm;
         self
@@ -311,6 +333,8 @@ pub struct ValidatedShipDesign {
     pub has_enhanced_illum: bool,
     #[serde(default)]
     pub has_fleet_radio: bool,
+    #[serde(default)]
+    pub has_torpedo_director: bool,
     pub is_flagship: bool,
     pub total_tp: u32,
 }
@@ -410,6 +434,14 @@ pub enum RefitError {
     InvalidShipName {
         ship: String,
     },
+    LockedHullModified {
+        ship: String,
+        hull_id: String,
+    },
+    DuplicateUniqueHull {
+        hull_id: String,
+        count: usize,
+    },
 }
 
 impl std::fmt::Display for RefitError {
@@ -431,6 +463,13 @@ fn nation_heavy_secondary(nation: &str) -> &'static str {
 
 pub fn is_heavy_secondary_redundant(hull: &HullDef) -> bool {
     hull.secondary_gun_id == nation_heavy_secondary(&hull.nation) && hull.secondary_barrels >= 8
+}
+
+/// Strict i18n pure-name matcher for the hidden Type C destroyer IJN Shimakaze.
+pub fn is_shimakaze_easter_egg_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    matches!(trimmed, "島風" | "岛风" | "しまかぜ" | "シマカゼ")
+        || trimmed.eq_ignore_ascii_case("shimakaze")
 }
 
 fn nation_dp_secondary(nation: &str) -> &'static str {
@@ -470,6 +509,27 @@ pub fn validate_ship_design(
         return Err(RefitError::InvalidShipName {
             ship: cfg.hull_id.clone(),
         });
+    }
+    if stock_hull.locked_refit {
+        let name_ok = stock_hull.id != "dd_shimakaze" || is_shimakaze_easter_egg_name(&cfg.name);
+        let untouched = name_ok
+            && cfg.main_gun_override.is_none()
+            && cfg.secondary_package == SecondaryPackage::Stock
+            && cfg.torpedo_package == TorpedoPackage::Stock
+            && cfg.propulsion_package == PropulsionPackage::Stock
+            && cfg.cv_air_wing.is_none()
+            && cfg.belt_delta_mm == 0.0
+            && cfg.deck_delta_mm == 0.0
+            && cfg.turret_delta_mm == 0.0
+            && cfg.tds_level.unwrap_or(stock_hull.stock_tds_level) == stock_hull.stock_tds_level
+            && cfg.armor_scheme == ArmorScheme::AllOrNothing
+            && cfg.equipment_ids == stock_hull.default_equipment_ids;
+        if !untouched {
+            return Err(RefitError::LockedHullModified {
+                ship: cfg.name.clone(),
+                hull_id: stock_hull.id.clone(),
+            });
+        }
     }
     let mut hull = stock_hull.clone();
     let redline = reg
@@ -626,6 +686,12 @@ pub fn validate_ship_design(
         .ok_or_else(|| RefitError::UnknownGun(stock_hull.main_gun_id.clone()))?;
 
     let has_main_turrets = stock_hull.fore_turrets + stock_hull.aft_turrets > 0;
+    if gun.hidden && main_gun_id != stock_hull.main_gun_id {
+        return Err(RefitError::InvalidSubsystemForHull {
+            ship: cfg.name.clone(),
+            subsystem: "main_gun",
+        });
+    }
     if cfg.main_gun_override.is_some() && main_gun_id != stock_hull.main_gun_id {
         if !has_main_turrets || hull.ship_class == ShipClass::Merchant {
             return Err(RefitError::InvalidSubsystemForHull {
@@ -798,7 +864,11 @@ pub fn validate_ship_design(
     }
 
     // --- Propulsion Package ---
-    let mut max_speed_hex = stock_hull.max_speed_hex.min(redline.max_speed_hex);
+    let mut max_speed_hex = if stock_hull.locked_refit {
+        stock_hull.max_speed_hex
+    } else {
+        stock_hull.max_speed_hex.min(redline.max_speed_hex)
+    };
     let mut boiler_redundancy = 0u8;
     let mut has_high_pressure_machinery = false;
     match cfg.propulsion_package {
@@ -870,7 +940,11 @@ pub fn validate_ship_design(
     }
 
     // --- Unified General Equipment Pool (2..=4 slots + mutex groups) ---
-    let slot_cap = hull.equipment_slots.min(redline.equipment_slots);
+    let slot_cap = if stock_hull.locked_refit {
+        hull.equipment_slots
+    } else {
+        hull.equipment_slots.min(redline.equipment_slots)
+    };
     if cfg.equipment_ids.len() > slot_cap as usize {
         return Err(RefitError::TooManyEquipmentSlots {
             ship: cfg.name.clone(),
@@ -894,6 +968,7 @@ pub fn validate_ship_design(
     let mut has_deck_reload = false;
     let mut has_enhanced_illum = false;
     let mut has_fleet_radio = false;
+    let mut has_torpedo_director = false;
 
     let mut seen_eq: BTreeSet<&str> = BTreeSet::new();
     let mut seen_mutex: BTreeMap<String, String> = BTreeMap::new();
@@ -908,6 +983,13 @@ pub fn validate_ship_design(
             .equipment
             .get(eq_id)
             .ok_or_else(|| RefitError::UnknownEquipment(eq_id.clone()))?;
+        if eq.hidden && !stock_hull.default_equipment_ids.contains(eq_id) {
+            return Err(RefitError::EquipmentDisallowedForClass {
+                ship: cfg.name.clone(),
+                equipment_id: eq_id.clone(),
+                class: hull.ship_class,
+            });
+        }
         if !eq.allowed_classes.contains(&hull.ship_class) {
             return Err(RefitError::EquipmentDisallowedForClass {
                 ship: cfg.name.clone(),
@@ -960,6 +1042,16 @@ pub fn validate_ship_design(
             }
             EquipmentEffect::EnhancedIllumination => has_enhanced_illum = true,
             EquipmentEffect::FleetFlagshipRadio => has_fleet_radio = true,
+            EquipmentEffect::ExperimentalKamponBoilers => {
+                boiler_redundancy = boiler_redundancy.max(1);
+            }
+            EquipmentEffect::DualRadarSuite => {
+                has_radar_fc = true;
+                has_aa_director = true;
+            }
+            EquipmentEffect::ZeroTorpedoDirector => {
+                has_torpedo_director = true;
+            }
         }
     }
 
@@ -1026,6 +1118,7 @@ pub fn validate_ship_design(
         has_deck_reload,
         has_enhanced_illum,
         has_fleet_radio,
+        has_torpedo_director,
         is_flagship: cfg.flagship,
         hull,
         total_tp,
@@ -1060,9 +1153,20 @@ pub fn validate_fleet_with_options(
     let mut has_screen = false;
     let mut cv_count = 0usize;
     let mut flagship_count = 0usize;
+    let mut unique_counts: BTreeMap<String, usize> = BTreeMap::new();
 
     for cfg in configs {
         let d = validate_ship_design(reg, cfg)?;
+        if d.hull.unique_per_fleet {
+            let entry = unique_counts.entry(d.hull.id.clone()).or_insert(0);
+            *entry += 1;
+            if *entry > 1 {
+                return Err(RefitError::DuplicateUniqueHull {
+                    hull_id: d.hull.id.clone(),
+                    count: *entry,
+                });
+            }
+        }
         spent = spent.saturating_add(d.total_tp);
         if matches!(d.hull.ship_class, ShipClass::DD | ShipClass::CL) {
             has_screen = true;

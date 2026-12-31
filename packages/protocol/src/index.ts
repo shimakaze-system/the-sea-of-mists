@@ -150,6 +150,7 @@ export interface GunDef {
   shots_per_barrel: number;
   is_heavy: boolean;
   is_dual_purpose?: boolean;
+  hidden?: boolean;
 }
 
 export interface TorpedoDef {
@@ -224,6 +225,10 @@ export interface HullDef {
   default_flash_protection: boolean;
   size_spot_mod: number;
   equipment_slots: number;
+  hidden?: boolean;
+  locked_refit?: boolean;
+  unique_per_fleet?: boolean;
+  default_equipment_ids?: string[];
 }
 
 export interface EquipmentDef {
@@ -234,6 +239,7 @@ export interface EquipmentDef {
   mutex_group?: string | null;
   allowed_classes: ShipClass[];
   effect: string;
+  hidden?: boolean;
 }
 
 export interface WeatherKeyframe {
@@ -366,6 +372,7 @@ export interface ValidatedShipDesign {
   has_deck_reload: boolean;
   has_enhanced_illum: boolean;
   has_fleet_radio?: boolean;
+  has_torpedo_director?: boolean;
   is_flagship: boolean;
   total_tp: number;
 }

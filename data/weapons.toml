@@ -714,3 +714,29 @@ damage_structure = 310.0
 damage_buoyancy = 495.0
 crit_chance = 0.20
 is_oxygen = true
+
+# ---------------------------------------------------------------------------
+# Hidden Easter-Egg Weapon (IJN Shimakaze, 1943 Type C)
+# ---------------------------------------------------------------------------
+
+[[gun]]
+id = "gun_127_ijn_d"
+name = "IJN 12.7cm/50 Type 3 Model D"
+nation = "IJN"
+hidden = true
+caliber_mm = 127.0
+shell_mass_kg = 23.0
+muzzle_vel_mps = 915.0
+drag_coeff = 0.052
+krupp_factor = 2070.0
+max_range_hex = 11
+base_acc_near = 0.335
+base_acc_mid = 0.225
+base_acc_far = 0.125
+ap_damage = 17.8
+he_damage = 15.8
+he_fire_chance = 0.085
+reload_turns = 1
+shots_per_barrel = 2
+is_heavy = false
+is_dual_purpose = true
