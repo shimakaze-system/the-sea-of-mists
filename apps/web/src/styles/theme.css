@@ -3395,3 +3395,681 @@ canvas {
 [style*="var(--font-mono)"] strong {
   font-weight: 400;
 }
+
+/* =========================================================================
+   Dockyard Overhaul — Sticky Workbench, Pixel Sliders & 1-Bit MONO Parity
+   ========================================================================= */
+
+.pixel-hull-title {
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--eu-accent);
+  line-height: 1.2;
+}
+
+.app-shell[data-eva-theme="mono"] .pixel-hull-canvas,
+.app-shell[data-eva-theme="mono"] .ship-pixel-thumb {
+  filter: grayscale(1) contrast(1.28);
+}
+
+.app-shell[data-eva-theme="mono"] .btn-primary:disabled {
+  background: #000000;
+  color: #ffffff;
+  border: 1px dashed #ffffff;
+  box-shadow: none;
+  opacity: 0.48;
+}
+
+.app-shell[data-eva-theme="mono"] .badge-brass {
+  background: #000000;
+  color: #ffffff;
+  border: 2px double #ffffff;
+}
+
+/* 2-Tier Command Header */
+.dockyard-header-card {
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dockyard-header-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dockyard-header-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--eu-border-soft);
+}
+
+.dockyard-preset-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.fleet-tp-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 240px;
+  flex: 1 1 280px;
+  max-width: 440px;
+}
+
+.fleet-tp-meter-track {
+  position: relative;
+  height: 10px;
+  background: var(--eu-bg);
+  border: 1px solid var(--eu-border);
+  overflow: hidden;
+}
+
+.fleet-tp-meter-track.over {
+  border: 2px dashed var(--eu-alert);
+}
+
+.fleet-tp-meter-fill {
+  height: 100%;
+  background: var(--eu-mint);
+  transition: width 120ms ease;
+}
+
+.fleet-tp-meter-fill.near {
+  background: var(--eu-accent);
+}
+
+.fleet-tp-meter-fill.over {
+  background: var(--eu-alert);
+}
+
+.app-shell[data-eva-theme="mono"] .fleet-tp-meter-track.over {
+  border: 2px dashed #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .fleet-tp-meter-fill {
+  background-color: #000000;
+  background-image: repeating-linear-gradient(90deg, #ffffff 0 3px, #000000 3px 5px);
+}
+
+.app-shell[data-eva-theme="mono"] .fleet-tp-meter-fill.near {
+  background-image: repeating-linear-gradient(45deg, #ffffff 0 3px, #000000 3px 6px);
+}
+
+.app-shell[data-eva-theme="mono"] .fleet-tp-meter-fill.over {
+  background-image: none;
+  background-color: #ffffff;
+}
+
+.fleet-rule-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* Main Sticky 2-Column Workbench */
+.dockyard-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.24fr) minmax(370px, 0.76fr);
+  gap: 14px;
+  align-items: start;
+  margin-bottom: 14px;
+}
+
+.dockyard-sticky-col {
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Roster Rows */
+.dockyard-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--eu-border-soft);
+  background: var(--eu-surface-2);
+  color: var(--eu-ink);
+  cursor: pointer;
+}
+
+.dockyard-roster-row:hover {
+  border-color: var(--eu-border);
+}
+
+.dockyard-roster-row.selected {
+  border-color: var(--eu-accent);
+  background: var(--eu-accent-soft);
+  box-shadow: var(--eu-glow);
+}
+
+.dockyard-roster-row.invalid {
+  border-style: dashed;
+  border-color: var(--eu-alert);
+}
+
+.app-shell[data-eva-theme="mono"] .dockyard-roster-row.selected {
+  border: 2px solid #ffffff;
+  background: #000000;
+  box-shadow: inset 3px 0 0 #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .dockyard-roster-row.invalid {
+  border: 2px dashed #ffffff;
+}
+
+.roster-flag-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--eu-border-soft);
+  background: var(--eu-bg);
+  color: var(--eu-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.roster-flag-btn.active {
+  border-color: var(--eu-accent);
+  background: var(--eu-accent-soft);
+  color: var(--eu-accent);
+}
+
+.app-shell[data-eva-theme="mono"] .roster-flag-btn.active {
+  background: #ffffff;
+  color: #000000;
+  border-color: #ffffff;
+}
+
+/* Portrait + Live Combat Spec Telemetry Pair */
+.dockyard-ship-overview {
+  display: grid;
+  grid-template-columns: minmax(250px, 340px) minmax(0, 1fr);
+  gap: 10px;
+  align-items: stretch;
+  margin-bottom: 10px;
+}
+
+.dockyard-ship-overview .dockyard-portrait-card {
+  max-width: none;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.dockyard-spec-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.dockyard-spec-cell {
+  background: var(--eu-surface-2);
+  border: 1px solid var(--eu-border-soft);
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dockyard-spec-label {
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--eu-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dockyard-spec-val {
+  font-family: var(--eva-mono);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--eu-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dockyard-spec-sub {
+  font-family: var(--eva-mono);
+  font-size: 10px;
+  color: var(--eu-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Displacement Bar (High-Contrast Marker in Both MOD & MONO) */
+.disp-panel {
+  background: var(--eu-surface-2);
+  border: 1px solid var(--eu-border-soft);
+  padding: 7px 10px;
+  margin-bottom: 10px;
+}
+
+.disp-bar-track {
+  position: relative;
+  height: 11px;
+  background: var(--eu-bg);
+  border: 1px solid var(--eu-border-soft);
+  overflow: visible;
+  margin-bottom: 6px;
+}
+
+.disp-bar-track.exceeded {
+  border: 2px dashed var(--eu-alert);
+}
+
+.disp-bar-fill {
+  height: 100%;
+  transition: width 120ms ease;
+}
+
+.disp-bar-fill.standard {
+  background: var(--eu-mint);
+}
+
+.disp-bar-fill.overweight {
+  background: var(--eu-accent);
+}
+
+.disp-bar-fill.exceeded {
+  background: var(--eu-alert);
+}
+
+.disp-ow-marker {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--eu-ink);
+  box-shadow: -1px 0 0 #000000, 1px 0 0 #000000;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.app-shell[data-eva-theme="mono"] .disp-bar-track.exceeded {
+  border: 2px dashed #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .disp-bar-fill.standard {
+  background-color: #000000;
+  background-image: repeating-linear-gradient(90deg, #ffffff 0 3px, #000000 3px 5px);
+}
+
+.app-shell[data-eva-theme="mono"] .disp-bar-fill.overweight {
+  background-color: #000000;
+  background-image: repeating-linear-gradient(45deg, #ffffff 0 3px, #000000 3px 6px);
+}
+
+.app-shell[data-eva-theme="mono"] .disp-bar-fill.exceeded {
+  background-image: none;
+  background-color: #ffffff;
+}
+
+/* Segmented Toggle Buttons (Armor Scheme, Quick Gun Presets, Presets Active) */
+.seg-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  font-weight: 400;
+  border: 1px solid var(--eu-border);
+  background: var(--eu-surface-2);
+  color: var(--eu-ink);
+  cursor: pointer;
+  border-radius: 0;
+  line-height: 1.2;
+}
+
+.seg-toggle-btn:hover:not(:disabled) {
+  border-color: var(--eu-accent);
+  color: var(--eu-accent);
+}
+
+.seg-toggle-btn.active {
+  border-color: var(--eu-accent);
+  background: var(--eu-accent-soft);
+  color: var(--eu-accent);
+  box-shadow: inset 0 -2px 0 var(--eu-accent);
+}
+
+.seg-toggle-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn {
+  background: #000000;
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn:hover:not(:disabled) {
+  background: #000000;
+  border-style: dashed;
+}
+
+.app-shell[data-eva-theme="mono"] .seg-toggle-btn.active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  box-shadow: none;
+}
+
+/* CV Air Wing Cards */
+.cv-wing-card {
+  border: 1px solid var(--eu-border-soft);
+  background: var(--eu-bg);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cv-wing-pips {
+  display: flex;
+  gap: 3px;
+  min-height: 8px;
+}
+
+.cv-wing-pip {
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--eu-border-soft);
+  background: transparent;
+}
+
+.cv-wing-pip.filled {
+  background: var(--eu-accent);
+  border-color: var(--eu-accent);
+}
+
+.app-shell[data-eva-theme="mono"] .cv-wing-pip.filled {
+  background: #ffffff;
+  border-color: #ffffff;
+}
+
+/* Pixel-EVA Range Sliders */
+.slider-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+  min-height: 18px;
+  white-space: nowrap;
+}
+
+.slider-head-row .label {
+  margin-bottom: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slider-bounds-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--eva-mono);
+  font-size: 9.5px;
+  color: var(--eu-muted);
+  margin-top: 2px;
+}
+
+.slider-reset-btn {
+  padding: 0 4px;
+  font-family: var(--font-pixel);
+  font-size: 9.5px;
+  font-weight: 400;
+  border: 1px solid var(--eu-border-soft);
+  background: var(--eu-bg);
+  color: var(--eu-muted);
+  cursor: pointer;
+  line-height: 1.3;
+}
+
+.slider-reset-btn:hover {
+  border-color: var(--eu-accent);
+  color: var(--eu-accent);
+}
+
+.eva-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  background: transparent;
+  cursor: pointer;
+  margin: 0;
+}
+
+.eva-slider:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.eva-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  background: var(--eu-bg);
+  border: 1px solid var(--eu-border);
+}
+
+.eva-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 14px;
+  margin-top: -5px;
+  background: var(--eu-accent);
+  border: 2px solid var(--eu-bg);
+  box-shadow: 0 0 0 1px var(--eu-accent);
+  border-radius: 0;
+}
+
+.eva-slider::-moz-range-track {
+  height: 6px;
+  background: var(--eu-bg);
+  border: 1px solid var(--eu-border);
+}
+
+.eva-slider::-moz-range-thumb {
+  width: 10px;
+  height: 12px;
+  background: var(--eu-accent);
+  border: 2px solid var(--eu-bg);
+  box-shadow: 0 0 0 1px var(--eu-accent);
+  border-radius: 0;
+}
+
+.app-shell[data-eva-theme="mono"] .eva-slider::-webkit-slider-runnable-track,
+.app-shell[data-eva-theme="mono"] .eva-slider::-moz-range-track {
+  background: #000000;
+  border-color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .eva-slider::-webkit-slider-thumb,
+.app-shell[data-eva-theme="mono"] .eva-slider::-moz-range-thumb {
+  background: #ffffff;
+  border-color: #000000;
+  box-shadow: 0 0 0 1px #ffffff;
+}
+
+/* Equipment Chips — Distinct Active State in Both MOD & MONO */
+.equip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  font-family: var(--font-pixel);
+  font-size: 10.5px;
+  font-weight: 400;
+  border: 1px solid var(--eu-border-soft);
+  background: var(--eu-surface-2);
+  color: var(--eu-ink);
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.equip-chip input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--eu-accent);
+}
+
+.equip-chip.active {
+  border-color: var(--eu-accent);
+  background: var(--eu-accent-soft);
+  color: var(--eu-accent);
+  box-shadow: inset 2px 0 0 var(--eu-accent);
+}
+
+.equip-chip.conflict {
+  border-style: dashed;
+  border-color: var(--eu-alert);
+  color: var(--eu-alert-ink);
+}
+
+.equip-chip.disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.app-shell[data-eva-theme="mono"] .equip-chip {
+  background: #000000;
+  border-color: #ffffff;
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .equip-chip.active {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  box-shadow: none;
+}
+
+.app-shell[data-eva-theme="mono"] .equip-chip.conflict {
+  border-style: dashed;
+  background: #000000;
+  color: #ffffff;
+}
+
+/* Ballistics Range Strip — Distinct MOD Colors & 1-Bit MONO Patterns */
+.ballistics-strip {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 6px;
+}
+
+.ballistics-strip-cell {
+  flex: 1;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  font-family: var(--eva-mono);
+  font-size: 9.5px;
+  font-weight: 400;
+  color: var(--eu-ink);
+  position: relative;
+}
+
+.ballistics-strip-cell.zone-immune {
+  background: var(--eu-mint-soft);
+  border: 1px solid var(--eu-mint);
+  color: var(--eu-mint);
+}
+
+.ballistics-strip-cell.zone-deck {
+  background: var(--eu-accent-soft);
+  border: 1px solid var(--eu-accent);
+  color: var(--eu-accent);
+}
+
+.ballistics-strip-cell.zone-belt {
+  background: var(--eu-alert-soft);
+  border: 1px solid var(--eu-alert);
+  color: var(--eu-alert-ink);
+}
+
+.app-shell[data-eva-theme="mono"] .ballistics-strip-cell.zone-immune {
+  background: #ffffff;
+  border: 2px solid #ffffff;
+  color: #000000;
+}
+
+.app-shell[data-eva-theme="mono"] .ballistics-strip-cell.zone-deck {
+  background-color: #000000;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(255, 255, 255, 0.36) 0 2px,
+    transparent 2px 5px
+  );
+  border: 1px solid #ffffff;
+  color: #ffffff;
+}
+
+.app-shell[data-eva-theme="mono"] .ballistics-strip-cell.zone-belt {
+  background: #000000;
+  border: 2px dashed #ffffff;
+  color: #ffffff;
+}
+
+.ballistics-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 10px;
+  color: var(--eu-muted);
+  margin-bottom: 8px;
+}
+
+.ballistics-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  vertical-align: -1px;
+  margin-right: 4px;
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1040px) {
+  .dockyard-workbench {
+    grid-template-columns: 1fr;
+  }
+
+  .dockyard-sticky-col {
+    position: static;
+  }
+}
+
+@media (max-width: 720px) {
+  .dockyard-ship-overview {
+    grid-template-columns: 1fr;
+  }
+}
+

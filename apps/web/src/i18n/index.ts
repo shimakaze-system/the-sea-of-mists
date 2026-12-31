@@ -48,6 +48,20 @@ const REFIT_ERROR_KEYS = [
   "InvalidCarrierAirWing",
   "TooManyFlagships",
   "InvalidShipName",
+  "FleetBudgetExceeded",
+  "FleetSizeOutOfRange",
+  "MissingScreenShip",
+  "TooManyCarriers",
+  "CaliberOutOfRange",
+  "ArmorOutOfRange",
+  "InvalidArmorDelta",
+  "TooManyEquipmentSlots",
+  "DuplicateEquipment",
+  "EquipmentDisallowedForClass",
+  "UnknownHull",
+  "UnknownGun",
+  "UnknownEquipment",
+  "MissingClassRedline",
   "torpedo_heavy_on_submerged",
   "merchant_hull",
   "invalid_room_params",
@@ -83,12 +97,18 @@ const REFIT_ERROR_KEYS = [
 
 export function translateError(dict: TranslationDict, msg: string): string {
   if (msg in dict.errors) return dict.errors[msg];
-  for (const key of REFIT_ERROR_KEYS) {
-    if (msg.includes(key) && dict.errors[key]) {
-      return `${dict.errors[key]} (${msg})`;
+  // Prioritize specific nested subsystem messages before generic variant matches
+  for (const specific of ["torpedo_heavy_on_submerged", "merchant_hull"] as const) {
+    if (msg.includes(specific) && dict.errors[specific]) {
+      return dict.errors[specific];
     }
   }
-  return msg;
+  for (const key of REFIT_ERROR_KEYS) {
+    if (msg.includes(key) && dict.errors[key]) {
+      return dict.errors[key];
+    }
+  }
+  return msg.replace(/\s*\{[^}]*\}\s*/g, "").trim() || msg;
 }
 
 export type { LangCode, TranslationDict };
