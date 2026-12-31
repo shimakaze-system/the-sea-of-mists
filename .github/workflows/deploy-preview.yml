@@ -1,27 +1,33 @@
-name: Deploy PR Preview (Beta)
+name: Deploy PR Preview (Worker Previews)
 
 on:
   pull_request:
     branches: ["roze"]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      preview_name:
+        description: "Preview name (lowercase letters, digits, hyphens)"
+        required: false
+        default: "manual"
+        type: string
 
 permissions:
   contents: read
   pull-requests: write
 
 concurrency:
-  group: deploy-beta-preview
+  group: deploy-pr-preview-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
-  deploy-beta:
-    name: Deploy Beta Preview (mists-beta)
+  deploy-preview:
+    name: Deploy Full-Stack PR Preview
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     environment:
       name: beta-preview
-      url: https://mists-beta.fubuki.me
+      url: ${{ github.event_name == 'pull_request' && format('https://pr-{0}-mists-beta.gyara.workers.dev', github.event.pull_request.number) || 'https://mists-beta.fubuki.me' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +63,18 @@ jobs:
       - name: Typecheck & test
         run: pnpm -r typecheck && pnpm -r test
 
+      - name: Resolve preview name
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            PREVIEW_NAME="pr-${{ github.event.pull_request.number }}"
+          else
+            RAW="${{ inputs.preview_name || 'manual' }}"
+            PREVIEW_NAME=$(printf '%s' "$RAW" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')
+            [ -n "$PREVIEW_NAME" ] || PREVIEW_NAME="manual"
+          fi
+          echo "preview_name=${PREVIEW_NAME}" >> "$GITHUB_OUTPUT"
+
       - name: Detect engine/data/protocol changes
         id: changes
         run: |
@@ -72,15 +90,25 @@ jobs:
             echo "clear=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Deploy Beta Worker & D1 migrations
+      - name: Build same-origin web frontend
+        env:
+          VITE_SAME_ORIGIN: "true"
+        run: |
+          SHORT_SHA="${GITHUB_SHA::8}"
+          PREVIEW_NAME="${{ steps.meta.outputs.preview_name }}"
+          VITE_APP_VERSION="preview-${PREVIEW_NAME}-${SHORT_SHA}" pnpm --filter @som/web build
+          # Remove 404.html and CNAME so Workers Static Assets uses native HTTP 200 SPA routing
+          rm -f apps/web/dist/404.html apps/web/dist/CNAME
+
+      - name: Migrate Beta D1 & deploy parent mists-beta Worker
         working-directory: apps/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '1a4280e069bd159cb87197a1d97b5b1f' }}
         run: |
-          npx wrangler d1 migrations apply the-sea-of-mists-db-beta --remote --env beta
-          npx wrangler deploy --env beta
-          WORKER_SCRIPT_NAME=the-sea-of-mists-api-beta node ./scripts/sync-observability.mjs
+          npx wrangler d1 migrations apply the-sea-of-mists-db-beta --remote --config wrangler.preview.toml
+          npx wrangler deploy --config wrangler.preview.toml
+          WORKER_SCRIPT_NAME=mists-beta node ./scripts/sync-observability.mjs
           if [ "${{ steps.changes.outputs.clear }}" = "true" ]; then
             echo "Engine/data/protocol changes detected — clearing beta replays..."
             REPLAY_BUCKET_NAME=the-sea-of-mists-replays-beta D1_DATABASE_ID=a5c137d4-4c94-43a9-a8ab-7421081a4610 node ./scripts/clear-replays.mjs
@@ -88,43 +116,56 @@ jobs:
             echo "No engine/data/protocol changes — preserving beta replays."
           fi
 
-      - name: Build Beta web frontend
-        env:
-          VITE_API_BASE: https://mists-api-beta.fubuki.me
-          VITE_WS_BASE: wss://mists-api-beta.fubuki.me
-        run: |
-          SHORT_SHA="${GITHUB_SHA::8}"
-          PR_TAG="${{ github.event.pull_request.number || 'manual' }}"
-          VITE_APP_VERSION="beta-pr${PR_TAG}-${SHORT_SHA}" pnpm --filter @som/web build
-          # Remove 404.html and CNAME so Cloudflare Pages enables native HTTP 200 SPA routing
-          rm -f apps/web/dist/404.html apps/web/dist/CNAME
-
-      - name: Deploy Beta frontend to Cloudflare Pages
-        id: cf_pages
+      - name: Deploy isolated PR Worker Preview
+        id: preview
+        working-directory: apps/worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '1a4280e069bd159cb87197a1d97b5b1f' }}
         run: |
-          OUT=$(npx wrangler pages deploy apps/web/dist \
-            --project-name=the-sea-of-mists-beta \
-            --branch=beta \
-            --commit-hash="${GITHUB_SHA}" \
-            --commit-dirty=true 2>&1)
-          echo "$OUT"
-          DEPLOY_URL=$(printf '%s\n' "$OUT" | grep -Eo 'https://[a-zA-Z0-9.-]+\.the-sea-of-mists-beta\.pages\.dev' | head -n 1 || true)
-          echo "pages_url=${DEPLOY_URL}" >> "$GITHUB_OUTPUT"
+          PREVIEW_NAME="${{ steps.meta.outputs.preview_name }}"
+          npx wrangler preview --config wrangler.preview.toml --name "${PREVIEW_NAME}" --json > /tmp/preview_out.json 2> /tmp/preview_err.log || {
+            cat /tmp/preview_err.log
+            cat /tmp/preview_out.json
+            exit 1
+          }
+          cat /tmp/preview_err.log
+          cat /tmp/preview_out.json
+          node -e '
+            const fs = require("fs");
+            const raw = fs.readFileSync("/tmp/preview_out.json", "utf8");
+            const start = raw.indexOf("{");
+            if (start === -1) throw new Error("No JSON object found in wrangler preview output");
+            const data = JSON.parse(raw.slice(start));
+            const previewUrl = data?.preview?.urls?.[0] ?? data?.preview_urls?.[0] ?? "";
+            const deploymentUrl = data?.deployment?.urls?.[0] ?? data?.deployment_urls?.[0] ?? "";
+            if (!previewUrl) throw new Error("Missing preview URL in wrangler preview output");
+            const out = process.env.GITHUB_OUTPUT;
+            fs.appendFileSync(out, `preview_url=${previewUrl}\n`);
+            fs.appendFileSync(out, `deployment_url=${deploymentUrl}\n`);
+          '
 
-      - name: Smoke-check Beta Worker & Beta Pages
+      - name: Smoke-check PR Preview & mists-beta shortcut
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.preview_url }}
         run: |
           for i in 1 2 3 4 5 6; do
-            if curl -fsS https://mists-api-beta.fubuki.me/api/health | grep -q '"ok":true'; then
+            if curl -fsS "${PREVIEW_URL}/api/health" | grep -q '"ok":true'; then
               break
             fi
             [ "$i" -eq 6 ] && exit 1
             sleep 5
           done
           for i in 1 2 3 4 5 6; do
-            if curl -fsSI https://mists-beta.fubuki.me >/dev/null; then
+            CODE=$(curl -sS -o /dev/null -w "%{http_code}" "${PREVIEW_URL}/dockyard" || true)
+            if [ "$CODE" = "200" ]; then
+              break
+            fi
+            [ "$i" -eq 6 ] && { echo "Expected HTTP 200 for ${PREVIEW_URL}/dockyard, got ${CODE}"; exit 1; }
+            sleep 5
+          done
+          for i in 1 2 3 4 5 6; do
+            if curl -fsS "https://mists-beta.fubuki.me/api/health" | grep -q '"ok":true'; then
               break
             fi
             [ "$i" -eq 6 ] && exit 1
@@ -138,20 +179,23 @@ jobs:
           script: |
             const marker = "<!-- som-beta-preview -->";
             const prNumber = context.payload.pull_request.number;
-            const pagesUrl = "${{ steps.cf_pages.outputs.pages_url }}";
+            const previewUrl = "${{ steps.preview.outputs.preview_url }}";
+            const deploymentUrl = "${{ steps.preview.outputs.deployment_url }}";
             const clearReplays = "${{ steps.changes.outputs.clear }}" === "true";
             const body = [
               marker,
-              "### 🚀 Beta PR Preview Deployed",
+              "### 🚀 Full-Stack PR Preview Deployed",
               "",
               "| Service | URL |",
               "| --- | --- |",
-              "| Frontend Preview | https://mists-beta.fubuki.me |",
-              "| Backend Health | https://mists-api-beta.fubuki.me/api/health |",
-              pagesUrl ? `| Pages Snapshot | ${pagesUrl} |` : null,
+              `| PR Isolated Preview (Web + API + DO) | ${previewUrl} |`,
+              `| PR API Health | ${previewUrl}/api/health |`,
+              deploymentUrl ? `| Immutable Commit Snapshot | ${deploymentUrl} |` : null,
+              "| Latest Beta Shortcut | https://mists-beta.fubuki.me |",
               "",
               `- **Commit**: \`${context.sha}\``,
               `- **Beta Replays Cleared**: ${clearReplays ? "Yes (engine/data/protocol changed)" : "No"}`,
+              "- **Retention**: Cloudflare default automatic LRU eviction (no scheduled cleanup).",
             ].filter(Boolean).join("\n");
 
             const { data: comments } = await github.rest.issues.listComments({
