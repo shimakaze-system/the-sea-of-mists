@@ -271,6 +271,8 @@ pub struct TorpedoSpread {
     pub is_wall: bool,
     #[serde(default)]
     pub is_aerial: bool,
+    #[serde(default)]
+    pub is_oxygen: bool,
     pub spotted_by: [bool; 2],
     pub active: bool,
     #[serde(default)]
@@ -292,7 +294,7 @@ impl TorpedoSpread {
         vec![self.pos]
     }
 
-    /// Returns a natural partial wake (up to 2 trailing hexes + head) while excluding the unspotted launch origin.
+    /// Returns a natural partial wake (up to 2 trailing hexes + head, or 2 total for low-wake oxygen torpedoes) while excluding the unspotted launch origin.
     pub fn initial_foamed_wake_slice(&self) -> Vec<Hex> {
         if self.trail.is_empty() {
             return vec![self.pos];
@@ -302,7 +304,8 @@ impl TorpedoSpread {
         } else {
             &self.trail[..]
         };
-        let start = non_launch.len().saturating_sub(3);
+        let max_wake = if self.is_oxygen { 2 } else { 3 };
+        let start = non_launch.len().saturating_sub(max_wake);
         non_launch[start..].to_vec()
     }
 
@@ -312,8 +315,9 @@ impl TorpedoSpread {
             self.spotted_trail[obs_side] = self.initial_foamed_wake_slice();
         } else if self.spotted_trail[obs_side].last() != Some(&self.pos) {
             self.spotted_trail[obs_side].push(self.pos);
-            if self.spotted_trail[obs_side].len() > 6 {
-                let overflow = self.spotted_trail[obs_side].len() - 6;
+            let max_trail = if self.is_oxygen { 2 } else { 6 };
+            if self.spotted_trail[obs_side].len() > max_trail {
+                let overflow = self.spotted_trail[obs_side].len() - max_trail;
                 self.spotted_trail[obs_side].drain(0..overflow);
             }
         }

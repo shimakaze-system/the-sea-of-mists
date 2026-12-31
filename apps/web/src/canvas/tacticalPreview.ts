@@ -1593,6 +1593,7 @@ export interface CanvasTorpedo {
   speedHexPerTurn: number;
   armed: boolean;
   isAerial?: boolean;
+  isOxygen?: boolean;
   distanceTraveled: number;
   isWall: boolean;
   count: number;
@@ -1623,6 +1624,7 @@ export function normalizeGodTorpedoes(
       speedHexPerTurn: t.speed_hex_per_turn,
       armed: Boolean(t.armed ?? (t.is_aerial || (t.distance_traveled ?? 0) >= 2)),
       isAerial: Boolean(t.is_aerial),
+      isOxygen: Boolean(t.is_oxygen),
       distanceTraveled: t.distance_traveled ?? 0,
       isWall: t.is_wall ?? false,
       count: t.count,
@@ -1651,6 +1653,7 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       speedHexPerTurn: t.speed_hex_per_turn,
       armed: Boolean(t.armed ?? (t.is_aerial || (t.distance_traveled ?? 0) >= 2)),
       isAerial: Boolean(t.is_aerial),
+      isOxygen: Boolean(t.is_oxygen),
       distanceTraveled: t.distance_traveled ?? 0,
       isWall: t.is_wall ?? false,
       count: t.count,
@@ -1675,6 +1678,7 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       speedHexPerTurn: t.speed_hex_per_turn,
       armed: Boolean(t.armed ?? true),
       isAerial: Boolean(t.is_aerial),
+      isOxygen: Boolean(t.is_oxygen),
       distanceTraveled: t.armed === false ? 1 : 2,
       isWall: false,
       count: t.count,
@@ -1700,6 +1704,7 @@ export function collectVisibleTorpedoes(view: PlayerView, mySide: number): Canva
       speedHexPerTurn: 4,
       armed: true,
       isAerial: false,
+      isOxygen: false,
       distanceTraveled: 2,
       isWall: false,
       count: 1,
@@ -2526,6 +2531,8 @@ export interface CombinedWeatherEffects {
   ddGunAccMod: number;
   torpedoSpotShipHex: number;
   torpedoSpotAirHex: number;
+  oxygenTorpedoSpotShipHex: number;
+  oxygenTorpedoSpotAirHex: number;
   airReconMult: number;
   allowCarrierLaunch: boolean;
   allowFloatplaneLaunch: boolean;
@@ -2556,6 +2563,8 @@ export function computeCombinedWeatherEffects(
         ddGunAccMod: -0.1,
         torpedoSpotShipHex: 2,
         torpedoSpotAirHex: 3,
+        oxygenTorpedoSpotShipHex: 1,
+        oxygenTorpedoSpotAirHex: 1,
         airReconMult: 0.75,
         allowCarrierLaunch: true,
         allowFloatplaneLaunch: true,
@@ -2576,6 +2585,8 @@ export function computeCombinedWeatherEffects(
         ddGunAccMod: -0.25,
         torpedoSpotShipHex: 1,
         torpedoSpotAirHex: 0,
+        oxygenTorpedoSpotShipHex: 0,
+        oxygenTorpedoSpotAirHex: 0,
         airReconMult: 0.0,
         allowCarrierLaunch: false,
         allowFloatplaneLaunch: false,
@@ -2596,6 +2607,8 @@ export function computeCombinedWeatherEffects(
         ddGunAccMod: -0.15,
         torpedoSpotShipHex: 1,
         torpedoSpotAirHex: 2,
+        oxygenTorpedoSpotShipHex: 0,
+        oxygenTorpedoSpotAirHex: 1,
         airReconMult: 0.6,
         allowCarrierLaunch: true,
         allowFloatplaneLaunch: true,
@@ -2616,6 +2629,8 @@ export function computeCombinedWeatherEffects(
         ddGunAccMod: -0.25,
         torpedoSpotShipHex: 1,
         torpedoSpotAirHex: 3,
+        oxygenTorpedoSpotShipHex: 0,
+        oxygenTorpedoSpotAirHex: 1,
         airReconMult: 0.75,
         allowCarrierLaunch: false,
         allowFloatplaneLaunch: true,
@@ -2637,6 +2652,8 @@ export function computeCombinedWeatherEffects(
         ddGunAccMod: 0,
         torpedoSpotShipHex: 2,
         torpedoSpotAirHex: 4,
+        oxygenTorpedoSpotShipHex: 1,
+        oxygenTorpedoSpotAirHex: 2,
         airReconMult: 1.0,
         allowCarrierLaunch: true,
         allowFloatplaneLaunch: true,
@@ -2672,6 +2689,8 @@ export function computeCombinedWeatherEffects(
     fx.fireFlashBonusHex = 8;
     fx.fireBurningBonusHex = 6;
   }
+  fx.oxygenTorpedoSpotShipHex = Math.floor(fx.torpedoSpotShipHex / 2);
+  fx.oxygenTorpedoSpotAirHex = Math.floor(fx.torpedoSpotAirHex / 2);
   return fx;
 }
 

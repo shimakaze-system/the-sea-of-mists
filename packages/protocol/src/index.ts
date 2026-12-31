@@ -524,6 +524,7 @@ export interface TorpedoSpread {
   crit_chance: number;
   is_wall?: boolean;
   is_aerial?: boolean;
+  is_oxygen?: boolean;
   spotted_by: [boolean, boolean];
   active: boolean;
   trail?: Hex[];
@@ -814,6 +815,7 @@ export interface SpottedTorpedoView {
   speed_hex_per_turn: number;
   armed?: boolean;
   is_aerial?: boolean;
+  is_oxygen?: boolean;
   count: number;
   trail?: Hex[];
 }

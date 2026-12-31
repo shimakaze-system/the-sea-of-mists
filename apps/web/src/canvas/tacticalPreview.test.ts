@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type {
   CatalogData,
   GunDef,
+  PlayerView,
   ShipState,
   SpottedEnemyView,
   TorpedoDef,
   TorpedoMountState,
+  TorpedoSpread,
 } from "@som/protocol";
 import {
   HEX_DIRS,
@@ -22,6 +24,7 @@ import {
 import {
   buildTurnWeatherTransition,
   canTurretFireArc,
+  collectVisibleTorpedoes,
   computeBallistics,
   computeCombinedWeatherEffects,
   computeEmergencyOptions,
@@ -42,6 +45,7 @@ import {
   getEligibleMountsForDir12,
   groupTorpedoMounts,
   movementPulses,
+  normalizeGodTorpedoes,
   secondaryEffectiveRange,
   simulateTorpedoInterceptAnimation,
   stepTelegraph,
@@ -833,38 +837,60 @@ describe("tacticalPreview rules parity", () => {
     expect(clearDay.baseVisHex).toBe(24);
     expect(clearDay.gunAccMod).toBe(0);
     expect(clearDay.allowTorpedoPlanes).toBe(true);
+    expect(clearDay.oxygenTorpedoSpotShipHex).toBe(1);
+    expect(clearDay.oxygenTorpedoSpotAirHex).toBe(2);
 
     const clearTwilight = computeCombinedWeatherEffects("Clear", "Twilight");
     expect(clearTwilight.baseVisHex).toBe(16);
     expect(clearTwilight.gunAccMod).toBe(-0.08);
     expect(clearTwilight.allowTorpedoPlanes).toBe(false);
     expect(clearTwilight.torpedoSpotAirHex).toBe(3);
+    expect(clearTwilight.oxygenTorpedoSpotShipHex).toBe(1);
+    expect(clearTwilight.oxygenTorpedoSpotAirHex).toBe(1);
+
+    const mistTwilight = computeCombinedWeatherEffects("LightMist", "Twilight");
+    expect(mistTwilight.oxygenTorpedoSpotShipHex).toBe(1);
+    expect(mistTwilight.oxygenTorpedoSpotAirHex).toBe(1);
 
     const fogDay = computeCombinedWeatherEffects("DenseFog", "Day");
     expect(fogDay.baseVisHex).toBe(6);
     expect(fogDay.allowCarrierLaunch).toBe(false);
     expect(fogDay.allowFloatplaneLaunch).toBe(false);
+    expect(fogDay.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(fogDay.oxygenTorpedoSpotAirHex).toBe(0);
 
     const rainDay = computeCombinedWeatherEffects("Rain", "Day");
     expect(rainDay.smokeDurationDelta).toBe(-1);
     expect(rainDay.fireDcMult).toBe(1.25);
     expect(rainDay.allowTorpedoPlanes).toBe(false);
+    expect(rainDay.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(rainDay.oxygenTorpedoSpotAirHex).toBe(1);
+
+    const rainTwilight = computeCombinedWeatherEffects("Rain", "Twilight");
+    expect(rainTwilight.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(rainTwilight.oxygenTorpedoSpotAirHex).toBe(0);
 
     const roughDay = computeCombinedWeatherEffects("Rough", "Day");
     expect(roughDay.ddGunAccMod).toBe(-0.25);
     expect(roughDay.torpedoRoughDeviation).toBe(true);
     expect(roughDay.allowCarrierLaunch).toBe(false);
     expect(roughDay.allowFloatplaneLaunch).toBe(true);
+    expect(roughDay.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(roughDay.oxygenTorpedoSpotAirHex).toBe(1);
 
     const legacyNight = computeCombinedWeatherEffects("Night", "Day");
     expect(legacyNight.effectiveWeather).toBe("Clear");
     expect(legacyNight.effectiveTime).toBe("Night");
     expect(legacyNight.baseVisHex).toBe(7);
     expect(legacyNight.allowFloatplaneLaunch).toBe(false);
+    expect(legacyNight.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(legacyNight.oxygenTorpedoSpotAirHex).toBe(0);
 
     const rainNight = computeCombinedWeatherEffects("Rain", "Night");
     expect(rainNight.baseVisHex).toBe(4);
     expect(rainNight.gunAccMod).toBe(-0.3);
+    expect(rainNight.oxygenTorpedoSpotShipHex).toBe(0);
+    expect(rainNight.oxygenTorpedoSpotAirHex).toBe(0);
 
     const t1 = buildTurnWeatherTransition(
       null,
@@ -1321,6 +1347,72 @@ describe("tacticalPreview rules parity", () => {
       },
     });
     expect(evaluateCarrierFlightDeck(cvStunned, undefined, "Clear", "Day").launchPulse).toBeNull();
+  });
+
+  it("maps is_oxygen to CanvasTorpedo.isOxygen for god view, friendly torps, spotted details, and legacy tuples", () => {
+    const baseTorp: TorpedoSpread = {
+      id: 1,
+      salvo_id: 10,
+      owner_side: 0,
+      source_ship_id: 100,
+      pos: { q: 5, r: 5 },
+      dir: 3,
+      depth_layer: "Shallow",
+      mode: "Narrow",
+      speed_hex_per_turn: 5,
+      range_remaining: 10,
+      count: 1,
+      damage_structure: 310,
+      damage_buoyancy: 495,
+      crit_chance: 0.2,
+      spotted_by: [true, false],
+      active: true,
+      trail: [{ q: 4, r: 5 }, { q: 5, r: 5 }],
+    };
+
+    const god = normalizeGodTorpedoes(
+      [
+        { ...baseTorp, id: 1, is_oxygen: true },
+        { ...baseTorp, id: 2, is_oxygen: false },
+      ],
+      0,
+    );
+    expect(god.find((t) => t.id === 1)?.isOxygen).toBe(true);
+    expect(god.find((t) => t.id === 2)?.isOxygen).toBe(false);
+
+    const view = {
+      friendly_torpedoes: [{ ...baseTorp, id: 101, is_oxygen: true }],
+      spotted_torpedo_details: [
+        {
+          id: 201,
+          salvo_id: 20,
+          pos: { q: 7, r: 5 },
+          dir: 9,
+          mode: "Narrow",
+          speed_hex_per_turn: 5,
+          is_oxygen: true,
+          count: 1,
+          trail: [{ q: 8, r: 5 }, { q: 7, r: 5 }],
+        },
+        {
+          id: 202,
+          salvo_id: 21,
+          pos: { q: 9, r: 5 },
+          dir: 9,
+          mode: "Narrow",
+          speed_hex_per_turn: 4,
+          count: 1,
+          trail: [{ q: 10, r: 5 }, { q: 9, r: 5 }],
+        },
+      ],
+      spotted_enemy_torpedoes: [[301, { q: 11, r: 5 }, 9]],
+    } as unknown as PlayerView;
+
+    const visible = collectVisibleTorpedoes(view, 0);
+    expect(visible.find((t) => t.id === 101)?.isOxygen).toBe(true);
+    expect(visible.find((t) => t.id === 201)?.isOxygen).toBe(true);
+    expect(visible.find((t) => t.id === 202)?.isOxygen).toBe(false);
+    expect(visible.find((t) => t.id === 301)?.isOxygen).toBe(false);
   });
 });
 

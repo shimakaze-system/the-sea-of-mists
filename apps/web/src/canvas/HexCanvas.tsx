@@ -598,6 +598,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
           speedSetting: "Standard" as const,
           speedHexPerTurn: 4,
           armed: true,
+          isOxygen: false,
           distanceTraveled: 2,
           isWall: false,
           count: 1,
@@ -617,6 +618,7 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         speedSetting: t.speed_setting ?? "Standard",
         speedHexPerTurn: t.speed_hex_per_turn,
         armed: t.armed ?? (t.distance_traveled ?? 0) >= 2,
+        isOxygen: Boolean(t.is_oxygen),
         distanceTraveled: t.distance_traveled ?? 0,
         isWall: t.is_wall ?? false,
         count: t.count,
@@ -2499,33 +2501,40 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
         const tw = hexToWorld(tp, HEX_RADIUS);
         wakePts.push(toScreen(tw.x, tw.y));
       }
-      // Guarantee a visible rear foaming wake even on the launch pulse
+      const isLowWake = Boolean(lead.isOxygen);
+      // Guarantee a visible rear foaming wake even on the launch pulse (shorter for low-wake oxygen torpedoes)
       if (wakePts.length < 2) {
         const backRad = dir12ToRadians((lead.dir + 6) % 12);
-        const tailLen = effR * 1.4;
+        const tailLen = effR * (isLowWake ? 0.75 : 1.4);
         wakePts.unshift([Math.round(hx + Math.cos(backRad) * tailLen), Math.round(hy + Math.sin(backRad) * tailLen)]);
       } else {
         wakePts.push([hx, hy]);
       }
 
-      const wakeGlow = lead.isMine ? "rgba(74, 242, 208, 0.45)" : "rgba(255, 95, 82, 0.52)";
+      const wakeGlow = isLowWake
+        ? lead.isMine
+          ? "rgba(74, 242, 208, 0.22)"
+          : "rgba(255, 95, 82, 0.26)"
+        : lead.isMine
+          ? "rgba(74, 242, 208, 0.45)"
+          : "rgba(255, 95, 82, 0.52)";
       const wakeAccent = lead.isMine ? "#B8FFF0" : "#FFD0C7";
 
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
 
-      // Wide outer glow wake
+      // Wide outer glow wake (thinner & fainter for low-wake oxygen torpedoes)
       ctx.strokeStyle = wakeGlow;
-      ctx.lineWidth = Math.max(5, 7.5 * zoom);
+      ctx.lineWidth = isLowWake ? Math.max(2.6, 4.0 * zoom) : Math.max(5, 7.5 * zoom);
       ctx.beginPath();
       wakePts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
       ctx.stroke();
 
-      // Inner bright white foaming dashed centerline
-      ctx.strokeStyle = "rgba(244, 252, 255, 0.94)";
-      ctx.lineWidth = Math.max(1.8, 2.3 * zoom);
-      ctx.setLineDash([5, 4]);
+      // Inner bright white foaming dashed centerline (fainter & sparser for low-wake oxygen torpedoes)
+      ctx.strokeStyle = isLowWake ? "rgba(225, 246, 255, 0.42)" : "rgba(244, 252, 255, 0.94)";
+      ctx.lineWidth = isLowWake ? Math.max(1.0, 1.3 * zoom) : Math.max(1.8, 2.3 * zoom);
+      ctx.setLineDash(isLowWake ? [3, 6] : [5, 4]);
       ctx.lineDashOffset = -(animTimeMs * 0.02);
       ctx.beginPath();
       wakePts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
@@ -2534,11 +2543,13 @@ export const HexCanvas: React.FC<HexCanvasProps> = ({
 
       // Pixel-snapped square foam flecks along the main wake path
       const drift = (animTimeMs * 0.0025) % 1;
-      const fleckStep = Math.max(7, Math.round(9 * zoom));
+      const baseFleckStep = Math.max(7, Math.round(9 * zoom));
+      const fleckStep = isLowWake ? baseFleckStep * 2 : baseFleckStep;
+      const fleckAlpha = isLowWake ? 0.35 : 0.9;
       for (let i = 0; i < wakePts.length - 1; i++) {
         const [x0, y0] = wakePts[i];
         const [x1, y1] = wakePts[i + 1];
-        drawPixelFoamFlecks(x0, y0, x1, y1, fleckStep, drift + i * 0.37, 0.9, wakeAccent);
+        drawPixelFoamFlecks(x0, y0, x1, y1, fleckStep, drift + i * 0.37, fleckAlpha, wakeAccent);
       }
       ctx.restore();
 

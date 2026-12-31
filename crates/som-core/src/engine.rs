@@ -955,6 +955,7 @@ impl BattleEngine {
                 speed_hex_per_turn: t.speed_hex_per_turn,
                 armed: t.armed,
                 is_aerial: t.is_aerial,
+                is_oxygen: t.is_oxygen,
                 count: t.count,
                 trail: if t.spotted_trail[side].is_empty() {
                     t.initial_foamed_wake_slice()
@@ -3471,6 +3472,7 @@ impl BattleEngine {
                 crit_chance: tdef.crit_chance,
                 is_wall,
                 is_aerial: false,
+                is_oxygen: tdef.is_oxygen,
                 spotted_by,
                 active: true,
                 trail: vec![pos],
@@ -3551,6 +3553,7 @@ impl BattleEngine {
                 crit_chance: tdef.crit_chance,
                 is_wall: false,
                 is_aerial: true,
+                is_oxygen: tdef.is_oxygen,
                 spotted_by,
                 active: true,
                 trail: vec![pos],
@@ -3597,11 +3600,12 @@ impl BattleEngine {
             }
             if self.state.terrain.kind_at(t.pos) != TerrainKind::DeepWater {
                 t.trail.push(t.pos);
+                let max_spotted = if t.is_oxygen { 2 } else { 6 };
                 for s in 0..2 {
                     if t.spotted_by[s] {
                         t.spotted_trail[s].push(t.pos);
-                        if t.spotted_trail[s].len() > 6 {
-                            let overflow = t.spotted_trail[s].len() - 6;
+                        if t.spotted_trail[s].len() > max_spotted {
+                            let overflow = t.spotted_trail[s].len() - max_spotted;
                             t.spotted_trail[s].drain(0..overflow);
                         }
                     }
@@ -3614,11 +3618,12 @@ impl BattleEngine {
                 let overflow = t.trail.len() - 6;
                 t.trail.drain(0..overflow);
             }
+            let max_spotted = if t.is_oxygen { 2 } else { 6 };
             for s in 0..2 {
                 if t.spotted_by[s] {
                     t.spotted_trail[s].push(t.pos);
-                    if t.spotted_trail[s].len() > 6 {
-                        let overflow = t.spotted_trail[s].len() - 6;
+                    if t.spotted_trail[s].len() > max_spotted {
+                        let overflow = t.spotted_trail[s].len() - max_spotted;
                         t.spotted_trail[s].drain(0..overflow);
                     }
                 }
@@ -5746,7 +5751,7 @@ impl BattleEngine {
         }
     }
 
-    fn refresh_spotting(&mut self, pulse: u8, emit_interrupts: bool, tick_flash: bool) {
+    pub(crate) fn refresh_spotting(&mut self, pulse: u8, emit_interrupts: bool, tick_flash: bool) {
         let wm = combined_weather_modifiers(self.state.weather, self.state.time_of_day);
 
         for obs_side in 0..2 {
@@ -5998,17 +6003,20 @@ impl BattleEngine {
                     continue;
                 }
                 let fp = t.footprint();
-                let by_ship = obs_positions.iter().any(|op| {
-                    fp.iter().any(|fh| {
-                        op.distance(*fh) <= wm.torpedo_spot_ship_hex
-                            && !self.state.terrain.blocks_surface_los(*op, *fh)
-                            && self.state.mist.los_penalty(*op, *fh).is_some()
-                    })
-                });
-                let by_air = wm.torpedo_spot_air_hex > 0
+                let ship_spot_hex = wm.effective_torpedo_spot_ship_hex(t.is_oxygen);
+                let air_spot_hex = wm.effective_torpedo_spot_air_hex(t.is_oxygen);
+                let by_ship = ship_spot_hex > 0
+                    && obs_positions.iter().any(|op| {
+                        fp.iter().any(|fh| {
+                            op.distance(*fh) <= ship_spot_hex
+                                && !self.state.terrain.blocks_surface_los(*op, *fh)
+                                && self.state.mist.los_penalty(*op, *fh).is_some()
+                        })
+                    });
+                let by_air = air_spot_hex > 0
                     && air_positions.iter().any(|(ap, _)| {
                         fp.iter()
-                            .any(|fh| ap.distance(*fh) <= wm.torpedo_spot_air_hex)
+                            .any(|fh| ap.distance(*fh) <= air_spot_hex)
                     });
                 if by_ship || by_air {
                     t.spotted_by[obs_side] = true;
