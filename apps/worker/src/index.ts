@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import type { Env } from "./env";
 import { authRoutes } from "./auth/routes";
 import { apiRoutes } from "./api/routes";
+import { campaignRoutes } from "./campaign/routes";
 import { getSessionUserFromRequest } from "./auth/session";
 import {
   CSRF_HEADER_NAME,
@@ -46,7 +47,11 @@ app.use("*", async (c, next) => {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
     c.header(k, v);
   }
-  if (c.req.path.startsWith("/api/auth") || c.req.path.startsWith("/api/rooms")) {
+  if (
+    c.req.path.startsWith("/api/auth") ||
+    c.req.path.startsWith("/api/rooms") ||
+    c.req.path.startsWith("/api/campaign")
+  ) {
     c.header("Cache-Control", "no-store");
   }
 });
@@ -99,6 +104,7 @@ app.get("/api/health", async (c) => {
 });
 
 app.route("/api/auth", authRoutes);
+app.route("/api/campaign", campaignRoutes);
 app.route("/api", apiRoutes);
 
 // --- Rooms HTTP endpoints ---

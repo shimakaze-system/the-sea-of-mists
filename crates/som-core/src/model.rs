@@ -115,6 +115,37 @@ pub struct ScheduledTorpedo {
     pub wall_slot_index: u8,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AiDirective {
+    #[default]
+    Standard,
+    PatrolArea {
+        center: Hex,
+        radius: i32,
+    },
+    DefendArea {
+        center: Hex,
+        radius: i32,
+    },
+    RushFlagship,
+    EscapeToZone {
+        target: Hex,
+        radius: i32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CampaignRadioTransmission {
+    pub seq: u32,
+    pub turn: u32,
+    pub pulse: u8,
+    pub speaker_key: String,
+    pub text_key: String,
+    pub tone: String,
+    pub modal_pause: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ShipState {
     pub id: u32,
@@ -234,6 +265,12 @@ pub struct ShipState {
     pub concentrated_fire_group_id: Option<u32>,
     pub emergency_used_pulse: Option<u8>,
     pub emergency_telegraph_used_turn: bool,
+
+    // Campaign scripting & AI behavior (not exposed in SpottedEnemyView)
+    #[serde(default)]
+    pub ai_directive: AiDirective,
+    #[serde(default)]
+    pub script_tag: Option<String>,
 }
 
 impl ShipState {
@@ -393,6 +430,8 @@ impl ShipState {
             concentrated_fire_group_id: None,
             emergency_used_pulse: None,
             emergency_telegraph_used_turn: false,
+            ai_directive: AiDirective::Standard,
+            script_tag: None,
         }
     }
 
@@ -1145,6 +1184,15 @@ pub enum LogEventPayload {
         wind_dir: u8,
         wind_strength: u8,
     },
+    CampaignComms {
+        speaker_key: String,
+        text_key: String,
+    },
+    ReinforcementArrived {
+        side: u8,
+        ship_name: String,
+        hull_id: String,
+    },
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1309,6 +1357,8 @@ pub struct BattleState {
     pub next_entity_id: u32,
     pub events: Vec<PulseEvent>,
     pub stats: BattleStats,
+    #[serde(default)]
+    pub campaign_runtime: Option<crate::campaign::CampaignRuntimeState>,
 }
 
 /// Publicly visible view of an enemy ship at Tier 2 (no internal DC/ammo/hidden refits!).
@@ -1502,6 +1552,10 @@ pub struct PlayerView {
     pub my_interrupt_triggers: Vec<InterruptTrigger>,
     pub events: Vec<PulseEvent>,
     pub finished: Option<(Option<usize>, String)>,
+    #[serde(default)]
+    pub campaign_objective_key: Option<String>,
+    #[serde(default)]
+    pub campaign_transmissions: Vec<CampaignRadioTransmission>,
 }
 
 /// Unfiltered omniscient view strictly for post-match replay players.

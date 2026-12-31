@@ -1,5 +1,9 @@
 import type {
   BlueprintRecord,
+  CampaignActionRequest,
+  CampaignCompleteStageRequest,
+  CampaignCompleteStageResponse,
+  CampaignSaveState,
   MatchSummary,
   ReplayArchive,
   RoomSummary,
@@ -156,6 +160,23 @@ export const api = {
     req<{ matches: MatchSummary[] }>(`/api/matches?scope=${scope}`),
   replay: (matchId: string) =>
     req<{ replay: ReplayArchive }>(`/api/replays/${encodeURIComponent(matchId)}`),
+
+  // Campaign
+  getCampaignSave: (campaignId: string) =>
+    req<{ save: CampaignSaveState }>(`/api/campaign/${encodeURIComponent(campaignId)}`),
+  applyCampaignAction: (campaignId: string, action: CampaignActionRequest) =>
+    req<{ save: CampaignSaveState }>(`/api/campaign/${encodeURIComponent(campaignId)}/action`, {
+      method: "POST",
+      body: JSON.stringify(action),
+    }),
+  completeCampaignStage: (campaignId: string, payload: CampaignCompleteStageRequest) =>
+    req<CampaignCompleteStageResponse>(
+      `/api/campaign/${encodeURIComponent(campaignId)}/complete-stage`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
 };
 
 export function lobbyWsUrl(): string {

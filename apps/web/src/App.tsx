@@ -177,6 +177,8 @@ export const App: React.FC = () => {
         <CampaignPage
           dict={dict}
           catalog={catalog}
+          user={user}
+          onOpenAccount={() => setShowAccount(true)}
           initialStageId={parsed.stageId}
           onSelectStageUrl={(stageId) => navigate(`/campaign/${stageId}`)}
           onLaunchCampaign={(cfg) => {
@@ -230,6 +232,7 @@ export const App: React.FC = () => {
               tpBudget: nextStage.blue_tp_budget,
               blueFleet: loadCampaignStageFleet(nextStage),
               redFleet: nextStage.red_fleet,
+              campaignId: nextStage.campaign_id,
               campaignStageId: nextStage.id,
               seed: nextStage.seed ?? undefined,
             });

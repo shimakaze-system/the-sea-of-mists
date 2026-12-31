@@ -23,6 +23,8 @@ export interface LocalPveLaunchConfig {
   blueFleet: ShipBlueprintConfig[];
   redFleet: ShipBlueprintConfig[];
   campaignStageId?: string;
+  campaignId?: string;
+  sortieRosterIds?: string[];
   seed?: number;
   mapId?: string;
   timeScheduleId?: string;

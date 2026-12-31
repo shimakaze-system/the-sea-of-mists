@@ -1,33 +1,37 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  BLUEPRINT_SCHEMA_VERSION,
-  type ArmorScheme,
+  CAMPAIGN_MAX_ROSTER_SHIPS,
+  CAMPAIGN_SUBSYSTEM_UNLOCK_COST,
+  computeEquipmentPurchaseCost,
+  computeHullRecruitCost,
+  computeHullRepairCost,
+  type CampaignActionRequest,
   type CampaignDef,
+  type CampaignRosterShip,
+  type CampaignSaveState,
   type CampaignStageDef,
   type CatalogData,
-  type CvAirWingConfig,
-  type HullDef,
   type PropulsionPackage,
   type SecondaryPackage,
   type ShipBlueprintConfig,
   type TorpedoPackage,
+  type UserProfile,
 } from "@som/protocol";
 import { ShipPixelPortrait } from "../components/ShipPixelPortrait";
 import type { TranslationDict } from "../i18n";
+import { api } from "../lib/api";
 import {
+  UNLOCKABLE_PROPULSION_PACKAGES,
+  UNLOCKABLE_SECONDARY_PACKAGES,
+  UNLOCKABLE_TORPEDO_PACKAGES,
+  applyLocalCampaignAction,
   checkCampaignEquipmentPermission,
-  getAllowedHullsForNewCampaignShip,
-  isCampaignStageUnlocked,
-  loadCampaignProgress,
-  loadCampaignStageFleet,
-  resetCampaignProgress,
-  resetCampaignStageFleet,
-  saveCampaignStageFleet,
-  type CampaignProgressMap,
+  loadLocalCampaignSave,
+  loadPendingCampaignProofs,
+  persistLocalCampaignSave,
+  syncCampaignWithServer,
 } from "../lib/campaign";
 import {
-  buildShimakazeLockedBlueprint,
-  canTriggerShimakazeInCampaign,
   checkEquipmentCompatibility,
   formatPropulsionPackageLabel,
   formatRefitValidationError,
@@ -36,76 +40,64 @@ import {
   getAllowedPropulsionPackages,
   getAllowedSecondaryPackages,
   getAllowedTorpedoPackages,
-  getCvAirWingCapacity,
-  matchShimakazeEasterEggName,
-  sanitizeShipPatch,
 } from "../lib/refitHelper";
+import { downloadJsonFile } from "../lib/storage";
 import { validateCampaignFleet, validateShip } from "../wasm/engine";
 import type { LocalPveLaunchConfig } from "./LobbyPage";
 
 interface CampaignPageProps {
   dict: TranslationDict;
   catalog: CatalogData;
+  user: UserProfile | null;
+  onOpenAccount: () => void;
   initialStageId?: string;
   onSelectStageUrl: (stageId: string) => void;
   onLaunchCampaign: (cfg: LocalPveLaunchConfig) => void;
 }
 
-function makeNewCampaignShip(hull: HullDef, index: number, flagship: boolean): ShipBlueprintConfig {
-  return {
-    schema_version: BLUEPRINT_SCHEMA_VERSION,
-    name: `${hull.ship_class}-${index + 1}`,
-    hull_id: hull.id,
-    main_gun_override: null,
-    secondary_package: "Stock",
-    torpedo_package: "Stock",
-    propulsion_package: "Stock",
-    cv_air_wing:
-      hull.ship_class === "CV"
-        ? {
-            recon: hull.carrier_recon_flights,
-            fighter: hull.carrier_fighter_flights,
-            torpedo: hull.carrier_torpedo_flights,
-          }
-        : null,
-    belt_delta_mm: 0,
-    deck_delta_mm: 0,
-    turret_delta_mm: 0,
-    tds_level: hull.stock_tds_level ?? 0,
-    armor_scheme: "AllOrNothing",
-    equipment_ids: [],
-    flagship,
-    campaign_slot_id: null,
-  };
+type HangarTab = "roster" | "refit" | "shop";
+
+function countEquippedMap(roster: ReadonlyArray<CampaignRosterShip>): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const r of roster) {
+    for (const eqId of r.blueprint.equipment_ids ?? []) {
+      counts[eqId] = (counts[eqId] ?? 0) + 1;
+    }
+  }
+  return counts;
 }
 
 export const CampaignPage: React.FC<CampaignPageProps> = ({
   dict,
   catalog,
+  user,
+  onOpenAccount,
   initialStageId,
   onSelectStageUrl,
   onLaunchCampaign,
 }) => {
   const campaigns: CampaignDef[] = catalog.campaigns ?? [];
   const allStages: CampaignStageDef[] = catalog.campaign_stages ?? [];
-
-  const [progress, setProgress] = useState<CampaignProgressMap>(() => loadCampaignProgress());
-  const [confirmResetProgress, setConfirmResetProgress] = useState(false);
-
-  const initialStage =
-    allStages.find((s) => s.id === initialStageId) ?? allStages[0] ?? null;
+  const initialStage = allStages.find((s) => s.id === initialStageId) ?? allStages[0] ?? null;
 
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>(
-    initialStage?.campaign_id ?? campaigns[0]?.id ?? "",
+    initialStage?.campaign_id ?? campaigns[0]?.id ?? "chapter_1",
   );
   const [selectedStageId, setSelectedStageId] = useState<string>(initialStage?.id ?? "");
-  const [ships, setShips] = useState<ShipBlueprintConfig[]>(() =>
-    initialStage ? loadCampaignStageFleet(initialStage) : [],
+  const [save, setSave] = useState<CampaignSaveState | null>(() =>
+    selectedCampaignId ? loadLocalCampaignSave(catalog, selectedCampaignId) : null,
   );
-  const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const [cloudSynced, setCloudSynced] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [activeTab, setActiveTab] = useState<HangarTab>("roster");
+  const [selectedRosterShipId, setSelectedRosterShipId] = useState<string>("hero_harekaze");
+  const [refitDraft, setRefitDraft] = useState<ShipBlueprintConfig | null>(null);
+  const [selectedSortieIds, setSelectedSortieIds] = useState<string[]>(["hero_harekaze"]);
+  const [recruitHullId, setRecruitHullId] = useState<string>("dd_clemson");
+  const [recruitName, setRecruitName] = useState<string>("");
+  const [confirmReset, setConfirmReset] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const isComposingRef = useRef(false);
 
   useEffect(() => {
     if (!initialStageId) return;
@@ -113,1124 +105,853 @@ export const CampaignPage: React.FC<CampaignPageProps> = ({
     if (!target) return;
     setSelectedCampaignId(target.campaign_id);
     setSelectedStageId(target.id);
-    setShips(loadCampaignStageFleet(target));
-    setSelectedIdx(0);
-    setNotice(null);
     setError(null);
+    setNotice(null);
   }, [initialStageId]);
 
-  const seriesStages = useMemo(
+  // Load local save immediately, and synchronize with authoritative D1 save when signed in.
+  useEffect(() => {
+    if (!selectedCampaignId) return;
+    const local = loadLocalCampaignSave(catalog, selectedCampaignId);
+    if (local) setSave(local);
+    if (!user) {
+      setCloudSynced(false);
+      return;
+    }
+    let cancelled = false;
+    setSyncBusy(true);
+    const pending = loadPendingCampaignProofs(selectedCampaignId);
+    if (pending.length > 0) {
+      setNotice(dict.campaignSyncPendingNotice.replace("{count}", String(pending.length)));
+    }
+    syncCampaignWithServer(selectedCampaignId, catalog)
+      .then((res) => {
+        if (cancelled) return;
+        setSave(res.save);
+        setCloudSynced(true);
+        if (res.failedProofs > 0) {
+          setError(dict.campaignSyncFailedNotice);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setCloudSynced(false);
+      })
+      .finally(() => {
+        if (!cancelled) setSyncBusy(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCampaignId, user?.id]);
+
+  const campaign = campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0] ?? null;
+  const campaignStages = useMemo(
     () =>
       allStages
         .filter((s) => s.campaign_id === selectedCampaignId)
         .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
     [allStages, selectedCampaignId],
   );
+  const selectedStage =
+    campaignStages.find((s) => s.id === selectedStageId) ?? campaignStages[0] ?? null;
 
-  const selectedStage = useMemo(
-    () =>
-      seriesStages.find((s) => s.id === selectedStageId) ??
-      allStages.find((s) => s.id === selectedStageId) ??
-      seriesStages[0] ??
-      null,
-    [seriesStages, allStages, selectedStageId],
-  );
-
-  const selectedCampaign = useMemo(
-    () => campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0] ?? null,
-    [campaigns, selectedCampaignId],
-  );
-
-  const clearedCount = useMemo(
-    () => seriesStages.filter((s) => Boolean(progress[s.id]?.completed)).length,
-    [seriesStages, progress],
-  );
+  const selectedRosterShip = useMemo(() => {
+    if (!save) return null;
+    return save.roster.find((r) => r.ship_id === selectedRosterShipId) ?? save.roster[0] ?? null;
+  }, [save, selectedRosterShipId]);
 
   useEffect(() => {
-    if (!selectedStage) return;
-    saveCampaignStageFleet(selectedStage.id, ships);
-  }, [selectedStage, ships]);
-
-  const sortedGuns = useMemo(
-    () => [...catalog.guns].sort((a, b) => b.caliber_mm - a.caliber_mm || a.id.localeCompare(b.id)),
-    [catalog.guns],
-  );
-
-  const allowedNewHulls = useMemo(
-    () => (selectedStage ? getAllowedHullsForNewCampaignShip(catalog.hulls, selectedStage.rules) : []),
-    [catalog.hulls, selectedStage],
-  );
-
-  const allWarshipHulls = useMemo(
-    () =>
-      catalog.hulls
-        .filter((h) => h.ship_class !== "Merchant" && !h.hidden)
-        .sort((a, b) => a.ship_class.localeCompare(b.ship_class) || a.id.localeCompare(b.id)),
-    [catalog.hulls],
-  );
-
-  const campaignValidation = useMemo(
-    () =>
-      selectedStage && ships.length > 0
-        ? validateCampaignFleet(selectedStage.id, ships)
-        : { ok: false, message: dict.campaignNoStage },
-    [selectedStage, ships, dict.campaignNoStage],
-  );
-
-  const selectedShip = ships[selectedIdx] ?? null;
-  const selectedSlot = useMemo(() => {
-    if (!selectedStage || !selectedShip?.campaign_slot_id) return null;
-    return (
-      selectedStage.initial_blue_fleet.find((sl) => sl.slot_id === selectedShip.campaign_slot_id) ??
-      null
-    );
-  }, [selectedStage, selectedShip]);
-  const isNewShip = Boolean(selectedShip && !selectedShip.campaign_slot_id);
-  const isLockedFitting = Boolean(selectedSlot?.locked_fitting);
-
-  const selectedHull = selectedShip
-    ? catalog.hulls.find((h) => h.id === selectedShip.hull_id) ?? catalog.hulls[0]
-    : null;
-  const selectedRedline = selectedHull
-    ? catalog.redlines.find((r) => r.ship_class === selectedHull.ship_class) ?? null
-    : null;
-  const selectedValidation = useMemo(
-    () => (selectedShip ? validateShip(selectedShip) : null),
-    [selectedShip],
-  );
-
-  const compatibleMainGuns = useMemo(() => {
-    if (!selectedHull || !selectedRedline) return [];
-    const hasTurrets = selectedHull.fore_turrets + selectedHull.aft_turrets > 0;
-    if (!hasTurrets || selectedHull.ship_class === "Merchant") {
-      return sortedGuns.filter((g) => g.id === selectedHull.main_gun_id);
-    }
-    return sortedGuns.filter((g) => {
-      if (g.id === selectedHull.main_gun_id) return true;
-      if (g.hidden) return false;
-      const nationOk =
-        !selectedHull.nation ||
-        !g.nation ||
-        g.nation === "INTL" ||
-        g.nation === selectedHull.nation;
-      return (
-        nationOk &&
-        g.caliber_mm >= selectedRedline.caliber_min_mm &&
-        g.caliber_mm <= selectedRedline.caliber_max_mm
-      );
-    });
-  }, [selectedHull, selectedRedline, sortedGuns]);
-
-  const installedMutexGroups = useMemo(() => {
-    const map = new Map<string, string>();
-    if (!selectedShip) return map;
-    for (const eqId of selectedShip.equipment_ids) {
-      const def = catalog.equipment.find((e) => e.id === eqId);
-      if (def?.mutex_group) map.set(def.mutex_group, eqId);
-    }
-    return map;
-  }, [selectedShip, catalog.equipment]);
-
-  const addedCount = ships.filter((s) => !s.campaign_slot_id).length;
-  const rules = selectedStage?.rules ?? null;
-  const canAddMore = Boolean(
-    rules &&
-      rules.allow_add_ships &&
-      allowedNewHulls.length > 0 &&
-      ships.length < 10 &&
-      (rules.max_added_ships === null || addedCount < rules.max_added_ships),
-  );
-
-  const selectStage = (stage: CampaignStageDef) => {
-    if (!isCampaignStageUnlocked(stage, progress)) return;
-    setSelectedStageId(stage.id);
-    setShips(loadCampaignStageFleet(stage));
-    setSelectedIdx(0);
-    setNotice(null);
-    setError(null);
-    onSelectStageUrl(stage.id);
-  };
-
-  const updateShip = (idx: number, patch: Partial<ShipBlueprintConfig>) => {
-    setShips((prev) =>
-      prev.map((s, i) => {
-        const curHull = catalog.hulls.find((x) => x.id === s.hull_id);
-        const curLocked = Boolean(curHull?.locked_refit);
-        if (patch.flagship) {
-          if (i !== idx) return { ...s, flagship: false };
-          if (curLocked) return { ...s, flagship: true };
-          const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
-          return h
-            ? sanitizeShipPatch(s, { ...patch, flagship: true }, h)
-            : { ...s, ...patch, flagship: true };
-        }
-        if (i !== idx) return s;
-        if (curLocked) {
-          return patch.flagship !== undefined ? { ...s, flagship: Boolean(patch.flagship) } : s;
-        }
-        const h = catalog.hulls.find((x) => x.id === (patch.hull_id ?? s.hull_id));
-        return h ? sanitizeShipPatch(s, patch, h) : { ...s, ...patch };
-      }),
-    );
-  };
-
-  const tryTriggerShimakaze = (idx: number, rawName: string) => {
-    if (!selectedStage) return;
-    const target = ships[idx];
-    if (!target || target.hull_id !== "dd_fubuki") return;
-    const matched = matchShimakazeEasterEggName(rawName);
-    if (!matched) return;
-    if (ships.some((s, i) => i !== idx && s.hull_id === "dd_shimakaze")) {
-      setError(dict.shimakazeDuplicateError);
-      setNotice(null);
-      return;
-    }
-    if (!canTriggerShimakazeInCampaign(target, selectedStage, ships)) return;
-    const locked = buildShimakazeLockedBlueprint(matched, catalog, target);
-    if (!locked) return;
-    setShips((prev) => prev.map((s, i) => (i === idx ? locked : s)));
-    setError(null);
-    setNotice(dict.shimakazeUnlockedNotice);
-  };
-
-  const addNewShip = () => {
-    if (!canAddMore) return;
-    const defaultHull = allowedNewHulls[0];
-    if (!defaultHull) return;
-    const nextIdx = ships.length;
-    setShips((prev) => [...prev, makeNewCampaignShip(defaultHull, prev.length, false)]);
-    setSelectedIdx(nextIdx);
-  };
-
-  const removeShipAt = (idx: number) => {
-    if (!selectedStage) return;
-    const target = ships[idx];
-    if (!target) return;
-    if (target.campaign_slot_id) {
-      const slot = selectedStage.initial_blue_fleet.find(
-        (sl) => sl.slot_id === target.campaign_slot_id,
-      );
-      const removable = slot ? (slot.removable ?? selectedStage.rules.allow_remove_ships) : true;
-      if (!removable) return;
-    }
-    setShips((prev) => {
-      const next = prev.filter((_, i) => i !== idx);
-      if (next.length > 0 && !next.some((s) => s.flagship)) {
-        next[0] = { ...next[0], flagship: true };
-      }
-      return next;
-    });
-    setSelectedIdx((i) => Math.max(0, Math.min(i, ships.length - 2)));
-  };
-
-  const handleResetDefaultFleet = () => {
-    if (!selectedStage) return;
-    setShips(resetCampaignStageFleet(selectedStage));
-    setSelectedIdx(0);
-    setNotice(null);
-    setError(null);
-  };
-
-  const handleConfirmResetProgress = () => {
-    if (!confirmResetProgress) {
-      setConfirmResetProgress(true);
-      return;
-    }
-    resetCampaignProgress();
-    setProgress({});
-    setConfirmResetProgress(false);
-    const first = seriesStages[0];
-    if (first) {
-      setSelectedStageId(first.id);
-      setShips(loadCampaignStageFleet(first));
-      setSelectedIdx(0);
-      setNotice(null);
-      setError(null);
-      onSelectStageUrl(first.id);
-    }
-  };
-
-  const adjustAirWing = (field: keyof CvAirWingConfig, delta: number) => {
-    if (!selectedShip || !selectedHull || selectedHull.ship_class !== "CV" || isLockedFitting) {
-      return;
-    }
-    const cap = getCvAirWingCapacity(selectedHull);
-    const cur: CvAirWingConfig = selectedShip.cv_air_wing ?? {
-      recon: selectedHull.carrier_recon_flights,
-      fighter: selectedHull.carrier_fighter_flights,
-      torpedo: selectedHull.carrier_torpedo_flights,
-    };
-    const nextVal = cur[field] + delta;
-    if (nextVal < 0 || nextVal > cap) return;
-    const next: CvAirWingConfig = { ...cur, [field]: nextVal };
-    if (delta > 0) {
-      const donors: Array<keyof CvAirWingConfig> = (
-        ["recon", "fighter", "torpedo"] as const
-      ).filter((k) => k !== field);
-      const donor = donors.find((k) => next[k] > 0);
-      if (!donor) return;
-      next[donor] -= delta;
+    if (selectedRosterShip) {
+      setRefitDraft(JSON.parse(JSON.stringify(selectedRosterShip.blueprint)) as ShipBlueprintConfig);
     } else {
-      const receiver: keyof CvAirWingConfig = field === "recon" ? "fighter" : "recon";
-      next[receiver] -= delta;
+      setRefitDraft(null);
     }
-    if (next.recon + next.fighter + next.torpedo !== cap) return;
-    updateShip(selectedIdx, { cv_air_wing: next });
+  }, [selectedRosterShip?.ship_id, save?.updated_at]);
+
+  // Keep sortie IDs valid whenever roster/stage changes
+  useEffect(() => {
+    if (!save || !selectedStage) return;
+    const maxShips = selectedStage.rules.max_sortie_ships ?? 8;
+    const hero = save.roster.find((r) => r.is_hero);
+    const valid = selectedSortieIds.filter((id) =>
+      save.roster.some((r) => r.ship_id === id && !r.needs_repair),
+    );
+    const nextIds: string[] = [];
+    if (hero && !hero.needs_repair) {
+      nextIds.push(hero.ship_id);
+    }
+    for (const id of valid) {
+      if (!nextIds.includes(id) && nextIds.length < maxShips) {
+        nextIds.push(id);
+      }
+    }
+    if (nextIds.join(",") !== selectedSortieIds.join(",")) {
+      setSelectedSortieIds(nextIds);
+    }
+  }, [save, selectedStage?.id]);
+
+  const equippedCounts = useMemo(() => countEquippedMap(save?.roster ?? []), [save]);
+
+  const runAction = async (action: CampaignActionRequest, successMsg?: string) => {
+    if (!save) return;
+    setError(null);
+    setNotice(null);
+    if (user && cloudSynced) {
+      setSyncBusy(true);
+      try {
+        const res = await api.applyCampaignAction(save.campaign_id, action);
+        setSave(res.save);
+        persistLocalCampaignSave(res.save);
+        if (successMsg) setNotice(successMsg);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSyncBusy(false);
+      }
+      return;
+    }
+    const localRes = applyLocalCampaignAction(save, catalog, action);
+    if (!localRes.ok) {
+      setError(localRes.error);
+      return;
+    }
+    setSave(localRes.save);
+    if (successMsg) setNotice(successMsg);
   };
 
-  const scenarioDef = selectedStage
-    ? catalog.scenarios.find((sc) => sc.id === selectedStage.scenario_id) ?? null
-    : null;
-  const stageUnlocked = selectedStage ? isCampaignStageUnlocked(selectedStage, progress) : false;
-
-  const isHullLocked = Boolean(selectedHull?.locked_refit);
-  const refitLocked = isLockedFitting || isHullLocked;
-
-  const baseSlotCap =
-    selectedHull && selectedRedline
-      ? isHullLocked
-        ? selectedHull.equipment_slots
-        : Math.min(selectedHull.equipment_slots, selectedRedline.equipment_slots)
-      : 0;
-  const effectiveSlotCap =
-    isNewShip && rules && rules.new_ship_max_equipment_slots !== null
-      ? Math.min(baseSlotCap, rules.new_ship_max_equipment_slots)
-      : baseSlotCap;
-
-  const baseHullOptions = isNewShip ? allowedNewHulls : allWarshipHulls;
-  const hullOptionsForSelected =
-    selectedHull?.hidden && !baseHullOptions.some((h) => h.id === selectedHull.id)
-      ? [selectedHull, ...baseHullOptions]
-      : baseHullOptions;
-  const hullLocked = Boolean(
-    refitLocked || (!isNewShip && rules && !rules.allow_change_initial_hull),
-  );
-  const gunLocked = Boolean(refitLocked || (rules && !rules.allow_main_gun_swap));
-  const armorLocked = Boolean(refitLocked || (rules && !rules.allow_armor_refit));
-
-  if (campaigns.length === 0 || allStages.length === 0 || !selectedStage || !rules) {
+  if (!campaign || !selectedStage || !save) {
     return (
-      <div className="page-container">
-        <div className="card">
-          <h2 className="card-title">{dict.campaignTitle}</h2>
-          <p style={{ color: "var(--eu-muted)" }}>{dict.campaignNoStage}</p>
-        </div>
+      <div className="page-shell">
+        <div className="panel">{dict.campaignNoStage}</div>
       </div>
     );
   }
 
+  const campaignTitle = dict.campaigns[campaign.id]?.name ?? campaign.name;
+  const campaignDesc = dict.campaigns[campaign.id]?.description ?? campaign.description;
+  const stageMeta = dict.campaignStages[selectedStage.id];
+  const stageRecord = save.stages[selectedStage.id];
+  const stageLocked =
+    Boolean(selectedStage.placeholder_locked) ||
+    !selectedStage.prerequisite_stage_ids.every((pid) => Boolean(save.stages[pid]?.completed));
+
+  const heroShip = save.roster.find((r) => r.is_hero) ?? save.roster[0];
+  const heroHull = catalog.hulls.find((h) => h.id === heroShip.blueprint.hull_id);
+  const heroVal = validateShip(heroShip.blueprint);
+  const sortieBudget = Math.min(save.tp_cap, selectedStage.blue_tp_budget);
+  const sortieMax = selectedStage.rules.max_sortie_ships ?? 8;
+
+  const sortieShips = save.roster.filter((r) => selectedSortieIds.includes(r.ship_id));
+  const sortieBlueprints: ShipBlueprintConfig[] = sortieShips.map((r) => ({
+    ...r.blueprint,
+    campaign_slot_id: r.slot_id ?? undefined,
+  }));
+  const sortieValidation =
+    stageLocked || sortieBlueprints.length === 0
+      ? null
+      : validateCampaignFleet(selectedStage.id, sortieBlueprints);
+
+  const canLaunch =
+    !stageLocked &&
+    sortieBlueprints.length > 0 &&
+    Boolean(sortieValidation?.ok) &&
+    sortieShips.every((r) => !r.needs_repair);
+
+  const handleLaunch = () => {
+    if (!canLaunch) return;
+    setError(null);
+    onLaunchCampaign({
+      scenarioId: selectedStage.scenario_id,
+      tpBudget: sortieBudget,
+      blueFleet: sortieBlueprints,
+      redFleet: selectedStage.red_fleet,
+      campaignId: campaign.id,
+      campaignStageId: selectedStage.id,
+      sortieRosterIds: sortieShips.map((r) => r.ship_id),
+      mapId: selectedStage.map_id,
+      timeScheduleId: selectedStage.time_schedule_id,
+    });
+  };
+
+  const handleExportJson = () => {
+    downloadJsonFile(`som_campaign_${campaign.id}_backup.json`, save);
+  };
+
+  const handleToggleSortie = (ship: CampaignRosterShip) => {
+    if (ship.is_hero || ship.needs_repair) return;
+    if (selectedSortieIds.includes(ship.ship_id)) {
+      setSelectedSortieIds(selectedSortieIds.filter((id) => id !== ship.ship_id));
+    } else if (selectedSortieIds.length < sortieMax) {
+      setSelectedSortieIds([...selectedSortieIds, ship.ship_id]);
+    }
+  };
+
+  const draftHull = refitDraft
+    ? catalog.hulls.find((h) => h.id === refitDraft.hull_id) ?? null
+    : null;
+  const draftValidation = refitDraft ? validateShip(refitDraft) : null;
+
   return (
-    <div className="page-container">
-      {error && <div className="alert alert-error">{error}</div>}
-      {notice && <div className="alert alert-ok">{notice}</div>}
-      {/* Header Banner */}
-      <div className="card" style={{ marginBottom: 14 }}>
-        <div className="between" style={{ flexWrap: "wrap", gap: 10 }}>
+    <div className="page-shell campaign-shell">
+      <div className="panel campaign-header-panel">
+        <div className="campaign-header-top">
           <div>
-            <div className="row" style={{ gap: 8 }}>
-              <h2 className="card-title" style={{ margin: 0 }}>
-                {dict.campaignTitle}
-              </h2>
-              <span className="badge badge-navy">{dict.campaignLocalOnlyBadge}</span>
-              <span className="badge badge-brass">
-                {dict.campaignSeriesProgressLabel}: {clearedCount} / {seriesStages.length}
-              </span>
-            </div>
-            <div style={{ fontSize: 12, color: "var(--eu-muted)", marginTop: 4 }}>
-              {dict.campaignSubtitle}
-            </div>
+            <h1 className="campaign-title">{campaignTitle}</h1>
+            <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+              {campaignDesc}
+            </p>
           </div>
-          <div className="row" style={{ gap: 8 }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${confirmResetProgress ? "btn-danger" : ""}`}
-              onClick={handleConfirmResetProgress}
-              onBlur={() => setConfirmResetProgress(false)}
-            >
-              {confirmResetProgress
-                ? dict.campaignResetProgressConfirmBtn
-                : dict.campaignResetProgressBtn}
-            </button>
+          <div className="campaign-stats-strip">
+            <div className="campaign-stat-chip">
+              <span className="campaign-stat-label">{dict.campaignSupplyLabel}</span>
+              <span className="mono campaign-stat-val">{save.supply_points}</span>
+            </div>
+            <div className="campaign-stat-chip">
+              <span className="campaign-stat-label">{dict.campaignTpCapLabel}</span>
+              <span className="mono campaign-stat-val">{save.tp_cap} TP</span>
+            </div>
+            <div className="campaign-header-actions">
+              {user && cloudSynced ? (
+                <span className="badge badge-ok">{dict.campaignCloudSyncedBadge}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={onOpenAccount}
+                  disabled={syncBusy}
+                >
+                  {user ? dict.campaignOfflineModeBadge : dict.campaignSignInSyncBtn}
+                </button>
+              )}
+              <button type="button" className="btn btn-sm" onClick={handleExportJson}>
+                {dict.campaignExportBackupBtn}
+              </button>
+              {!confirmReset ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => setConfirmReset(true)}
+                >
+                  {dict.campaignResetProgressBtn}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={() => {
+                    setConfirmReset(false);
+                    void runAction({ kind: "reset_campaign" });
+                  }}
+                >
+                  {dict.campaignResetProgressConfirmBtn}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "minmax(260px, 320px) minmax(0, 1fr)",
-          gap: 14,
-          alignItems: "start",
-        }}
-      >
-        {/* Left: Series selector & stage unlock chain */}
-        <div className="card">
-          <div className="field" style={{ marginBottom: 10 }}>
-            <label className="label">{dict.campaignSeriesLabel}</label>
-            <select
-              className="select"
-              value={selectedCampaignId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setSelectedCampaignId(nextId);
-                const first = allStages
-                  .filter((s) => s.campaign_id === nextId)
-                  .sort((a, b) => a.order - b.order)[0];
-                if (first) {
-                  setSelectedStageId(first.id);
-                  setShips(loadCampaignStageFleet(first));
-                  setSelectedIdx(0);
-                  onSelectStageUrl(first.id);
-                }
+      {notice && <div className="alert alert-ok">{notice}</div>}
+      {error && <div className="alert alert-error">{dict.errorPrefix}{error}</div>}
+
+      <div className="campaign-stage-strip">
+        {campaignStages.map((stage) => {
+          const meta = dict.campaignStages[stage.id];
+          const rec = save.stages[stage.id];
+          const locked =
+            Boolean(stage.placeholder_locked) ||
+            !stage.prerequisite_stage_ids.every((pid) => Boolean(save.stages[pid]?.completed));
+          const isSelected = stage.id === selectedStage.id;
+          return (
+            <button
+              key={stage.id}
+              type="button"
+              className={`campaign-stage-card ${isSelected ? "active" : ""} ${locked ? "locked" : ""}`}
+              onClick={() => {
+                setSelectedStageId(stage.id);
+                onSelectStageUrl(stage.id);
+                setError(null);
+                setNotice(null);
               }}
             >
-              {campaigns.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {dict.campaigns[c.id]?.name ?? c.name}
-                </option>
-              ))}
-            </select>
-            {selectedCampaign && (
-              <div style={{ fontSize: 12, color: "var(--eu-muted)", marginTop: 6 }}>
-                {dict.campaigns[selectedCampaign.id]?.description ?? selectedCampaign.description}
+              <div className="campaign-stage-card-head">
+                <span className="campaign-stage-name">{meta?.name ?? stage.name}</span>
+                {stage.placeholder_locked ? (
+                  <span className="badge">{dict.campaignPreviewLockedBadge}</span>
+                ) : rec?.completed ? (
+                  <span className="badge badge-ok">{dict.campaignClearedBadge}</span>
+                ) : locked ? (
+                  <span className="badge">{dict.campaignLockedBadge}</span>
+                ) : (
+                  <span className="badge badge-warn">{dict.campaignUnlockedBadge}</span>
+                )}
+              </div>
+              <div className="campaign-stage-meta mono">
+                {rec?.completed
+                  ? `${dict.campaignBestRecordLabel}: T${rec.best_turns} · ${rec.best_vp} VP`
+                  : stage.rewards && stage.rewards.supply_points > 0
+                    ? `${dict.campaignRewardPreviewLabel}: +${stage.rewards.supply_points} ${dict.campaignRewardSupplyUnit} / ${stage.rewards.unlock_tp_cap ?? save.tp_cap} TP`
+                    : `${stage.blue_tp_budget} TP`}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="panel campaign-briefing-panel">
+        <div className="campaign-briefing-head">
+          <div>
+            <h2 style={{ margin: 0 }}>{stageMeta?.name ?? selectedStage.name}</h2>
+            <p style={{ margin: "6px 0 0", fontSize: 13 }}>
+              {stageMeta?.briefing ?? selectedStage.briefing}
+            </p>
+            <div className="campaign-rule-pills mono">
+              <span>{dict.campaignSortieMaxHint.replace("{max}", String(sortieMax)).replace("{tp}", String(sortieBudget))}</span>
+              <span>{dict.mapPresets[selectedStage.map_id ?? "open_ocean"] ?? selectedStage.map_id}</span>
+              <span>{dict.timeSchedules[selectedStage.time_schedule_id ?? "default"] ?? selectedStage.time_schedule_id}</span>
+              {selectedStage.id === "ch1_s01_mist_contact" && save.dockyard_unlocked && (
+                <span className="badge">{dict.campaignStage1SoloNote}</span>
+              )}
+            </div>
+          </div>
+          <div className="campaign-launch-box">
+            <button
+              type="button"
+              className="btn btn-primary campaign-launch-btn"
+              disabled={!canLaunch || syncBusy}
+              onClick={handleLaunch}
+            >
+              {stageLocked ? dict.campaignPreviewLockedBadge : dict.campaignLaunchBtn}
+            </button>
+            {sortieValidation && !sortieValidation.ok && (
+              <div className="campaign-inline-err mono">
+                {formatRefitValidationError(dict, sortieValidation.message ?? sortieValidation.error)}
               </div>
             )}
-          </div>
-
-          <div style={{ display: "grid", gap: 8 }}>
-            {seriesStages.map((stage) => {
-              const unlocked = isCampaignStageUnlocked(stage, progress);
-              const entry = progress[stage.id];
-              const isSelected = stage.id === selectedStage.id;
-              const stageMeta = dict.campaignStages[stage.id];
-              const prereqNames = stage.prerequisite_stage_ids
-                .map((pid) => {
-                  const ps = allStages.find((x) => x.id === pid);
-                  return dict.campaignStages[pid]?.name ?? ps?.name ?? pid;
-                })
-                .join("、");
-              return (
-                <button
-                  key={stage.id}
-                  type="button"
-                  disabled={!unlocked}
-                  onClick={() => selectStage(stage)}
-                  style={{
-                    textAlign: "left",
-                    padding: "10px 12px",
-                    borderRadius: 0,
-                    cursor: unlocked ? "pointer" : "not-allowed",
-                    opacity: unlocked ? 1 : 0.62,
-                    border: isSelected ? "1px solid var(--eu-accent)" : "1px solid var(--eu-border-soft)",
-                    background: isSelected ? "var(--eu-accent-soft)" : unlocked ? "var(--eu-surface-2)" : "var(--eu-bg)",
-                    boxShadow: isSelected ? "var(--eu-glow)" : undefined,
-                    color: "var(--eu-ink)",
-                  }}
-                >
-                  <div className="between" style={{ gap: 6, marginBottom: 4 }}>
-                    <strong style={{ fontSize: 13 }}>{stageMeta?.name ?? stage.name}</strong>
-                    {entry?.completed ? (
-                      <span className="badge badge-green">{dict.campaignClearedBadge}</span>
-                    ) : unlocked ? (
-                      <span className="badge badge-navy">{dict.campaignUnlockedBadge}</span>
-                    ) : (
-                      <span className="badge badge-fog">{dict.campaignLockedBadge}</span>
-                    )}
-                  </div>
-                  <div className="mono" style={{ fontSize: 11, color: "var(--eu-muted)" }}>
-                    {stage.blue_tp_budget} TP · {stage.initial_blue_fleet.length}{" "}
-                    {dict.campaignShipsUnit}
-                    {stage.rules.allow_add_ships
-                      ? ` (+${stage.rules.max_added_ships ?? "∞"})`
-                      : ""}
-                  </div>
-                  {entry?.completed && (
-                    <div className="mono" style={{ fontSize: 11, color: "var(--eu-mint)", marginTop: 3 }}>
-                      {dict.campaignBestRecordLabel
-                        .replace("{turns}", String(entry.best_turns))
-                        .replace("{vp}", String(entry.best_vp))}
-                    </div>
-                  )}
-                  {!unlocked && prereqNames && (
-                    <div style={{ fontSize: 11, color: "var(--eu-alert-ink)", marginTop: 3 }}>
-                      {dict.campaignRequiresPrereq.replace("{stages}", prereqNames)}
-                    </div>
-                  )}
-                </button>
-              );
-            })}
           </div>
         </div>
+      </div>
 
-        {/* Right: Briefing + Rules + Restricted Fleet Fitting */}
-        <div style={{ display: "grid", gap: 14 }}>
-          {/* Briefing & Launch Bar */}
-          <div className="card">
-            <div className="between" style={{ flexWrap: "wrap", gap: 10, marginBottom: 8 }}>
-              <div>
-                <h3 className="card-title" style={{ margin: 0, fontSize: 17 }}>
-                  {dict.campaignStages[selectedStage.id]?.name ?? selectedStage.name}
-                </h3>
-                <div className="mono" style={{ fontSize: 11.5, color: "var(--eu-muted)", marginTop: 3 }}>
-                  {scenarioDef
-                    ? `${scenarioDef.map_width}×${scenarioDef.map_height} · ${scenarioDef.turn_limit} ${dict.turnLabel}`
-                    : selectedStage.scenario_id}
-                  {" · "}
-                  {dict.campaignEnemyCountLabel}: {selectedStage.red_fleet.length}{" "}
-                  {dict.campaignShipsUnit}
-                </div>
-              </div>
-              <div className="row" style={{ gap: 8 }}>
-                <span
-                  className={`badge ${campaignValidation.ok ? "badge-green" : "badge-crimson"}`}
-                >
-                  {campaignValidation.ok ? dict.fleetValidBadge : dict.fleetInvalidBadge}
-                </span>
-                <span className="mono" style={{ fontSize: 13 }}>
-                  {dict.tpUsedLabel}: {campaignValidation.total_tp ?? "—"} /{" "}
-                  {selectedStage.blue_tp_budget} TP
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={handleResetDefaultFleet}
-                >
-                  {dict.campaignResetDefaultBtn}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={!stageUnlocked || !campaignValidation.ok}
-                  onClick={() =>
-                    onLaunchCampaign({
-                      scenarioId: selectedStage.scenario_id,
-                      tpBudget: selectedStage.blue_tp_budget,
-                      blueFleet: ships,
-                      redFleet: selectedStage.red_fleet,
-                      campaignStageId: selectedStage.id,
-                      seed: selectedStage.seed ?? undefined,
-                    })
-                  }
-                >
-                  {dict.campaignLaunchBtn}
-                </button>
-              </div>
+      {!save.dockyard_unlocked ? (
+        <div className="panel campaign-hero-preview">
+          <div className="campaign-hero-preview-grid">
+            <div className="campaign-hero-art">
+              {heroHull && (
+                <ShipPixelPortrait
+                  hull={heroHull}
+                  variant="plate"
+                  blueprint={heroShip.blueprint}
+                  dict={dict}
+                  faction="blue"
+                  flagship
+                />
+              )}
             </div>
-
-            <p style={{ fontSize: 13, color: "var(--eu-ink)", margin: "0 0 10px 0", lineHeight: 1.55 }}>
-              {dict.campaignStages[selectedStage.id]?.briefing ?? selectedStage.briefing}
-            </p>
-
-            {/* Restrictions Summary Chips */}
-            <div
-              style={{
-                background: "var(--eu-surface-2)",
-                border: "1px solid var(--eu-border-soft)",
-                padding: "8px 10px",
-                borderRadius: 0,
-              }}
-            >
-              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--eu-accent)", marginBottom: 6 }}>
-                {dict.campaignRulesTitle}
+            <div>
+              <div className="campaign-hero-title-row">
+                <h3 style={{ margin: 0 }}>{heroShip.blueprint.name}</h3>
+                <span className="badge badge-warn">{dict.campaignHeroBadge}</span>
+                <span className="mono muted">
+                  {dict.hulls[heroShip.blueprint.hull_id] ?? heroShip.blueprint.hull_id} ·{" "}
+                  {heroVal.ok && heroVal.design ? `${heroVal.design.total_tp} TP` : "75 TP"}
+                </span>
               </div>
-              <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
-                <span className={`badge ${rules.allow_remove_ships ? "badge-green" : "badge-crimson"}`}>
-                  {rules.allow_remove_ships
-                    ? dict.campaignRuleRemoveAllowed
-                    : dict.campaignRuleRemoveForbidden}
-                </span>
-                <span
-                  className={`badge ${rules.allow_change_initial_hull ? "badge-green" : "badge-crimson"}`}
-                >
-                  {rules.allow_change_initial_hull
-                    ? dict.campaignRuleSwapHullAllowed
-                    : dict.campaignRuleSwapHullForbidden}
-                </span>
-                <span className={`badge ${rules.allow_add_ships ? "badge-navy" : "badge-crimson"}`}>
-                  {rules.allow_add_ships
-                    ? dict.campaignRuleAddAllowed
-                        .replace(
-                          "{max}",
-                          rules.max_added_ships !== null ? String(rules.max_added_ships) : "∞",
-                        )
-                        .replace(
-                          "{classes}",
-                          rules.allowed_new_classes.length > 0
-                            ? rules.allowed_new_classes
-                                .map((c) => dict.shipClasses[c] ?? c)
-                                .join("/")
-                            : dict.campaignAllClassesLabel,
-                        )
-                    : dict.campaignRuleAddForbidden}
-                </span>
-                {rules.forbidden_equipment.length > 0 && (
-                  <span className="badge badge-crimson">
-                    {dict.campaignRuleStageBannedEq}:{" "}
-                    {rules.forbidden_equipment
-                      .map((id) => dict.equipment[id] ?? id)
-                      .join("、")}
-                  </span>
-                )}
-                {rules.allowed_equipment !== null && (
-                  <span className="badge badge-brass">
-                    {dict.campaignRuleStageAllowedEq}:{" "}
-                    {rules.allowed_equipment.length > 0
-                      ? rules.allowed_equipment.map((id) => dict.equipment[id] ?? id).join("、")
-                      : dict.campaignNoneLabel}
-                  </span>
-                )}
-                {rules.new_ship_allowed_equipment !== null && (
-                  <span className="badge badge-brass">
-                    {dict.campaignRuleNewShipAllowedEq}:{" "}
-                    {rules.new_ship_allowed_equipment.length > 0
-                      ? rules.new_ship_allowed_equipment
-                          .map((id) => dict.equipment[id] ?? id)
-                          .join("、")
-                      : dict.campaignNoneLabel}
-                  </span>
-                )}
-                {rules.new_ship_max_equipment_slots !== null && (
-                  <span className="badge badge-brass">
-                    {dict.campaignRuleNewShipMaxSlots.replace(
-                      "{max}",
-                      String(rules.new_ship_max_equipment_slots),
-                    )}
-                  </span>
-                )}
-                {rules.forbidden_torpedo_packages.length > 0 && (
-                  <span className="badge badge-crimson">
-                    {dict.campaignRuleBannedTorpPkg}:{" "}
-                    {rules.forbidden_torpedo_packages.join(", ")}
-                  </span>
-                )}
-                {!rules.allow_main_gun_swap && (
-                  <span className="badge badge-crimson">{dict.campaignRuleGunLocked}</span>
-                )}
-                {!rules.allow_armor_refit && (
-                  <span className="badge badge-crimson">{dict.campaignRuleArmorLocked}</span>
-                )}
-              </div>
+              <p className="muted" style={{ margin: "6px 0", fontSize: 13 }}>
+                {dict.campaignHeroProtectedHint}
+              </p>
+              <p className="campaign-locked-note">{dict.campaignDockyardLockedNote}</p>
             </div>
-
-            {!campaignValidation.ok && (
-              <div className="alert alert-error" style={{ marginTop: 10, marginBottom: 0 }}>
-                {formatRefitValidationError(
-                  dict,
-                  campaignValidation.error,
-                  campaignValidation.message,
-                  catalog,
-                )}
-              </div>
-            )}
           </div>
-
-          {/* Squadron Roster & Fitting Editor */}
-          <div className="card">
-            <div className="between" style={{ marginBottom: 10 }}>
-              <strong style={{ fontSize: 14 }}>
-                {dict.campaignRosterTitle} ({ships.length}
-                {rules.allow_add_ships && rules.max_added_ships !== null
-                  ? ` · ${dict.campaignAddedCountLabel} ${addedCount}/${rules.max_added_ships}`
-                  : ""}
-                )
-              </strong>
+        </div>
+      ) : (
+        <div className="panel campaign-dockyard-panel">
+          <div className="campaign-dockyard-bar">
+            <div className="campaign-tabs">
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
-                disabled={!canAddMore}
-                onClick={addNewShip}
+                className={`btn btn-sm ${activeTab === "roster" ? "btn-primary" : ""}`}
+                onClick={() => setActiveTab("roster")}
               >
-                + {dict.campaignAddNewShipBtn}
+                {dict.campaignTabRoster} ({save.roster.length}/{CAMPAIGN_MAX_ROSTER_SHIPS})
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${activeTab === "refit" ? "btn-primary" : ""}`}
+                onClick={() => setActiveTab("refit")}
+              >
+                {dict.campaignTabRefit}
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${activeTab === "shop" ? "btn-primary" : ""}`}
+                onClick={() => setActiveTab("shop")}
+              >
+                {dict.campaignTabShop}
               </button>
             </div>
+            <span className="badge badge-ok">{dict.campaignDockyardUnlockedBadge}</span>
+          </div>
 
-            <div style={{ display: "grid", gap: 6, marginBottom: 14 }}>
-              {ships.map((s, idx) => {
-                const hull = catalog.hulls.find((h) => h.id === s.hull_id);
-                const v = validateShip(s);
-                const slot = s.campaign_slot_id
-                  ? selectedStage.initial_blue_fleet.find(
-                      (sl) => sl.slot_id === s.campaign_slot_id,
-                    )
-                  : null;
-                const canRemove = s.campaign_slot_id
-                  ? Boolean(slot?.removable ?? rules.allow_remove_ships)
-                  : true;
+          {activeTab === "roster" && (
+            <div className="campaign-roster-grid">
+              {save.roster.map((ship) => {
+                const hull = catalog.hulls.find((h) => h.id === ship.blueprint.hull_id);
+                const val = validateShip(ship.blueprint);
+                const repairCost = hull ? computeHullRepairCost(hull.base_tp) : 25;
+                const inSortie = selectedSortieIds.includes(ship.ship_id);
                 return (
                   <div
-                    key={s.campaign_slot_id ?? `new-${idx}`}
-                    onClick={() => setSelectedIdx(idx)}
-                    className="between"
-                    style={{
-                      padding: "7px 10px",
-                      borderRadius: 0,
-                      cursor: "pointer",
-                      border: idx === selectedIdx ? "1px solid var(--eu-accent)" : "1px solid var(--eu-border-soft)",
-                      background: idx === selectedIdx ? "var(--eu-accent-soft)" : "var(--eu-surface-2)",
-                      boxShadow: idx === selectedIdx ? "var(--eu-glow)" : undefined,
-                      color: "var(--eu-ink)",
-                    }}
+                    key={ship.ship_id}
+                    className={`campaign-ship-card ${ship.needs_repair ? "damaged" : ""} ${inSortie ? "selected" : ""}`}
                   >
-                    <div className="row" style={{ gap: 8 }}>
+                    <div className="campaign-ship-card-top">
                       {hull && (
-                        <ShipPixelPortrait hull={hull} variant="thumbnail" blueprint={s} dict={dict} />
+                        <ShipPixelPortrait
+                          hull={hull}
+                          variant="thumbnail"
+                          blueprint={ship.blueprint}
+                          dict={dict}
+                          faction="blue"
+                          flagship={ship.is_hero}
+                        />
                       )}
-                      <div>
-                        <div className="row" style={{ gap: 5 }}>
-                          <strong style={{ fontSize: 13 }}>{s.name}</strong>
-                          {s.flagship && <span className="badge badge-brass">{dict.flagshipLabel}</span>}
-                          <span className={`badge ${s.campaign_slot_id ? "badge-navy" : "badge-green"}`}>
-                            {s.campaign_slot_id
-                              ? dict.campaignInitialShipBadge
-                              : dict.campaignNewShipBadge}
-                          </span>
-                          {slot?.locked_fitting && (
-                            <span className="badge badge-fog">{dict.campaignLockedFittingBadge}</span>
+                      <div className="campaign-ship-card-info">
+                        <div className="campaign-ship-name-row">
+                          <strong>{ship.blueprint.name}</strong>
+                          {ship.is_hero && (
+                            <span className="badge badge-warn">{dict.campaignHeroBadge}</span>
                           )}
-                          {hull?.locked_refit && (
-                            <span
-                              className="badge badge-brass"
-                              data-hint={dict.shimakazeLockedHint}
-                              data-hint-pos="top"
-                            >
-                              {dict.secretExperimentalBadge}
-                            </span>
+                          {ship.needs_repair && (
+                            <span className="badge badge-danger">{dict.campaignNeedsRepairBadge}</span>
                           )}
                         </div>
-                        <div style={{ fontSize: 11, color: "var(--eu-muted)" }}>
-                          {hull ? `${dict.hulls[hull.id] ?? hull.name} (${dict.shipClasses[hull.ship_class] ?? hull.ship_class})` : s.hull_id}
+                        <div className="muted mono" style={{ fontSize: 11 }}>
+                          {dict.hulls[ship.blueprint.hull_id] ?? ship.blueprint.hull_id} ·{" "}
+                          {val.ok && val.design ? `${val.design.total_tp} TP` : "--"}
                         </div>
                       </div>
                     </div>
-                    <div className="row" style={{ gap: 6 }}>
-                      <span className={`mono ${v.ok ? "" : "badge badge-crimson"}`} style={{ fontSize: 12 }}>
-                        {v.ok && v.design ? `${v.design.total_tp} TP` : "!"}
-                      </span>
+                    <div className="campaign-ship-card-actions">
+                      <label className="campaign-sortie-toggle">
+                        <input
+                          type="checkbox"
+                          checked={inSortie}
+                          disabled={ship.is_hero || ship.needs_repair || (!inSortie && selectedSortieIds.length >= sortieMax)}
+                          onChange={() => handleToggleSortie(ship)}
+                        />
+                        <span>{dict.campaignRosterTitle}</span>
+                      </label>
                       <button
                         type="button"
-                        className="btn btn-sm btn-danger"
-                        disabled={!canRemove}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeShipAt(idx);
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setSelectedRosterShipId(ship.ship_id);
+                          setActiveTab("refit");
                         }}
                       >
-                        {dict.removeShipBtn}
+                        {dict.campaignTabRefit}
                       </button>
+                      {ship.needs_repair && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={syncBusy || save.supply_points < repairCost}
+                          onClick={() =>
+                            void runAction({ kind: "repair_ship", ship_id: ship.ship_id })
+                          }
+                        >
+                          {dict.campaignRepairBtn.replace("{cost}", String(repairCost))}
+                        </button>
+                      )}
+                      {!ship.is_hero && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={syncBusy}
+                          onClick={() =>
+                            void runAction({ kind: "dismiss_ship", ship_id: ship.ship_id })
+                          }
+                        >
+                          {dict.campaignDismissBtn}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
+          )}
 
-            {selectedShip && selectedHull && selectedRedline && (
-              <div style={{ borderTop: "1px solid var(--eu-border-soft)", paddingTop: 12 }}>
-                {isHullLocked && (
-                  <div className="row" style={{ marginBottom: 8 }}>
-                    <span
-                      className="badge badge-brass"
-                      data-hint={dict.shimakazeLockedHint}
-                      data-hint-pos="top"
-                    >
-                      {dict.secretExperimentalBadge}
-                    </span>
-                  </div>
-                )}
-                <ShipPixelPortrait
-                  hull={selectedHull}
-                  variant="plate"
-                  blueprint={selectedShip}
-                  dict={dict}
-                />
-
-                {selectedValidation && !selectedValidation.ok && (
-                  <div className="alert alert-error" style={{ marginTop: 8 }}>
-                    {formatRefitValidationError(
-                      dict,
-                      selectedValidation.error,
-                      selectedValidation.message,
-                      catalog,
-                    )}
-                  </div>
-                )}
-
-                <div className="grid-2" style={{ marginTop: 10 }}>
-                  <div className="field">
-                    <label className="label">{dict.shipNameLabel}</label>
+          {activeTab === "refit" && selectedRosterShip && refitDraft && draftHull && (
+            <div className="campaign-refit-pane">
+              <div className="campaign-refit-ship-strip">
+                {save.roster.map((s) => (
+                  <button
+                    key={s.ship_id}
+                    type="button"
+                    className={`btn btn-sm ${s.ship_id === selectedRosterShip.ship_id ? "btn-primary" : ""}`}
+                    onClick={() => setSelectedRosterShipId(s.ship_id)}
+                  >
+                    {s.blueprint.name}
+                  </button>
+                ))}
+              </div>
+              <div className="campaign-refit-grid">
+                <div>
+                  <label className="field-label">
+                    <span>{dict.shipNameLabel}</span>
                     <input
                       className="input"
-                      value={selectedShip.name}
-                      disabled={refitLocked}
-                      onChange={(e) => updateShip(selectedIdx, { name: e.target.value })}
-                      onCompositionStart={() => {
-                        isComposingRef.current = true;
-                      }}
-                      onCompositionEnd={() => {
-                        isComposingRef.current = false;
-                      }}
-                      onBlur={(e) => {
-                        if (!isComposingRef.current) {
-                          tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" && !isComposingRef.current && !e.nativeEvent.isComposing) {
-                          e.preventDefault();
-                          tryTriggerShimakaze(selectedIdx, e.currentTarget.value);
-                        }
-                      }}
+                      value={refitDraft.name}
+                      disabled={selectedRosterShip.locked_identity}
                       maxLength={24}
+                      onChange={(e) => setRefitDraft({ ...refitDraft, name: e.target.value })}
                     />
-                  </div>
-                  <div className="field">
-                    <label className="label">
-                      {dict.hullLabel}{" "}
-                      {hullLocked && (
-                        <span className="badge badge-fog" style={{ marginLeft: 4 }}>
-                          {dict.campaignHullLockedHint}
-                        </span>
-                      )}
-                    </label>
-                    <select
-                      className="select"
-                      value={selectedShip.hull_id}
-                      disabled={hullLocked}
-                      onChange={(e) => {
-                        const nextHull = hullOptionsForSelected.find(
-                          (h) => h.id === e.target.value,
-                        );
-                        if (!nextHull) return;
-                        updateShip(selectedIdx, {
-                          ...makeNewCampaignShip(
-                            nextHull,
-                            selectedIdx,
-                            selectedShip.flagship,
-                          ),
-                          name: selectedShip.name,
-                          campaign_slot_id: selectedShip.campaign_slot_id ?? null,
-                        });
-                      }}
-                    >
-                      {hullOptionsForSelected.map((h) => (
-                        <option key={h.id} value={h.id}>
-                          {dict.hulls[h.id] ?? h.name} ({dict.shipClasses[h.ship_class] ?? h.ship_class} · {h.base_tp} TP)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
+                  </label>
+                  {selectedRosterShip.locked_identity && (
+                    <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                      {dict.campaignHeroProtectedHint}
+                    </div>
+                  )}
 
-                {/* Main Gun & Subsystems */}
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">{dict.mainGunLabel}</label>
-                    <select
-                      className="select"
-                      disabled={gunLocked}
-                      value={selectedShip.main_gun_override ?? selectedHull.main_gun_id}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, {
-                          main_gun_override:
-                            e.target.value === selectedHull.main_gun_id ? null : e.target.value,
-                        })
-                      }
-                    >
-                      {compatibleMainGuns.map((g) => (
-                        <option key={g.id} value={g.id}>
-                          {dict.guns[g.id] ?? g.name} ({g.caliber_mm}mm)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">{dict.secondaryPackageLabel}</label>
-                    <select
-                      className="select"
-                      disabled={refitLocked}
-                      value={selectedShip.secondary_package ?? "Stock"}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, {
-                          secondary_package: e.target.value as SecondaryPackage,
-                        })
-                      }
-                    >
-                      {getAllowedSecondaryPackages(selectedHull).map((pkg) => {
-                        const banned = rules.forbidden_secondary_packages.includes(pkg);
+                  <div className="campaign-subsystem-block">
+                    <h4>{dict.secondaryPackageLabel}</h4>
+                    <div className="campaign-pkg-list">
+                      {getAllowedSecondaryPackages(draftHull).map((pkg) => {
+                        const isUnlockable = UNLOCKABLE_SECONDARY_PACKAGES.includes(pkg);
+                        const unlocked =
+                          !isUnlockable ||
+                          selectedRosterShip.unlocked_subsystems.secondary_packages.includes(pkg);
+                        const active = (refitDraft.secondary_package ?? "Stock") === pkg;
                         return (
-                          <option key={pkg} value={pkg} disabled={banned}>
-                            {formatSecondaryPackageLabel(selectedHull, pkg, dict)}
-                            {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
-                          </option>
+                          <div key={pkg} className="campaign-pkg-row">
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+                              disabled={!unlocked}
+                              onClick={() =>
+                                setRefitDraft({
+                                  ...refitDraft,
+                                  secondary_package: pkg as SecondaryPackage,
+                                })
+                              }
+                            >
+                              {formatSecondaryPackageLabel(draftHull, pkg, dict)}
+                            </button>
+                            {isUnlockable &&
+                              (unlocked ? (
+                                <span className="badge badge-ok">{dict.campaignSubsystemUnlockedBadge}</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={syncBusy || save.supply_points < CAMPAIGN_SUBSYSTEM_UNLOCK_COST}
+                                  onClick={() =>
+                                    void runAction({
+                                      kind: "unlock_subsystem",
+                                      ship_id: selectedRosterShip.ship_id,
+                                      category: "secondary",
+                                      package_id: pkg,
+                                    })
+                                  }
+                                >
+                                  {dict.campaignSubsystemUnlockBtn.replace(
+                                    "{cost}",
+                                    String(CAMPAIGN_SUBSYSTEM_UNLOCK_COST),
+                                  )}
+                                </button>
+                              ))}
+                          </div>
                         );
                       })}
-                    </select>
-                  </div>
-                </div>
+                    </div>
 
-                <div className="grid-2">
-                  <div className="field">
-                    <label className="label">{dict.torpedoPackageLabel}</label>
-                    <select
-                      className="select"
-                      disabled={refitLocked || selectedHull.torpedo_tubes === 0}
-                      value={selectedShip.torpedo_package ?? "Stock"}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, {
-                          torpedo_package: e.target.value as TorpedoPackage,
-                        })
-                      }
-                    >
-                      {getAllowedTorpedoPackages(selectedHull).map((pkg) => {
-                        const banned = rules.forbidden_torpedo_packages.includes(pkg);
-                        const lbl = formatTorpedoPackageLabel(selectedHull, pkg, dict);
+                    <h4>{dict.torpedoPackageLabel}</h4>
+                    <div className="campaign-pkg-list">
+                      {getAllowedTorpedoPackages(draftHull).map((pkg) => {
+                        const isUnlockable = UNLOCKABLE_TORPEDO_PACKAGES.includes(pkg);
+                        const unlocked =
+                          !isUnlockable ||
+                          selectedRosterShip.unlocked_subsystems.torpedo_packages.includes(pkg);
+                        const active = (refitDraft.torpedo_package ?? "Stock") === pkg;
                         return (
-                          <option key={pkg} value={pkg} disabled={banned}>
-                            {lbl}
-                            {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
-                          </option>
+                          <div key={pkg} className="campaign-pkg-row">
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+                              disabled={!unlocked}
+                              onClick={() =>
+                                setRefitDraft({
+                                  ...refitDraft,
+                                  torpedo_package: pkg as TorpedoPackage,
+                                })
+                              }
+                            >
+                              {formatTorpedoPackageLabel(draftHull, pkg, dict)}
+                            </button>
+                            {isUnlockable &&
+                              (unlocked ? (
+                                <span className="badge badge-ok">{dict.campaignSubsystemUnlockedBadge}</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={syncBusy || save.supply_points < CAMPAIGN_SUBSYSTEM_UNLOCK_COST}
+                                  onClick={() =>
+                                    void runAction({
+                                      kind: "unlock_subsystem",
+                                      ship_id: selectedRosterShip.ship_id,
+                                      category: "torpedo",
+                                      package_id: pkg,
+                                    })
+                                  }
+                                >
+                                  {dict.campaignSubsystemUnlockBtn.replace(
+                                    "{cost}",
+                                    String(CAMPAIGN_SUBSYSTEM_UNLOCK_COST),
+                                  )}
+                                </button>
+                              ))}
+                          </div>
                         );
                       })}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label className="label">{dict.propulsionPackageLabel}</label>
-                    <select
-                      className="select"
-                      disabled={refitLocked}
-                      value={selectedShip.propulsion_package ?? "Stock"}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, {
-                          propulsion_package: e.target.value as PropulsionPackage,
-                        })
-                      }
-                    >
-                      {getAllowedPropulsionPackages(selectedHull).map((pkg) => {
-                        const banned = rules.forbidden_propulsion_packages.includes(pkg);
+                    </div>
+
+                    <h4>{dict.propulsionPackageLabel}</h4>
+                    <div className="campaign-pkg-list">
+                      {getAllowedPropulsionPackages(draftHull).map((pkg) => {
+                        const isUnlockable = UNLOCKABLE_PROPULSION_PACKAGES.includes(pkg);
+                        const unlocked =
+                          !isUnlockable ||
+                          selectedRosterShip.unlocked_subsystems.propulsion_packages.includes(pkg);
+                        const active = (refitDraft.propulsion_package ?? "Stock") === pkg;
                         return (
-                          <option key={pkg} value={pkg} disabled={banned}>
-                            {formatPropulsionPackageLabel(selectedHull, pkg, dict)}
-                            {banned ? ` (${dict.campaignStageBannedBadge})` : ""}
-                          </option>
+                          <div key={pkg} className="campaign-pkg-row">
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${active ? "btn-primary" : ""}`}
+                              disabled={!unlocked}
+                              onClick={() =>
+                                setRefitDraft({
+                                  ...refitDraft,
+                                  propulsion_package: pkg as PropulsionPackage,
+                                })
+                              }
+                            >
+                              {formatPropulsionPackageLabel(draftHull, pkg, dict)}
+                            </button>
+                            {isUnlockable &&
+                              (unlocked ? (
+                                <span className="badge badge-ok">{dict.campaignSubsystemUnlockedBadge}</span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={syncBusy || save.supply_points < CAMPAIGN_SUBSYSTEM_UNLOCK_COST}
+                                  onClick={() =>
+                                    void runAction({
+                                      kind: "unlock_subsystem",
+                                      ship_id: selectedRosterShip.ship_id,
+                                      category: "propulsion",
+                                      package_id: pkg,
+                                    })
+                                  }
+                                >
+                                  {dict.campaignSubsystemUnlockBtn.replace(
+                                    "{cost}",
+                                    String(CAMPAIGN_SUBSYSTEM_UNLOCK_COST),
+                                  )}
+                                </button>
+                              ))}
+                          </div>
                         );
                       })}
-                    </select>
+                    </div>
                   </div>
                 </div>
 
-                {/* Armor & Flagship */}
-                <div className="grid-3" style={{ gap: 8 }}>
-                  <div className="field">
-                    <label className="label">
-                      {dict.beltArmorLabel} ({(selectedHull.belt_armor_mm + selectedShip.belt_delta_mm).toFixed(0)}mm)
-                    </label>
-                    <input
-                      type="range"
-                      disabled={armorLocked}
-                      min={selectedRedline.belt_min_mm - selectedHull.belt_armor_mm}
-                      max={selectedRedline.belt_max_mm - selectedHull.belt_armor_mm}
-                      step={5}
-                      value={selectedShip.belt_delta_mm}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, { belt_delta_mm: Number(e.target.value) })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="label">
-                      {dict.deckArmorLabel} ({(selectedHull.deck_armor_mm + selectedShip.deck_delta_mm).toFixed(0)}mm)
-                    </label>
-                    <input
-                      type="range"
-                      disabled={armorLocked}
-                      min={selectedRedline.deck_min_mm - selectedHull.deck_armor_mm}
-                      max={selectedRedline.deck_max_mm - selectedHull.deck_armor_mm}
-                      step={5}
-                      value={selectedShip.deck_delta_mm}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, { deck_delta_mm: Number(e.target.value) })
-                      }
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="label">{dict.armorSchemeLabel}</label>
-                    <select
-                      className="select"
-                      disabled={armorLocked}
-                      value={selectedShip.armor_scheme ?? "AllOrNothing"}
-                      onChange={(e) =>
-                        updateShip(selectedIdx, {
-                          armor_scheme: e.target.value as ArmorScheme,
-                        })
-                      }
-                    >
-                      <option value="AllOrNothing">{dict.armorSchemes.AllOrNothing}</option>
-                      <option value="Distributed">{dict.armorSchemes.Distributed}</option>
-                    </select>
-                  </div>
-                </div>
-
-                {selectedHull.ship_class === "CV" && (
-                  <div className="row" style={{ gap: 10, marginBottom: 10, flexWrap: "wrap" }}>
-                    {(["recon", "fighter", "torpedo"] as const).map((k) => {
-                      const val =
-                        selectedShip.cv_air_wing?.[k] ??
-                        (k === "recon"
-                          ? selectedHull.carrier_recon_flights
-                          : k === "fighter"
-                            ? selectedHull.carrier_fighter_flights
-                            : selectedHull.carrier_torpedo_flights);
-                      return (
-                        <div key={k} className="row" style={{ gap: 4 }}>
-                          <span style={{ fontSize: 12 }}>
-                            {k === "recon"
-                              ? dict.airKinds.Recon
-                              : k === "fighter"
-                                ? dict.airKinds.Fighter
-                                : dict.airKinds.Torpedo}
-                            :
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={isLockedFitting}
-                            onClick={() => adjustAirWing(k, -1)}
-                          >
-                            -
-                          </button>
-                          <span className="mono">{val}</span>
-                          <button
-                            type="button"
-                            className="btn btn-sm"
-                            disabled={isLockedFitting}
-                            onClick={() => adjustAirWing(k, 1)}
-                          >
-                            +
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <label className="row" style={{ gap: 6, marginBottom: 10, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    disabled={isLockedFitting}
-                    checked={selectedShip.flagship}
-                    onChange={(e) => updateShip(selectedIdx, { flagship: e.target.checked })}
-                  />
-                  <span>{dict.flagshipLabel}</span>
-                </label>
-
-                {/* Equipment Checklist with stage & new-ship restrictions */}
-                <div style={{ marginTop: 8 }}>
-                  <div className="between" style={{ marginBottom: 6 }}>
-                    <label className="label" style={{ margin: 0 }}>
-                      {dict.equipmentLabel} ({selectedShip.equipment_ids.length} / {effectiveSlotCap})
-                      {isNewShip && rules.new_ship_max_equipment_slots !== null && (
-                        <span className="badge badge-brass" style={{ marginLeft: 6 }}>
-                          {dict.campaignRuleNewShipMaxSlots.replace(
-                            "{max}",
-                            String(rules.new_ship_max_equipment_slots),
-                          )}
-                        </span>
-                      )}
-                    </label>
-                  </div>
-                  <div className="grid-2" style={{ gap: 6 }}>
+                <div>
+                  <h4>
+                    {dict.equipmentLabel} ({refitDraft.equipment_ids.length}/{draftHull.equipment_slots})
+                  </h4>
+                  <div className="campaign-eq-list">
                     {catalog.equipment
-                      .filter((eq) =>
-                        isHullLocked ? selectedShip.equipment_ids.includes(eq.id) : !eq.hidden,
-                      )
+                      .filter((eq) => !eq.hidden && save.unlocked_equipment.includes(eq.id))
                       .map((eq) => {
-                      const checked = selectedShip.equipment_ids.includes(eq.id);
-                      const compat = checkEquipmentCompatibility(eq, selectedHull, selectedShip);
-                      const classOk = compat.allowed;
-                      const perm = checkCampaignEquipmentPermission(rules, eq.id, isNewShip);
-                      const mutexOwner = eq.mutex_group
-                        ? installedMutexGroups.get(eq.mutex_group)
-                        : undefined;
-                      const mutexBlocked = Boolean(mutexOwner && mutexOwner !== eq.id);
-                      const slotFull = !checked && selectedShip.equipment_ids.length >= effectiveSlotCap;
-                      const disabled =
-                        refitLocked ||
-                        (!checked && (!classOk || !perm.allowed || mutexBlocked || slotFull));
-
-                      return (
-                        <label
-                          key={eq.id}
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "space-between",
-                            gap: 6,
-                            padding: "6px 8px",
-                            borderRadius: 0,
-                            border: checked
-                              ? "1px solid var(--eu-mint)"
-                              : !perm.allowed
-                                ? "1px solid var(--eu-alert)"
-                                : "1px solid var(--eu-border-soft)",
-                            background: checked
-                              ? "var(--eu-mint-soft)"
-                              : !perm.allowed
-                                ? "var(--eu-alert-soft)"
-                                : disabled
-                                  ? "var(--eu-bg)"
-                                  : "var(--eu-surface-2)",
-                            color: "var(--eu-ink)",
-                            opacity: disabled && !checked ? 0.68 : 1,
-                            fontSize: 12,
-                            cursor: disabled ? "not-allowed" : "pointer",
-                          }}
-                          data-hint={
-                            compat.reason === "torp_submerged"
-                              ? dict.torpSubmergedOnlyNote
-                              : compat.reason === "torp_removed"
-                                ? dict.torpReloadDisabledNote
-                                : undefined
-                          }
-                          data-hint-pos="top"
-                        >
-                          <span className="row" style={{ gap: 6 }}>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={disabled}
-                              onChange={() => {
-                                const next = checked
-                                  ? selectedShip.equipment_ids.filter((id) => id !== eq.id)
-                                  : [...selectedShip.equipment_ids, eq.id];
-                                updateShip(selectedIdx, { equipment_ids: next });
-                              }}
-                            />
-                            <span>{dict.equipment[eq.id] ?? eq.name}</span>
-                          </span>
-                          <span className="row" style={{ gap: 4 }}>
-                            {!perm.allowed && (
-                              <span className="badge badge-crimson">
-                                {perm.reason === "stage"
-                                  ? dict.campaignStageBannedBadge
-                                  : dict.campaignNewShipBannedBadge}
+                        const equipped = refitDraft.equipment_ids.includes(eq.id);
+                        const owned = save.warehouse_equipment[eq.id] ?? 0;
+                        const totalUsedOther =
+                          (equippedCounts[eq.id] ?? 0) -
+                          (selectedRosterShip.blueprint.equipment_ids.includes(eq.id) ? 1 : 0);
+                        const compat = checkEquipmentCompatibility(eq, draftHull, refitDraft);
+                        const stagePerm = checkCampaignEquipmentPermission(
+                          selectedStage.rules,
+                          eq.id,
+                          !selectedRosterShip.is_hero,
+                        );
+                        const canAdd =
+                          !equipped &&
+                          compat.allowed &&
+                          totalUsedOther < owned &&
+                          refitDraft.equipment_ids.length < draftHull.equipment_slots;
+                        return (
+                          <div key={eq.id} className="campaign-eq-row">
+                            <div>
+                              <strong>{dict.equipment[eq.id] ?? eq.name}</strong>
+                              <span className="mono muted" style={{ fontSize: 11, marginLeft: 8 }}>
+                                {dict.campaignOwnedLabel}: {owned} · {dict.campaignEquippedLabel}:{" "}
+                                {totalUsedOther + (equipped ? 1 : 0)}
                               </span>
-                            )}
-                            {perm.allowed && !classOk && (
-                              <span className="badge badge-fog">{dict.campaignClassMismatchBadge}</span>
-                            )}
-                            <span className="mono" style={{ fontSize: 11, color: "var(--eu-muted)" }}>
-                              +{eq.tp_cost}TP
-                            </span>
-                          </span>
-                        </label>
-                      );
-                    })}
+                              {!stagePerm.allowed && (
+                                <span className="badge" style={{ marginLeft: 6 }}>
+                                  {dict.campaignStageBannedBadge}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${equipped ? "btn-danger" : ""}`}
+                              disabled={!equipped && !canAdd}
+                              onClick={() => {
+                                const nextEq = equipped
+                                  ? refitDraft.equipment_ids.filter((id) => id !== eq.id)
+                                  : [...refitDraft.equipment_ids, eq.id];
+                                setRefitDraft({ ...refitDraft, equipment_ids: nextEq });
+                              }}
+                            >
+                              {equipped ? dict.removeShipBtn : dict.addShipBtn}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+
+                  <div style={{ marginTop: 16, display: "flex", gap: 10, alignItems: "center" }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={syncBusy || !draftValidation?.ok}
+                      onClick={() =>
+                        void runAction(
+                          {
+                            kind: "refit_ship",
+                            ship_id: selectedRosterShip.ship_id,
+                            blueprint: refitDraft,
+                          },
+                          dict.campaignRefitSavedNotice,
+                        )
+                      }
+                    >
+                      {dict.campaignSaveRefitBtn}
+                    </button>
+                    <span className="mono muted">
+                      {draftValidation?.ok && draftValidation.design
+                        ? `${draftValidation.design.total_tp} TP`
+                        : draftValidation?.message}
+                    </span>
                   </div>
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
+
+          {activeTab === "shop" && (
+            <div className="campaign-shop-grid">
+              <div>
+                <h3>{dict.campaignRecruitTitle}</h3>
+                <label className="field-label" style={{ marginBottom: 8 }}>
+                  <span>{dict.shipNameLabel}</span>
+                  <input
+                    className="input"
+                    value={recruitName}
+                    maxLength={24}
+                    placeholder={dict.campaignRecruitNamePlaceholder}
+                    onChange={(e) => setRecruitName(e.target.value)}
+                  />
+                </label>
+                <div className="campaign-shop-list">
+                  {save.unlocked_hulls.map((hullId) => {
+                    const hull = catalog.hulls.find((h) => h.id === hullId);
+                    if (!hull || hull.hidden || hull.campaign_only) return null;
+                    const cost = computeHullRecruitCost(hull.base_tp);
+                    const selected = recruitHullId === hullId;
+                    return (
+                      <div
+                        key={hullId}
+                        className={`campaign-shop-row ${selected ? "selected" : ""}`}
+                        onClick={() => setRecruitHullId(hullId)}
+                      >
+                        <div>
+                          <strong>{dict.hulls[hullId] ?? hull.name}</strong>
+                          <span className="mono muted" style={{ fontSize: 11, marginLeft: 8 }}>
+                            {hull.base_tp} TP
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={
+                            syncBusy ||
+                            save.roster.length >= CAMPAIGN_MAX_ROSTER_SHIPS ||
+                            save.supply_points < cost
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const fallbackName =
+                              recruitName.trim() || `${hull.ship_class}-${save.roster.length + 1}`;
+                            void runAction({
+                              kind: "recruit_ship",
+                              hull_id: hullId,
+                              name: fallbackName,
+                            });
+                            setRecruitName("");
+                          }}
+                        >
+                          {dict.campaignRecruitBtn.replace("{cost}", String(cost))}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <h3>{dict.campaignShopTitle}</h3>
+                <div className="campaign-shop-list">
+                  {save.unlocked_equipment.map((eqId) => {
+                    const eq = catalog.equipment.find((e) => e.id === eqId);
+                    if (!eq || eq.hidden) return null;
+                    const cost = computeEquipmentPurchaseCost(eq.tp_cost);
+                    const owned = save.warehouse_equipment[eqId] ?? 0;
+                    const used = equippedCounts[eqId] ?? 0;
+                    return (
+                      <div key={eqId} className="campaign-shop-row">
+                        <div>
+                          <strong>{dict.equipment[eqId] ?? eq.name}</strong>
+                          <span className="mono muted" style={{ fontSize: 11, marginLeft: 8 }}>
+                            {eq.tp_cost} TP · {dict.campaignOwnedLabel}: {owned} ({dict.campaignEquippedLabel}: {used})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={syncBusy || save.supply_points < cost}
+                          onClick={() =>
+                            void runAction({ kind: "buy_equipment", equipment_id: eqId, quantity: 1 })
+                          }
+                        >
+                          {dict.campaignBuyBtn.replace("{cost}", String(cost))}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 };

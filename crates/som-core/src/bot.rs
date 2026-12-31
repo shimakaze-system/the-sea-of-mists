@@ -373,15 +373,17 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                 .find(|e| e.id == pid)
                 .map(|e| e.pos)
         });
+        let nearest_cue = view
+            .contact_cues
+            .iter()
+            .min_by_key(|c| ship.pos.distance(c.cue_center))
+            .map(|c| c.cue_center);
 
-        let goal: Hex = primary_pos
+        let mut goal: Hex = primary_pos
             .or_else(|| nearest.map(|(_, p)| p))
+            .or(nearest_cue)
             .unwrap_or(obj);
-        let dist = ship.pos.distance(goal);
-        let desired_bearing = ship.pos.bearing_to(goal);
-        let diff = ship.facing.diff_to(desired_bearing);
-
-        let hold_dist = match ship.design.hull.ship_class {
+        let mut hold_dist = match ship.design.hull.ship_class {
             ShipClass::BB | ShipClass::BC => 13,
             ShipClass::CV => 18,
             ShipClass::CA => 10,
@@ -389,6 +391,90 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
             ShipClass::DD => 5,
             ShipClass::Merchant => 1,
         };
+        let mut cruise_telegraph = Telegraph::Full;
+        let mut close_telegraph = Telegraph::Half;
+        let mut force_orbit_center: Option<Hex> = None;
+
+        match ship.ai_directive {
+            crate::model::AiDirective::Standard => {}
+            crate::model::AiDirective::PatrolArea { center, radius } => {
+                let engage_pos = primary_pos
+                    .or_else(|| nearest.map(|(_, p)| p))
+                    .or(nearest_cue);
+                let engage_range = radius.max(0) as u32 + 8;
+                if let Some(epos) = engage_pos {
+                    if epos.distance(center) <= engage_range {
+                        goal = epos;
+                    } else {
+                        goal = center;
+                        cruise_telegraph = Telegraph::Half;
+                        if ship.pos.distance(center) <= 1 {
+                            force_orbit_center = Some(center);
+                        }
+                    }
+                } else {
+                    goal = center;
+                    cruise_telegraph = Telegraph::Half;
+                    if ship.pos.distance(center) <= 1 {
+                        force_orbit_center = Some(center);
+                    }
+                }
+            }
+            crate::model::AiDirective::DefendArea { center, radius } => {
+                let rad = radius.max(0) as u32;
+                if ship.pos.distance(center) > rad {
+                    goal = center;
+                    hold_dist = 1;
+                    cruise_telegraph = Telegraph::Full;
+                } else if let Some(epos) = primary_pos.or_else(|| nearest.map(|(_, p)| p)) {
+                    if epos.distance(center) <= rad + 1 {
+                        goal = epos;
+                    } else {
+                        goal = center;
+                        cruise_telegraph = Telegraph::Half;
+                    }
+                } else {
+                    goal = center;
+                    cruise_telegraph = Telegraph::Half;
+                }
+            }
+            crate::model::AiDirective::RushFlagship => {
+                hold_dist = 2;
+                cruise_telegraph = if ship.design.hull.ship_class == ShipClass::DD {
+                    Telegraph::Flank
+                } else {
+                    Telegraph::Full
+                };
+                close_telegraph = Telegraph::Full;
+                goal = primary_pos
+                    .or_else(|| nearest.map(|(_, p)| p))
+                    .or(nearest_cue)
+                    .unwrap_or_else(|| {
+                        let fallback_col = if side == 1 { 6 } else { engine.state.map_width - 7 };
+                        Hex::from_offset(fallback_col.clamp(2, engine.state.map_width - 3), mid_row)
+                    });
+            }
+            crate::model::AiDirective::EscapeToZone { target, radius } => {
+                goal = target;
+                hold_dist = radius.max(0) as u32;
+                cruise_telegraph = if ship.design.hull.ship_class == ShipClass::DD {
+                    Telegraph::Flank
+                } else {
+                    Telegraph::Full
+                };
+                close_telegraph = Telegraph::Full;
+                if ship.smoke_charges_left > 0
+                    && !ship.smoke_active
+                    && !view.spotted_enemies.is_empty()
+                {
+                    ord.emit_smoke = Some(true);
+                }
+            }
+        }
+
+        let dist = ship.pos.distance(goal);
+        let desired_bearing = ship.pos.bearing_to(goal);
+        let diff = ship.facing.diff_to(desired_bearing);
 
         let restricted_shoal = is_shoal_restricted(ship.design.hull.ship_class);
         let is_bad = |h: Hex| {
@@ -455,9 +541,20 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                     _ => if diff >= 0 { TurnCmd::Right } else { TurnCmd::Left },
                 };
             }
+        } else if force_orbit_center.is_some() {
+            ord.telegraph = Some(Telegraph::Half);
+            let eff_tel = ship.telegraph.step_toward(Telegraph::Half, max_delta);
+            if bot_can_turn_with_telegraph(ship, eff_tel) {
+                let right_h = ship.pos.step(ship.facing.turn(1));
+                ord.turn = if !is_bad(right_h) {
+                    TurnCmd::Right
+                } else {
+                    TurnCmd::Left
+                };
+            }
         } else if dist > hold_dist {
-            ord.telegraph = Some(Telegraph::Full);
-            let eff_tel = ship.telegraph.step_toward(Telegraph::Full, max_delta);
+            ord.telegraph = Some(cruise_telegraph);
+            let eff_tel = ship.telegraph.step_toward(cruise_telegraph, max_delta);
             if bot_can_turn_with_telegraph(ship, eff_tel) {
                 if diff > 0 {
                     ord.turn = TurnCmd::Right;
@@ -466,7 +563,7 @@ pub fn plan_orders(engine: &BattleEngine, side: usize) -> TurnOrders {
                 }
             }
         } else {
-            ord.telegraph = Some(Telegraph::Half);
+            ord.telegraph = Some(close_telegraph);
         }
 
         if let Some(pid) = primary_tgt {

@@ -158,10 +158,23 @@ describe("i18n 4-language parity (zh-TW baseline)", () => {
         expect(dict.turretMounts[tm], `${lang}.turretMounts.${tm}`).toBeTruthy();
       for (const az of ["belt", "deck", "immune", "overpen", "he"])
         expect(dict.armorZoneLabels[az], `${lang}.armorZoneLabels.${az}`).toBeTruthy();
-      expect(dict.flightDeckDamagedLabel, `${lang}.flightDeckDamagedLabel`).toBeTruthy();
-      expect(dict.scenarios.campaign_verify_01, `${lang}.scenarios.campaign_verify_01`).toBeTruthy();
-      expect(dict.campaigns.verification_campaign?.name, `${lang}.campaigns.verification_campaign`).toBeTruthy();
-      expect(dict.campaignStages.verify_01_fog_patrol?.name, `${lang}.campaignStages.verify_01_fog_patrol`).toBeTruthy();
+      expect(dict.hulls.dd_patrol_escort, `${lang}.hulls.dd_patrol_escort`).toBeTruthy();
+      expect(dict.scenarios.campaign_ch1_s01, `${lang}.scenarios.campaign_ch1_s01`).toBeTruthy();
+      expect(dict.campaigns.chapter_1?.name, `${lang}.campaigns.chapter_1`).toBe(
+        lang === "en" ? "Chapter 1" : "第一章",
+      );
+      expect(
+        dict.campaignStages.ch1_s01_mist_contact?.name,
+        `${lang}.campaignStages.ch1_s01_mist_contact`,
+      ).toBeTruthy();
+      expect(
+        dict.campaignStages.ch1_s02_preview?.name,
+        `${lang}.campaignStages.ch1_s02_preview`,
+      ).toBeTruthy();
+      expect(dict.campaignObjectives.ch1_s01_obj_patrol).toBeTruthy();
+      expect(dict.campaignObjectives.ch1_s01_obj_annihilate).toBeTruthy();
+      expect(dict.campaignDialogues.ch1_s01_comms_intro).toBeTruthy();
+      expect(dict.campaignDialogues.ch1_s01_comms_reinforce).toBeTruthy();
     }
   });
 });

@@ -45,7 +45,7 @@ function makeStage(overrides?: Partial<CampaignStageDef>): CampaignStageDef {
     prerequisite_stage_ids: [],
     name: "Stage 1",
     briefing: "Test briefing",
-    scenario_id: "campaign_verify_01",
+    scenario_id: "campaign_ch1_s01",
     blue_tp_budget: 520,
     red_tp_budget: 450,
     seed: 123,
